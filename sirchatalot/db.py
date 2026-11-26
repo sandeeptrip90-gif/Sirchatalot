@@ -73,9 +73,13 @@ def registry_key(owner: str, filename: str) -> str:
     return f'{owner}\x1f{filename}'
 
 
-def guard(default):
+def guard(default, *, write: bool = False):
     '''Swallow driver errors (never exposing connection details) and return a
-    safe default, so a MongoDB hiccup cannot break a Telegram command.'''
+    safe default for reads, so a MongoDB hiccup cannot break a Telegram command.
+
+    Failed writes must propagate: returning a success-shaped default can make a
+    caller tell the user that state was saved when MongoDB rejected the write.
+    '''
     value = default
 
     def decorator(func):
@@ -85,6 +89,8 @@ def guard(default):
                 return await func(*args, **kwargs)
             except PyMongoError as exc:
                 logger.error('%s failed (%s)', func.__name__, type(exc).__name__)
+                if write:
+                    raise
                 return value() if callable(value) else value
         return wrapper
     return decorator
@@ -205,7 +211,7 @@ class Database:
         doc = await self.collection('meta').find_one({'_id': key})
         return doc['value'] if doc else None
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_meta(self, key: str, value: str) -> None:
         await self.collection('meta').update_one(
             {'_id': key}, {'$set': {'value': value}}, upsert=True)
@@ -222,13 +228,13 @@ class Database:
         value = doc.get('value')
         return value if isinstance(value, dict) else None
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_setting(self, name: str, value: dict) -> None:
         await self.collection('settings').update_one(
             {'_id': f'{SETTING_PREFIX}{name}'},
             {'$set': {'value': value, 'updated_at': self._now()}}, upsert=True)
 
-    @guard(False)
+    @guard(False, write=True)
     async def delete_setting(self, name: str) -> bool:
         result = await self.collection('settings').delete_one(
             {'_id': f'{SETTING_PREFIX}{name}'})
@@ -241,7 +247,7 @@ class Database:
         doc = await self.collection('users').find_one({'_id': user_id})
         return doc.get('selected_model') if doc else None
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_selected_model(self, user_id: int, model_name: str | None) -> None:
         await self.collection('users').update_one(
             {'_id': user_id}, {'$set': {'selected_model': model_name}}, upsert=True)
@@ -251,12 +257,12 @@ class Database:
         doc = await self.collection('users').find_one({'_id': user_id})
         return doc.get('style_name') if doc else None
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_style(self, user_id: int, style_name: str | None) -> None:
         await self.collection('users').update_one(
             {'_id': user_id}, {'$set': {'style_name': style_name}}, upsert=True)
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_user_identity(self, user_id: int, full_name: str | None,
                                 username: str | None) -> None:
         await self.collection('users').update_one(
@@ -277,7 +283,7 @@ class Database:
         except (TypeError, ValueError):
             return set()
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_disabled_tools(self, user_id: int, disabled: set[str]) -> None:
         await self.collection('users').update_one(
             {'_id': user_id},
@@ -291,12 +297,12 @@ class Database:
         flags = doc.get('flags') if doc else None
         return flags if isinstance(flags, dict) else {}
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_user_flag(self, user_id: int, key: str, value) -> None:
         await self.collection('users').update_one(
             {'_id': user_id}, {'$set': {f'flags.{key}': value}}, upsert=True)
 
-    @guard(False)
+    @guard(False, write=True)
     async def set_full_memory(self, user_id: int, enabled: bool,
                               actor_id: int | None = None) -> bool:
         await self.collection('users').update_one(
@@ -332,7 +338,7 @@ class Database:
         doc = await self.collection('settings').find_one({'_id': kind})
         return set(doc.get('ids', [])) if doc else set()
 
-    @guard(False)
+    @guard(False, write=True)
     async def add_to_id_set(self, kind: str, user_id: int | str) -> bool:
         if kind not in ('whitelist', 'banlist'):
             return False
@@ -344,7 +350,7 @@ class Database:
             {'_id': kind}, {'$set': {'ids': sorted(before)}}, upsert=True)
         return True
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_id_set(self, kind: str, ids) -> None:
         if kind not in ('whitelist', 'banlist'):
             return
@@ -353,7 +359,7 @@ class Database:
 
     # ---- moderation log ----
 
-    @guard(None)
+    @guard(None, write=True)
     async def log_moderation(self, user_id: int, flagged: str) -> None:
         await self.collection('moderation_log').insert_one(
             {'user_id': user_id, 'flagged': flagged, 'ts': self._now()})
@@ -371,7 +377,7 @@ class Database:
             async for doc in cursor
         ]
 
-    @guard(None)
+    @guard(None, write=True)
     async def add_memory(self, user_id: int, content: str, max_items: int) -> None:
         coll = self.collection('memories')
         last = await coll.find_one({'user_id': user_id}, sort=[('id', -1)])
@@ -386,13 +392,13 @@ class Database:
         if stale:
             await coll.delete_many({'_id': {'$in': stale}})
 
-    @guard(False)
+    @guard(False, write=True)
     async def delete_memory(self, user_id: int, memory_id: int) -> bool:
         result = await self.collection('memories').delete_one(
             {'user_id': user_id, 'id': memory_id})
         return result.deleted_count > 0
 
-    @guard(False)
+    @guard(False, write=True)
     async def update_memory(self, user_id: int, memory_id: int,
                             content: str) -> bool:
         content = str(content or '').strip()[:1000]
@@ -403,7 +409,7 @@ class Database:
             {'$set': {'content': content}})
         return result.matched_count > 0
 
-    @guard(0)
+    @guard(0, write=True)
     async def clear_memories(self, user_id: int) -> int:
         result = await self.collection('memories').delete_many({'user_id': user_id})
         return result.deleted_count
@@ -432,7 +438,7 @@ class Database:
             await self.delete_history(user_id, scope)
             return None
 
-    @guard(None)
+    @guard(None, write=True)
     async def save_history(self, user_id: int, messages: list,
                            scope: str | None = None) -> None:
         key = self.history_key(user_id, scope)
@@ -442,7 +448,7 @@ class Database:
                       'scope': scope, 'updated_at': self._now()}},
             upsert=True)
 
-    @guard(False)
+    @guard(False, write=True)
     async def delete_history(self, user_id: int, scope: str | None = None) -> bool:
         key = self.history_key(user_id, scope)
         result = await self.collection('chat_history').delete_one({'_id': key})
@@ -450,7 +456,7 @@ class Database:
 
     # ---- stats ----
 
-    @guard(None)
+    @guard(None, write=True)
     async def add_stats(self, user_id: int, *, messages_sent: int = 0,
                         voice_messages_sent: int = 0, speech2text_seconds: float = 0,
                         prompt_tokens: int = 0, completion_tokens: int = 0,
@@ -476,7 +482,7 @@ class Database:
 
     # ---- rate limiting ----
 
-    @guard((True, 0))
+    @guard((False, 0), write=True)
     async def rate_check_and_record(self, user_id: int, window_seconds: int,
                                     limit: int, record: bool = True) -> tuple[bool, int]:
         '''
@@ -504,7 +510,7 @@ class Database:
             async for doc in cursor
         ]
 
-    @guard(None)
+    @guard(None, write=True)
     async def upsert_file(self, owner: str, filename: str, summary: str | None,
                           processed: bool) -> None:
         owner = str(owner)
@@ -520,20 +526,20 @@ class Database:
     async def list_file_owners(self) -> list[str]:
         return await self.collection('files').distinct('owner')
 
-    @guard(False)
+    @guard(False, write=True)
     async def delete_file(self, owner: str, filename: str) -> bool:
         result = await self.collection('files').delete_one(
             {'_id': registry_key(str(owner), filename)})
         return result.deleted_count > 0
 
-    @guard(0)
+    @guard(0, write=True)
     async def delete_files(self, owner: str) -> int:
         result = await self.collection('files').delete_many({'owner': str(owner)})
         return result.deleted_count
 
     # ---- GridFS: original uploaded documents ----
 
-    @guard(None)
+    @guard(None, write=True)
     async def put_document(self, owner: str, filename: str, data: bytes,
                            content_type: str | None = None,
                            source: str = 'upload', *, replace: bool = False,
@@ -570,7 +576,7 @@ class Database:
         out = await self._bucket.open_download_stream(file_id)
         return await out.read()
 
-    @guard(False)
+    @guard(False, write=True)
     async def delete_document(self, owner: str, filename: str) -> bool:
         file_id = await self.get_document_id(owner, filename)
         if file_id is None:
@@ -581,7 +587,7 @@ class Database:
             return False
         return True
 
-    @guard(0)
+    @guard(0, write=True)
     async def delete_documents(self, owner: str) -> int:
         removed = 0
         async for doc in self._bucket.find({'metadata.owner': str(owner)}):
@@ -589,12 +595,13 @@ class Database:
                 await self._bucket.delete(doc._id)
                 removed += 1
             except PyMongoError:
-                logger.warning('Could not delete a GridFS object (%s)', type(doc._id).__name__)
+                logger.error('delete_documents failed (PyMongoError)')
+                raise
         return removed
 
     # ---- RAG documents / chunks ----
 
-    @guard(None)
+    @guard(None, write=True)
     async def _upsert_rag_document(self, owner: str, filename: str, *,
                                    chunk_count: int | None = None,
                                    blob_id: str | None = None,
@@ -615,7 +622,7 @@ class Database:
             {'_id': registry_key(owner, filename)},
             {'$set': set_fields, '$setOnInsert': insert_fields}, upsert=True)
 
-    @guard(None)
+    @guard(None, write=True)
     async def set_rag_document(self, owner: str, filename: str, *,
                                chunk_count: int | None = None,
                                source: str | None = None,
@@ -651,17 +658,17 @@ class Database:
         cursor = self.collection('rag_documents').find(query).sort('added_at', ASCENDING)
         return [doc async for doc in cursor]
 
-    @guard(None)
+    @guard(None, write=True)
     async def delete_rag_document(self, owner: str, filename: str) -> None:
         await self.collection('rag_documents').delete_one(
             {'_id': registry_key(str(owner), filename)})
 
-    @guard(0)
+    @guard(0, write=True)
     async def delete_rag_documents(self, owner: str) -> int:
         result = await self.collection('rag_documents').delete_many({'owner': str(owner)})
         return result.deleted_count
 
-    @guard(0)
+    @guard(0, write=True)
     async def insert_chunks(self, chunks: list[dict]) -> int:
         if not chunks:
             return 0
@@ -680,7 +687,7 @@ class Database:
     async def count_chunks(self) -> int:
         return await self.collection('rag_chunks').count_documents({})
 
-    @guard(0)
+    @guard(0, write=True)
     async def delete_chunks(self, query: dict) -> int:
         result = await self.collection('rag_chunks').delete_many(query)
         return result.deleted_count
@@ -709,7 +716,7 @@ class Database:
         doc = await self.collection('groups').find_one({'_id': str(chat_id)})
         return dict(doc) if doc else None
 
-    @guard(None)
+    @guard(None, write=True)
     async def save_group(self, chat_id: int | str, fields: dict) -> None:
         await self.collection('groups').update_one(
             {'_id': str(chat_id)},
@@ -717,7 +724,7 @@ class Database:
                       'updated_at': self._now()},
              '$setOnInsert': {'created_at': self._now()}}, upsert=True)
 
-    @guard(False)
+    @guard(False, write=True)
     async def delete_group(self, chat_id: int | str) -> bool:
         result = await self.collection('groups').delete_one(
             {'_id': str(chat_id)})
@@ -730,7 +737,7 @@ class Database:
 
     # ---- command audit ----
 
-    @guard(None)
+    @guard(None, write=True)
     async def add_audit(self, entry: dict) -> None:
         await self.collection('command_audit').insert_one(
             {**entry, 'ts': self._now()})
@@ -750,7 +757,7 @@ class Database:
 
     # ---- one-time invitations / web tokens ----
 
-    @guard(None)
+    @guard(None, write=True)
     async def add_invitation(self, entry: dict) -> None:
         await self.collection('invitations').insert_one(
             {**entry, 'created_at': self._now()})
@@ -761,7 +768,7 @@ class Database:
             {'token_hash': token_hash})
         return dict(doc) if doc else None
 
-    @guard(False)
+    @guard(False, write=True)
     async def update_invitation(self, token_hash: str, fields: dict) -> bool:
         result = await self.collection('invitations').update_one(
             {'token_hash': token_hash}, {'$set': fields})
@@ -779,7 +786,7 @@ class Database:
             out.append(item)
         return out
 
-    @guard(None)
+    @guard(None, write=True)
     async def add_web_token(self, entry: dict) -> None:
         await self.collection('web_tokens').insert_one(
             {**entry, 'created_at': self._now()})
@@ -792,7 +799,7 @@ class Database:
 
     # ---- broadcasts / scheduled messages (dashboard features) ----
 
-    @guard(None)
+    @guard(None, write=True)
     async def add_broadcast(self, entry: dict) -> None:
         await self.collection('broadcasts').insert_one(
             {**entry, 'ts': self._now()})
@@ -807,7 +814,7 @@ class Database:
             out.append(item)
         return out
 
-    @guard(None)
+    @guard(None, write=True)
     async def save_scheduled(self, entry: dict) -> None:
         await self.collection('scheduled_messages').update_one(
             {'_id': str(entry['id'])},
@@ -819,7 +826,7 @@ class Database:
         return [dict(doc) async for doc in
                 self.collection('scheduled_messages').find({}).sort('hour', ASCENDING)]
 
-    @guard(False)
+    @guard(False, write=True)
     async def delete_scheduled(self, entry_id: str) -> bool:
         result = await self.collection('scheduled_messages').delete_one(
             {'_id': str(entry_id)})

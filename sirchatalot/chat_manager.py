@@ -30,7 +30,7 @@ COMPACT_INSTRUCTION = (
 class ChatManager:
     def __init__(self, cfg: AppConfig, db: Database, model_registry: ModelRegistry,
                  image_engine=None, audio_engine=None, web_search=None,
-                 url_opener=None, files_rag=None, memory=None):
+                 url_opener=None, files_rag=None, memory=None, persona=None):
         self.cfg = cfg
         self.db = db
         self.registry = model_registry
@@ -40,6 +40,7 @@ class ChatManager:
         self.url_opener = url_opener
         self.files_rag = files_rag
         self.memory = memory
+        self.persona = persona
         if cfg.chat.moderation and self.registry.engines[self.registry.default].spec.base_url:
             logger.warning('Moderation is enabled but the default model does not use '
                            'api.openai.com — moderation calls will likely fail and be '
@@ -65,9 +66,15 @@ class ChatManager:
             lines.append(f'# You are talking to: {who}')
         return '\n'.join(lines)
 
-    async def _build_system_message(self, user_id: int, spec) -> str:
+    async def _build_system_message(self, user_id: int, spec, *,
+                                    scope: str = 'private',
+                                    group: dict | None = None) -> str:
         text = await self._base_system_message(user_id)
         text += await self._context_block(user_id)
+        if self.persona is not None:
+            full_memory = await self.db.is_full_memory(user_id)
+            text += await self.persona.prompt_block(
+                scope=scope, group=group, full_memory=full_memory)
         if spec.vision:
             text += '\n# You have vision capabilities enabled'
         if spec.tools:
@@ -96,12 +103,17 @@ class ChatManager:
                      'when you think it can be there.')
         return '\n'.join(lines)
 
-    async def _prepare_history(self, user_id: int, spec=None) -> list:
+    async def _prepare_history(self, user_id: int, spec=None, *,
+                               scope: str | None = None,
+                               history_id: int | None = None,
+                               group: dict | None = None) -> list:
         if spec is None:
             spec = await self.registry.spec_for_user(user_id)
-        messages = await self.db.get_history(user_id) or []
+        history_id = history_id if history_id is not None else user_id
+        messages = await self.db.get_history(history_id, scope) or []
         system = {'role': 'system',
-                  'content': await self._build_system_message(user_id, spec)}
+                  'content': await self._build_system_message(
+                      user_id, spec, scope=scope or 'private', group=group)}
         if messages and messages[0].get('role') == 'system':
             messages[0] = system
         else:
@@ -201,19 +213,17 @@ class ChatManager:
             return False
         flagged = await summary_engine(self.registry).moderation_flagged(text, user_id)
         if flagged:
-            logger.info(f'Message from user {user_id} was flagged: {flagged}')
-            try:
-                with open('./data/moderation.txt', 'a', encoding='utf-8') as f:
-                    f.write(f'{user_id}\t{flagged}\n')
-            except OSError:
-                logger.exception('Could not write moderation log')
+            logger.info('Message from user %s was flagged: %s', user_id, flagged)
+            await self.db.log_moderation(user_id, str(flagged))
             return True
         return False
 
     # ---- main entry points ----
 
     async def process_text(self, user_id: int, text: str,
-                           on_status=None) -> AgentOutcome | None:
+                           on_status=None, *, scope: str | None = None,
+                           history_id: int | None = None,
+                           group: dict | None = None) -> AgentOutcome | None:
         '''One conversation turn. Returns the outcome, or None on failure.'''
         try:
             if await self._moderation_blocked(user_id, text):
@@ -222,14 +232,31 @@ class ChatManager:
                          'Please try again.',
                     messages=[], spec=await self.registry.spec_for_user(user_id))
 
+            # Editable keyword fast-path: no model call for configured replies.
+            if self.persona is not None:
+                keyword = await self.persona.keyword_reply(text)
+                if keyword:
+                    messages = await self._prepare_history(
+                        user_id, scope=scope, history_id=history_id, group=group)
+                    messages.append({'role': 'user', 'content': text})
+                    messages.append({'role': 'assistant', 'content': keyword})
+                    hid = history_id if history_id is not None else user_id
+                    await self.db.save_history(hid, messages, scope)
+                    await self.db.add_stats(user_id, messages_sent=1)
+                    return AgentOutcome(text=keyword, messages=messages,
+                                        spec=await self.registry.spec_for_user(user_id))
+
             engine = await self.registry.engine_for_user(user_id)
-            messages = await self._prepare_history(user_id, engine.spec)
+            messages = await self._prepare_history(
+                user_id, engine.spec, scope=scope, history_id=history_id,
+                group=group)
             if self._awaiting_caption(messages):
                 messages[-1]['content'].append({'type': 'text', 'text': text})
             else:
                 messages.append({'role': 'user', 'content': text})
-            return await self._execute_turn(user_id, engine, messages, text,
-                                            on_status=on_status)
+            return await self._execute_turn(
+                user_id, engine, messages, text, on_status=on_status,
+                scope=scope, history_id=history_id)
         except AllModelsFailedError as e:
             logger.error(f'All models failed for user {user_id}: {e}')
             return AgentOutcome(
@@ -241,7 +268,9 @@ class ChatManager:
             return None
 
     async def _execute_turn(self, user_id: int, engine, messages: list,
-                            text: str, on_status=None) -> AgentOutcome:
+                            text: str, on_status=None, *,
+                            scope: str | None = None,
+                            history_id: int | None = None) -> AgentOutcome:
         messages, extra_usage = await self._shrink_if_needed(engine, messages)
         turn_start = len(messages)
         ctx = ToolContext(
@@ -266,8 +295,11 @@ class ChatManager:
         outcome.usage += extra_usage
         outcome.cost_usd += extra_usage.cost(engine.spec)
         outcome.text = self._session_length_note(outcome)
+        if self.persona is not None:
+            outcome.text = await self.persona.apply_quality(outcome.text)
         self._truncate_old_tool_results(outcome.messages, turn_start)
-        await self.db.save_history(user_id, outcome.messages)
+        hid = history_id if history_id is not None else user_id
+        await self.db.save_history(hid, outcome.messages, scope)
         await self.db.add_stats(
             user_id, messages_sent=1,
             prompt_tokens=outcome.usage.prompt_tokens,
@@ -416,11 +448,14 @@ class ChatManager:
             return
         try:
             stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-            with open(f'./data/chats/{user_id}_{stamp}.txt', 'w', encoding='utf-8') as f:
-                for m in messages:
-                    f.write(f"{m.get('role')}: {message_text(m)}\n")
-        except OSError:
-            logger.exception(f'Could not dump chat for user {user_id}')
+            text = ''.join(f"{m.get('role')}: {message_text(m)}\n"
+                           for m in messages)
+            # keep the optional chat log in GridFS, not on the local disk
+            await self.db.put_document(
+                'chatlogs', f'{user_id}_{stamp}.txt', text.encode('utf-8'),
+                source='chatlog', register=False)
+        except Exception:
+            logger.exception('Could not dump chat for user %s', user_id)
 
     async def set_style(self, user_id: int, style_name: str | None) -> bool:
         if style_name is not None and style_name not in self.cfg.styles:

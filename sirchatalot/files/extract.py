@@ -4,6 +4,8 @@ Legacy .doc/.ppt go through catdoc/catppt (installed in the Docker image).
 '''
 
 import asyncio
+import os
+import tempfile
 
 import aiofiles
 import docx
@@ -18,6 +20,25 @@ SUPPORTED_EXTENSIONS = ('.pdf', '.docx', '.doc', '.pptx', '.ppt', '.txt', '.md',
 
 
 class FilesProcessor:
+    async def convert_bytes_to_text(self, data: bytes, filename: str) -> str | None:
+        '''Extract text from an in-memory document via a temporary file.
+        The file is removed in all cases; originals are kept in GridFS.'''
+        suffix = os.path.splitext(filename or '')[1][:10]
+        fd, path = tempfile.mkstemp(prefix='sirchatalot_', suffix=suffix)
+        try:
+            await asyncio.to_thread(self._write_temp, fd, data)
+            return await self.convert_to_text(path)
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _write_temp(fd: int, data: bytes) -> None:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+
     async def convert_to_text(self, file_path: str) -> str | None:
         try:
             lower = file_path.lower()

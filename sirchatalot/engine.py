@@ -75,10 +75,16 @@ class LLMEngine:
             max_retries=1,
             http_client=openai_http_client(self.proxy),
         )
+        # tiktoken downloads encoding files on first use; offline deployments
+        # (Render Free, restricted networks) must still be able to start.
+        self.encoding = None
         try:
-            self.encoding = tiktoken.encoding_for_model(spec.model.split('/')[-1])
-        except KeyError:
-            self.encoding = tiktoken.get_encoding('cl100k_base')
+            try:
+                self.encoding = tiktoken.encoding_for_model(spec.model.split('/')[-1])
+            except KeyError:
+                self.encoding = tiktoken.get_encoding('cl100k_base')
+        except Exception:
+            logger.warning('tiktoken encoding unavailable; using a char/4 estimate')
 
     async def complete(self, messages: list, tools: list | None = None,
                        tool_choice: str | None = None, end_user: str | None = None,
@@ -159,7 +165,8 @@ class LLMEngine:
         tokens = 0
         for message in messages:
             text = f"{message.get('role', '')}: {message_text(message)}"
-            tokens += len(self.encoding.encode(text))
+            tokens += (len(self.encoding.encode(text)) if self.encoding
+                       else max(1, len(text) // 4))
             content = message.get('content')
             if isinstance(content, list):
                 tokens += self.IMAGE_TOKENS * sum(

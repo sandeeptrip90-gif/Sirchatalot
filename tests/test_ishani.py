@@ -1,0 +1,742 @@
+'''Persona, group, command-center and dashboard integration tests.'''
+
+import pytest
+import pytest_asyncio
+from aiohttp.test_utils import TestClient, TestServer
+
+from sirchatalot.commands import (COMMAND_SPECS, CommandCenter, CommandContext,
+                                  ROLE_GROUP_OWNER, ROLE_MASTER, ROLE_USER)
+from sirchatalot.dashboard import DashboardServer
+from sirchatalot.groups import DEFAULT_GROUP_SETTINGS, GroupStore
+from sirchatalot.persona import PersonaStore
+from sirchatalot.tg.services import Services
+from tests.conftest import make_config
+from tests.test_chat_manager import make_manager
+
+EXPECTED_COMMANDS = {
+    'start', 'help', 'pdf', 'document', 'details', 'search', 'panel', 'stop',
+    'learn', 'assigngroup', 'unassigngroup', 'assign', 'verifygroup', 'owners',
+    'fullmemory', 'memoryusers', 'webtoken', 'accept', 'registergroup',
+    'mygroups', 'grouppanel', 'groupset',
+}
+
+
+def make_center(db, *, admin_id=999):
+    cfg = make_config(telegram={'token': 't', 'admin_id': admin_id})
+    persona = PersonaStore(db)
+    groups = GroupStore(db)
+    center = CommandCenter(cfg, db, persona, groups)
+    return center, persona, groups, cfg
+
+
+def ctx(actor_id, *, role='', chat_id=None, chat_type='private', args=None,
+        text='', confirmed=False, is_group_admin=False):
+    return CommandContext(actor_id=actor_id, actor_name='Tester',
+                          username='tester', role=role, chat_id=chat_id,
+                          chat_type=chat_type, args=args or [], text=text,
+                          confirmed=confirmed, is_group_admin=is_group_admin,
+                          origin='test')
+
+
+# ---- registry ----
+
+
+def test_all_22_commands_are_registered():
+    assert set(COMMAND_SPECS) == EXPECTED_COMMANDS
+    assert len(COMMAND_SPECS) == 22
+
+
+def test_specs_have_roles_scope_and_usage():
+    for name, spec in COMMAND_SPECS.items():
+        assert spec.mandatory_roles
+        assert spec.scope in ('private', 'group', 'both')
+        assert spec.usage.startswith('/')
+        assert spec.category
+
+
+# ---- persona / behaviour ----
+
+
+async def test_persona_defaults_are_safe_and_persist(db):
+    persona = PersonaStore(db)
+    data = await persona.get_persona()
+    assert data['name']
+    text = (data['master_prompt'] + ' ' + str(data['company'])).casefold()
+    for forbidden in ('guaranteed return', 'risk-free', 'double your money'):
+        assert forbidden not in text
+    # no invented company facts by default
+    assert data['company']['name'] == ''
+    assert data['company']['facts'] == []
+
+    await persona.save_persona({'name': 'Nova', 'language': 'Hinglish'})
+    again = PersonaStore(db)
+    assert (await again.get_persona())['name'] == 'Nova'
+    assert (await again.get_persona())['language'] == 'Hinglish'
+
+
+async def test_persona_prompt_includes_company_and_lessons(db):
+    persona = PersonaStore(db)
+    await persona.save_persona({
+        'name': 'Nova',
+        'company': {'name': 'Acme', 'facts': ['Support is 24x7']},
+    })
+    await persona.lesson_action('Always greet politely')
+    block = await persona.prompt_block(scope='private', full_memory=True)
+    assert 'Nova' in block
+    assert 'Acme' in block
+    assert 'Support is 24x7' in block
+    assert 'Always greet politely' in block
+    assert 'trusted full-memory' in block.casefold()
+
+
+async def test_behaviour_quality_limits_emojis(db):
+    persona = PersonaStore(db)
+    await persona.save_behaviour({'max_emojis': 1})
+    out = await persona.apply_quality('Hi 😀😀😀 there')
+    assert out.count('😀') == 1
+
+
+async def test_lesson_actions_add_list_replace_forget(db):
+    persona = PersonaStore(db)
+    ok, _ = await persona.lesson_action('Never share prices')
+    assert ok
+    ok, listing = await persona.lesson_action('what have you learned?')
+    assert ok and 'Never share prices' in listing
+    ok, _ = await persona.lesson_action('replace Never share prices with Ask before pricing')
+    assert ok
+    learning = await persona.get_learning()
+    assert learning['lessons'][0]['text'] == 'Ask before pricing'
+    ok, _ = await persona.lesson_action('forget all')
+    assert ok
+    assert (await persona.get_learning())['lessons'] == []
+
+
+async def test_learning_link_policy(db):
+    persona = PersonaStore(db)
+    ok, _ = await persona.lesson_action('no links please')
+    assert ok
+    assert (await persona.get_learning())['link_policy'] == 'block'
+    ok, _ = await persona.lesson_action('allow links')
+    assert ok
+    assert (await persona.get_learning())['link_policy'] == 'allow'
+
+
+# ---- groups ----
+
+
+async def test_group_defaults_contain_required_keys(db):
+    groups = GroupStore(db)
+    defaults = await groups.global_settings()
+    for key in ('group_mode', 'bot_muted', 'links_allowed', 'link_removal',
+                'abuse_removal', 'fraud_removal', 'bot_removal', 'name',
+                'join_link', 'welcome_message', 'notes'):
+        assert key in defaults
+    assert defaults['group_mode'] == 'mentions'
+
+
+async def test_group_settings_update_and_business(db):
+    groups = GroupStore(db)
+    await groups.ensure_group(-100, 'Demo')
+    saved = await groups.update_settings(
+        -100, {'group_mode': 'all', 'name': 'Acme', 'join_link': 'https://t.me/x'})
+    assert saved['group_mode'] == 'all'
+    assert saved['name'] == 'Acme'
+    effective = await groups.effective_settings(-100)
+    assert effective['join_link'] == 'https://t.me/x'
+    record = await groups.get_group(-100)
+    assert record['business']['name'] == 'Acme'
+
+
+async def test_group_moderation_links_abuse_fraud_threat():
+    settings = dict(DEFAULT_GROUP_SETTINGS, links_allowed=False)
+    link = GroupStore.moderate('visit https://spam.example now', settings)
+    assert any(a['reason'] == 'disallowed link' for a in link)
+    abuse = GroupStore.moderate('you are a chutiya', settings)
+    assert any(a['reason'] == 'abuse' for a in abuse)
+    fraud = GroupStore.moderate('guaranteed returns 100% sure', settings)
+    assert any(a['reason'] == 'fraud claim' for a in fraud)
+    threat = GroupStore.moderate('i will kill you', settings)
+    assert any(a['reason'] == 'threat' for a in threat)
+    # admins are exempt
+    assert GroupStore.moderate('you are a chutiya', settings, is_admin=True) == []
+
+
+async def test_group_reply_gating_modes():
+    behaviour = {'ignore_bots': True, 'ignore_stickers': True,
+                 'ignore_link_only': True, 'ignore_acknowledgements': True,
+                 'ignore_endings': True, 'acknowledgements': ['ok'],
+                 'endings': ['bye'], 'reply_mode': 'mentions'}
+    mentions = dict(DEFAULT_GROUP_SETTINGS, group_mode='mentions')
+    assert GroupStore.should_reply('hello', mentions, mentioned=True,
+                                   behaviour=behaviour)
+    assert not GroupStore.should_reply('hello', mentions, behaviour=behaviour)
+    every = dict(DEFAULT_GROUP_SETTINGS, group_mode='all')
+    assert GroupStore.should_reply('hello', every, behaviour=behaviour)
+    assert not GroupStore.should_reply('ok', every, behaviour=behaviour)
+    assert not GroupStore.should_reply('bye', every, behaviour=behaviour)
+    assert not GroupStore.should_reply('https://x.com', every, behaviour=behaviour)
+    muted = dict(every, bot_muted=True)
+    assert not GroupStore.should_reply('hello', muted, behaviour=behaviour)
+
+
+async def test_group_welcome_rendering(db):
+    groups = GroupStore(db)
+    await groups.ensure_group(-1, 'Team')
+    await groups.set_setting(-1, 'welcome_message', 'Hi {name}, welcome to {group}')
+    text = await groups.render_welcome(-1, name='Asha')
+    assert text == 'Hi Asha, welcome to Team'
+
+
+# ---- scoped history ----
+
+
+async def test_scoped_history_isolation(db):
+    await db.save_history(7, [{'role': 'user', 'content': 'private'}])
+    await db.save_history(7, [{'role': 'user', 'content': 'group'}],
+                          scope='group:-100')
+    assert (await db.get_history(7))[0]['content'] == 'private'
+    assert (await db.get_history(7, 'group:-100'))[0]['content'] == 'group'
+    await db.delete_history(7, 'group:-100')
+    assert await db.get_history(7, 'group:-100') is None
+    assert await db.get_history(7) is not None
+
+
+# ---- command center ----
+
+
+async def test_enable_disable_is_persisted_and_affects_menu(db):
+    center, *_ = make_center(db)
+    assert await center.is_enabled('pdf')
+    await center.update_settings('pdf', {'enabled': False})
+    assert not await center.is_enabled('pdf')
+    menu = dict(await center.menu())
+    assert 'pdf' not in menu
+    assert 'help' in menu
+    result = await center.execute('pdf', ctx(999))
+    assert not result.ok and not result.executed
+    # reset restores the default
+    await center.reset_settings('pdf')
+    assert await center.is_enabled('pdf')
+
+
+async def test_permission_narrowing_cannot_expand(db):
+    center, *_ = make_center(db)
+    # start is available to every role; narrowing to one role is allowed
+    updated = await center.update_settings('start', {'roles': ['user']})
+    assert updated['roles'] == ['user']
+    # unknown roles are ignored
+    updated = await center.update_settings('start', {'roles': ['admin', 'master']})
+    assert updated['roles'] == ['master']
+    # master-only command cannot be widened to users
+    updated = await center.update_settings('stop', {'roles': ['user', 'master']})
+    assert updated['roles'] == ['master']
+
+
+async def test_master_only_command_denied_for_user(db):
+    center, *_ = make_center(db)
+    result = await center.execute('owners', ctx(42))
+    assert not result.ok
+    assert 'permission' in result.text.casefold()
+    # a forged role in the request cannot bypass the real permission check
+    forged = await center.execute('stop', ctx(42, role='master', confirmed=True))
+    assert not forged.ok
+    assert forged.executed is False
+
+
+async def test_reserved_dashboard_actor_is_master_without_admin(db):
+    center, *_ = make_center(db, admin_id=None)
+    assert await center.role_for(0) == ROLE_MASTER
+    result = await center.execute('owners', ctx(0))
+    assert result.ok
+
+
+async def test_sensitive_command_requires_confirmation(db):
+    center, *_ = make_center(db)
+    first = await center.execute('stop', ctx(999))
+    assert first.needs_confirmation and not first.ok
+    assert await db.get_meta('bot_paused') is None
+    confirmed = await center.execute('stop', ctx(999, confirmed=True))
+    assert confirmed.ok
+    assert await db.get_meta('bot_paused') == '1'
+    resumed = await center.execute('start', ctx(999, confirmed=True))
+    assert resumed.ok
+    assert await db.get_meta('bot_paused') == '0'
+
+
+async def test_full_memory_and_memory_users(db):
+    center, *_ = make_center(db)
+    result = await center.execute('fullmemory',
+                                  ctx(999, args=['123', 'on'], confirmed=True))
+    assert result.ok
+    assert await db.is_full_memory(123)
+    listing = await center.execute('memoryusers', ctx(999))
+    assert listing.ok
+    assert any(u['user_id'] == 123 for u in listing.data['users'])
+    off = await center.execute('fullmemory',
+                               ctx(999, args=['123', 'off'], confirmed=True))
+    assert off.ok
+    assert not await db.is_full_memory(123)
+
+
+async def test_invitation_assign_and_accept(db):
+    center, _, groups, _ = make_center(db)
+    invite = await center.execute('assign',
+                                  ctx(999, args=['12345'], confirmed=True))
+    assert invite.ok
+    token = invite.data['token']
+    accepted = await center.execute('accept', ctx(12345, args=[token]))
+    assert accepted.ok
+    assert await groups.is_global_owner(12345)
+    # a token cannot be reused
+    again = await center.execute('accept', ctx(12345, args=[token]))
+    assert not again.ok
+
+
+async def test_invitation_rejects_wrong_user(db):
+    center, *_ = make_center(db)
+    invite = await center.execute('assign',
+                                  ctx(999, args=['12345'], confirmed=True))
+    token = invite.data['token']
+    wrong = await center.execute('accept', ctx(555, args=[token]))
+    assert not wrong.ok
+
+
+async def test_groupset_updates_group_setting(db):
+    center, _, groups, _ = make_center(db)
+    await groups.register(-100, title='Demo', owner_id=999, verified=True)
+    result = await center.execute(
+        'groupset', ctx(999, chat_id=-100, chat_type='group',
+                        args=['group_mode', 'all'], confirmed=True))
+    assert result.ok
+    assert (await groups.effective_settings(-100))['group_mode'] == 'all'
+
+
+async def test_registergroup_and_mygroups(db):
+    center, _, groups, _ = make_center(db)
+    registered = await center.execute(
+        'registergroup', ctx(999, chat_id=-200, chat_type='group',
+                             args=['My Group'], is_group_admin=True))
+    assert registered.ok
+    assert (await groups.get_group(-200))['status'] == 'verified'
+    mine = await center.execute('mygroups', ctx(999))
+    assert mine.ok and '-200' in mine.text
+
+
+async def test_help_respects_role_and_enablement(db):
+    center, *_ = make_center(db)
+    user_help = await center.execute('help', ctx(42))
+    assert '/start' in user_help.text
+    assert '/stop' not in user_help.text
+    master_help = await center.execute('help', ctx(999))
+    assert '/stop' in master_help.text
+    await center.update_settings('search', {'enabled': False})
+    master_help = await center.execute('help', ctx(999))
+    assert '/search' not in master_help.text
+
+
+async def test_audit_log_records_runs(db):
+    center, *_ = make_center(db)
+    await center.execute('help', ctx(999))
+    entries = await db.list_audit(limit=10)
+    assert entries
+    assert entries[0]['command'] == 'help'
+
+
+# ---- dashboard API ----
+
+
+class FakeApplication:
+    def __init__(self):
+        self.bot_data = {}
+
+        class Bot:
+            def __init__(self):
+                self.menus = []
+
+            async def set_my_commands(self, commands):
+                self.menus.append(list(commands))
+                return True
+
+            async def send_message(self, **kwargs):
+                return type('M', (), {'message_id': 1})()
+
+            async def send_photo(self, **kwargs):
+                return type('M', (), {'message_id': 2})()
+
+            async def send_video(self, **kwargs):
+                return type('M', (), {'message_id': 3})()
+
+            async def send_document(self, **kwargs):
+                return type('M', (), {'message_id': 4})()
+        self.bot = Bot()
+
+
+@pytest_asyncio.fixture
+async def api(db):
+    cfg = make_config(telegram={'token': 't', 'admin_id': 999})
+    application = FakeApplication()
+    server = DashboardServer(db, cfg, application)
+    persona = PersonaStore(db)
+    groups = GroupStore(db)
+    commands = CommandCenter(cfg, db, persona, groups)
+    manager, registry = make_manager(db, [], cfg=cfg)
+    services = Services(cfg=cfg, db=db, registry=registry, chat=manager,
+                        persona=persona, groups=groups, commands=commands)
+    commands.services = services
+    application.bot_data['services'] = services
+    async with TestClient(TestServer(server._app())) as http:
+        http.menu_calls = application.bot.menus
+        yield http
+
+
+async def test_dashboard_persona_roundtrip(api):
+    response = await api.get('/api/persona')
+    assert response.status == 200
+    data = await response.json()
+    assert data['ok']
+    assert data['persona']['name']
+    assert 'behaviour' in data and 'learning' in data and 'personal' in data
+
+    response = await api.post('/api/persona', json={'persona': {'name': 'Nova'}})
+    assert response.status == 200
+    assert (await response.json())['persona']['name'] == 'Nova'
+    assert (await (await api.get('/api/persona')).json())['persona']['name'] == 'Nova'
+
+
+async def test_dashboard_commands_list_and_legacy(api):
+    response = await api.get('/api/commands')
+    assert response.status == 200
+    data = await response.json()
+    assert {c['name'] for c in data['commands']} == EXPECTED_COMMANDS
+    legacy = {c['name'] for c in data['legacy']}
+    assert {'retry', 'undo', 'delete', 'statistics', 'limit', 'model',
+            'style', 'tools'} <= legacy
+    # these depend on optional features and are present only when configured
+    assert 'retry' in legacy
+
+
+async def test_dashboard_command_run_and_confirmation(api):
+    response = await api.post('/api/commands/stop/run', json={'actor_id': 999})
+    data = await response.json()
+    assert data['needs_confirmation'] is True
+    assert data['executed'] is False
+
+    response = await api.post('/api/commands/stop/run',
+                              json={'actor_id': 999, 'confirmed': True})
+    data = await response.json()
+    assert data['ok'] is True
+    assert data['text']
+
+    history = await (await api.get('/api/commands/history')).json()
+    assert history['history']
+
+
+async def test_dashboard_cannot_forge_role(api):
+    response = await api.post('/api/commands/stop/run',
+                              json={'actor_id': 42, 'role': 'master',
+                                    'confirmed': True})
+    data = await response.json()
+    assert data['ok'] is False
+    assert data['executed'] is False
+
+
+async def test_dashboard_disable_hides_from_menu(api):
+    before = len(api.menu_calls)
+    response = await api.post('/api/commands/pdf', json={'enabled': False})
+    assert response.status == 200
+    assert len(api.menu_calls) > before
+    assert 'pdf' not in dict(api.menu_calls[-1])
+    data = await (await api.get('/api/commands')).json()
+    menu = dict(data['menu'])
+    assert 'pdf' not in menu
+    # re-enable for other tests / real use
+    await api.post('/api/commands/pdf', json={'reset': True})
+    data = await (await api.get('/api/commands')).json()
+    assert 'pdf' in dict(data['menu'])
+
+
+async def test_dashboard_groups_crud(api):
+    response = await api.get('/api/groups')
+    data = await response.json()
+    assert data['ok']
+    assert set(data['keys']) == set(DEFAULT_GROUP_SETTINGS)
+
+    response = await api.post('/api/groups', json={
+        'chat_id': '-100', 'title': 'Demo',
+        'settings': {'group_mode': 'all', 'name': 'Acme'}})
+    assert response.status == 200
+    assert (await response.json())['settings']['group_mode'] == 'all'
+
+    detail = await (await api.get('/api/groups/-100')).json()
+    assert detail['group']['title'] == 'Demo'
+    assert detail['settings']['name'] == 'Acme'
+
+    missing = await api.get('/api/groups/-404')
+    assert missing.status == 404
+
+
+async def test_dashboard_global_group_defaults(api):
+    response = await api.post('/api/groups', json={
+        'global': True, 'settings': {'group_mode': 'all', 'bot_removal': False}})
+    data = await response.json()
+    assert data['global_defaults']['group_mode'] == 'all'
+    assert data['global_defaults']['bot_removal'] is False
+
+
+async def test_dashboard_command_update_and_get(api):
+    response = await api.post('/api/commands/help', json={
+        'description': 'Custom help text', 'usage': '/help'})
+    data = await response.json()
+    assert data['command']['description'] == 'Custom help text'
+    fetched = await (await api.get('/api/commands/help')).json()
+    assert fetched['command']['description'] == 'Custom help text'
+    await api.post('/api/commands/help', json={'reset': True})
+
+
+# ---- user memory management ----
+
+
+async def test_user_memory_endpoints(api):
+    created = await (await api.post('/api/users/123/memories',
+                                    json={'content': 'Likes cricket'})).json()
+    assert created['ok']
+    listed = await (await api.get('/api/users/123/memories')).json()
+    item = next(m for m in listed['memories'] if m['content'] == 'Likes cricket')
+    updated = await (await api.post(
+        f"/api/users/123/memories/{item['id']}",
+        json={'content': 'Loves cricket'})).json()
+    assert updated['updated'] is True
+    listed = await (await api.get('/api/users/123/memories')).json()
+    assert any(m['content'] == 'Loves cricket' for m in listed['memories'])
+    deleted = await (await api.delete(
+        f"/api/users/123/memories/{item['id']}")).json()
+    assert deleted['deleted'] is True
+    await api.post('/api/users/123/memories', json={'content': 'Temporary'})
+    cleared = await (await api.delete('/api/users/123/memories')).json()
+    assert cleared['deleted'] >= 1
+
+
+# ---- broadcasts / scheduled messages ----
+
+
+async def test_broadcast_scope_and_log(api):
+    await api.post('/api/groups', json={'chat_id': '-100', 'title': 'A'})
+    await api.post('/api/groups', json={'chat_id': '-200', 'title': 'B'})
+    sent = await (await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'kind': 'text', 'text': 'Hello groups',
+        'group_ids': ['-100']})).json()
+    assert sent['ok'] is True and sent['sent'] == 1 and sent['failed'] == 0
+
+    # an owner of -100 cannot broadcast to -200
+    await api.post('/api/groups/-100', json={
+        'action': 'owner_add', 'owner_id': 555})
+    denied = await api.post('/api/broadcasts', json={
+        'actor_id': 555, 'kind': 'text', 'text': 'Nope',
+        'group_ids': ['-200']})
+    assert denied.status == 400
+    log = await (await api.get('/api/broadcasts')).json()
+    assert any(h['sent'] == 1 for h in log['history'])
+
+
+async def test_schedule_crud_and_delivery(api, db):
+    await api.post('/api/groups', json={'chat_id': '-100', 'title': 'A'})
+    saved = await (await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'text': 'Morning update',
+        'verified_only': False})).json()
+    assert saved['schedule']['text'] == 'Morning update'
+    schedules = await (await api.get('/api/schedule')).json()
+    assert any(s['text'] == 'Morning update' for s in schedules['schedules'])
+
+    from sirchatalot.broadcasts import ScheduleService
+    from sirchatalot.groups import GroupStore
+
+    class Bot:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, **kwargs):
+            self.sent.append(kwargs)
+            return type('M', (), {'message_id': 9})()
+
+    bot = Bot()
+    service = ScheduleService(db, GroupStore(db), bot)
+    from datetime import datetime
+    await service.tick(datetime(2026, 11, 26, 9, 30))
+    assert any(k.get('text') == 'Morning update' for k in bot.sent)
+    # deduplication: same minute must not send twice
+    await service.tick(datetime(2026, 11, 26, 9, 30))
+    assert len(bot.sent) == 1
+
+    removed = await (await api.delete(
+        '/api/schedule/' + saved['schedule']['id'])).json()
+    assert removed['deleted'] is True
+
+
+async def test_join_link_placeholder_and_inline_moderated_link(db):
+    groups = GroupStore(db)
+    await groups.ensure_group(-1, 'Team')
+    await groups.set_setting(-1, 'join_link', 'https://t.me/team')
+    await groups.set_setting(-1, 'welcome_message', 'Join {join_link}, {name}')
+    text = await groups.render_welcome(-1, name='Asha')
+    assert 'https://t.me/team' in text
+
+    settings = dict(DEFAULT_GROUP_SETTINGS, links_allowed=False)
+    actions = GroupStore.moderate(
+        '\nhttps://spam.example', settings,
+        allowed_links=[], blocked_links=[])
+    assert any(a['reason'] == 'disallowed link' for a in actions)
+
+
+# ---- Telegram adapter (same executor as the dashboard) ----
+
+
+class FakeMessage:
+    def __init__(self, text):
+        self.text = text
+        self.message_id = 1
+        self.reply_to_message = None
+        self.replies = []
+
+    async def reply_text(self, text, **kwargs):
+        self.replies.append(text)
+        return True
+
+
+class FakeUser:
+    def __init__(self, uid):
+        self.id = uid
+        self.first_name = 'Tester'
+        self.full_name = 'Tester'
+        self.username = 'tester'
+        self.is_bot = False
+
+
+class FakeChat:
+    def __init__(self, chat_id=-5, chat_type='private'):
+        self.id = chat_id
+        self.type = chat_type
+
+
+class FakeUpdate:
+    def __init__(self, text, user_id, chat_id=-5, chat_type='private'):
+        self.message = FakeMessage(text)
+        self.effective_message = self.message
+        self.effective_chat = FakeChat(chat_id, chat_type)
+        self.effective_user = FakeUser(user_id)
+
+
+class FakeTgBot:
+    username = 'testbot'
+    id = 777
+
+    async def send_message(self, **kwargs):
+        return True
+
+    async def send_document(self, **kwargs):
+        return True
+
+
+class FakeContext:
+    def __init__(self, services):
+        self.bot = FakeTgBot()
+        self.application = type('A', (), {'bot_data': {'services': services}})()
+
+
+async def test_telegram_adapter_help_and_confirmation(db):
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    center.services = services
+
+    update = FakeUpdate('/help', 42)
+    await handlers.run_ishani_command(update, FakeContext(services))
+    assert any('/start' in r for r in update.message.replies)
+
+    denied = FakeUpdate('/stop confirm', 42)
+    await handlers.run_ishani_command(denied, FakeContext(services))
+    assert any('permission' in r.casefold() for r in denied.message.replies)
+    assert await db.get_meta('bot_paused') is None
+
+    asked = FakeUpdate('/stop', 999)
+    await handlers.run_ishani_command(asked, FakeContext(services))
+    assert any('/stop confirm' in r for r in asked.message.replies)
+
+    stopped = FakeUpdate('/stop confirm', 999)
+    await handlers.run_ishani_command(stopped, FakeContext(services))
+    assert await db.get_meta('bot_paused') == '1'
+
+    started = FakeUpdate('/start', 999)
+    await handlers.run_ishani_command(started, FakeContext(services))
+    assert await db.get_meta('bot_paused') == '0'
+
+
+async def test_telegram_adapter_disabled_command_does_not_run(db):
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    center.services = services
+    await center.update_settings('pdf', {'enabled': False})
+
+    update = FakeUpdate('/pdf', 999)
+    await handlers.run_ishani_command(update, FakeContext(services))
+    assert any('disabled' in r.casefold() for r in update.message.replies)
+
+
+async def test_telegram_adapter_runs_all_22_commands(db):
+    '''Every command goes through the same executor used by the dashboard.'''
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    center.services = services
+    await db.upsert_file('999', 'guide.txt', 'Test', True)
+    await db.put_document('999', 'guide.txt', b'hello', 'text/plain')
+    await groups.register(-100, title='Live', owner_id=999, verified=True)
+
+    seen = []
+
+    async def invoke(text, user=999, **kwargs):
+        update = FakeUpdate(text, user, **kwargs)
+        await handlers.run_ishani_command(update, FakeContext(services))
+        assert update.message.replies, f'{text} produced no reply'
+        seen.append(text.split()[0])
+        return update
+
+    steps = [
+        ('/start', {}),
+        ('/help', {}),
+        ('/pdf', {}),
+        ('/document', {}),
+        ('/details', {}),
+        ('/search sirchatalot', {}),
+        ('/panel', {}),
+        ('/learn Always answer politely', {}),
+        ('/assigngroup 12345 -100', {}),
+        ('/unassigngroup -100', {}),
+        ('/verifygroup -100', {}),
+        ('/owners', {}),
+        ('/fullmemory 12345 on confirm', {}),
+        ('/memoryusers', {}),
+        ('/webtoken confirm', {}),
+        ('/registergroup Live', {'chat_id': -100, 'chat_type': 'group'}),
+        ('/groupset group_mode all confirm',
+         {'chat_id': -100, 'chat_type': 'group'}),
+        ('/stop confirm', {}),
+        ('/start', {}),
+    ]
+    for text, kwargs in steps:
+        await invoke(text, **kwargs)
+
+    invite = await invoke('/assign 12345 -100 confirm')
+    token = invite.message.replies[0].split('Token: ')[1].splitlines()[0].strip()
+    await invoke('/accept ' + token, user=12345)
+    await invoke('/mygroups', user=12345)
+    await invoke('/grouppanel', user=12345)
+
+    assert set(seen) == {'/' + name for name in COMMAND_SPECS} | {'/start'}
+    assert await db.get_meta('bot_paused') == '0'

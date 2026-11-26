@@ -124,10 +124,10 @@ async def test_old_tool_results_truncated(db):
     assert tool_message['content'].endswith('[truncated]')
 
 
-async def test_read_file_tool(tmp_path):
+async def test_read_file_tool(db):
     from sirchatalot.files.rag import FilesRAG
     from tests.test_rag import FakeEmbeddings, files_config
-    rag = FilesRAG(files_config(), FakeEmbeddings(), chromadb_path=str(tmp_path / 'c'))
+    rag = FilesRAG(files_config(), FakeEmbeddings(), db=db)
     text = '\n\n'.join(f'paragraph {i} ' + 'words ' * 30 for i in range(20))
     await rag.process_text(text, 'u1', 'long.txt')
 

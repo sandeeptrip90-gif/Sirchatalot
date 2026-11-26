@@ -1,6 +1,7 @@
 '''
 Access control: banlist, whitelist with access codes, and rate limiting.
-whitelist.txt / banlist.txt stay as plain text files in ./data (human-editable).
+Lists are stored in MongoDB (settings collection). Legacy ./data/*.txt lists
+are imported automatically on first use for backwards compatibility.
 '''
 
 import asyncio
@@ -36,12 +37,23 @@ def _read_ids(path: str) -> set[str]:
         return set()
 
 
-async def _add_to_whitelist(user_id: int) -> None:
+LEGACY_PATHS = {'whitelist': WHITELIST_PATH, 'banlist': BANLIST_PATH}
+
+
+async def _stored_ids(kind: str, db) -> set[str]:
+    '''Read a list from MongoDB; import the legacy text file only once.'''
+    ids = await db.get_id_set(kind)
+    if not ids:
+        legacy = _read_ids(LEGACY_PATHS[kind])
+        if legacy:
+            await db.set_id_set(kind, legacy)
+            ids = await db.get_id_set(kind)
+    return ids
+
+
+async def _add_to_whitelist(user_id: int, db) -> None:
     async with _whitelist_lock:
-        ids = _read_ids(WHITELIST_PATH)
-        if str(user_id) not in ids:
-            with open(WHITELIST_PATH, 'a', encoding='utf-8') as f:
-                f.write(f'{user_id}\n')
+        await db.add_to_id_set('whitelist', user_id)
 
 
 async def check_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
@@ -64,16 +76,17 @@ async def check_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
     except Exception:
         logger.debug('Could not store user identity', exc_info=True)
 
-    if cfg.telegram.banlist_enabled and str(user.id) in _read_ids(BANLIST_PATH):
+    if (cfg.telegram.banlist_enabled
+            and str(user.id) in await _stored_ids('banlist', services.db)):
         logger.warning(f'Restricted access to banned user: {user.id}')
         if reply_target is not None:
             await reply_target.reply_text('You are banned.')
         return False
 
     if cfg.telegram.access_codes:
-        if str(user.id) not in _read_ids(WHITELIST_PATH):
+        if str(user.id) not in await _stored_ids('whitelist', services.db):
             if message is not None and message.strip() in cfg.telegram.access_codes:
-                await _add_to_whitelist(user.id)
+                await _add_to_whitelist(user.id, services.db)
                 logger.info(f'Granted access to user {user.id} via access code')
                 if reply_target is not None:
                     await reply_target.reply_text('You are now able to use this bot. Welcome!')

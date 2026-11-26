@@ -7,6 +7,7 @@ place that reads it; everything else receives typed config objects via construct
 '''
 
 import os
+import re
 import sys
 
 import yaml
@@ -159,7 +160,7 @@ class AudioConfig(StrictModel):
 
 
 class WebSearchConfig(StrictModel):
-    provider: str = 'google'          # google | searxng | tavily | brave
+    provider: str = 'google'          # google | searxng | tavily | brave | duckduckgo
     api_key: str | None = None        # google, tavily, brave
     cse_id: str | None = None         # google
     url: str | None = None            # searxng instance base URL
@@ -168,7 +169,7 @@ class WebSearchConfig(StrictModel):
     @field_validator('provider')
     @classmethod
     def _known_provider(cls, v):
-        if v.lower() not in ('google', 'searxng', 'tavily', 'brave'):
+        if v.lower() not in ('google', 'searxng', 'tavily', 'brave', 'duckduckgo'):
             raise ValueError(f'unknown web search provider: {v}')
         return v.lower()
 
@@ -329,11 +330,42 @@ def config_path() -> str:
     return os.environ.get('SIRCHATALOT_CONFIG', DEFAULT_CONFIG_PATH)
 
 
+def mongodb_config_from_env() -> dict:
+    '''
+    MongoDB settings are deployment configuration, so they live in environment
+    variables rather than config.yaml. The connection string is never logged or
+    written to disk by the application.
+    '''
+    return {
+        'uri': os.environ.get('MONGODB_URI', ''),
+        'database': os.environ.get('MONGODB_DATABASE', 'sirchatalot'),
+        'collection_prefix': os.environ.get('MONGODB_COLLECTION_PREFIX',
+                                            'sirchatalot_'),
+        'vector_search': os.environ.get('MONGODB_VECTOR_SEARCH', 'auto'),
+        'vector_index': os.environ.get('MONGODB_VECTOR_INDEX',
+                                       'sirchatalot_vector_index'),
+        'server_selection_timeout_ms': int(
+            os.environ.get('MONGODB_SERVER_SELECTION_TIMEOUT_MS', '10000')),
+    }
+
+
+def _expand_env(text: str) -> str:
+    '''Replace ${VAR} placeholders with values from .env / the environment.'''
+    return re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}',
+                  lambda m: os.environ.get(m.group(1), m.group(0)), text)
+
+
 def load_config(path: str | None = None) -> AppConfig:
     path = path or config_path()
     try:
+        # Local .env is the intended place for Telegram/model/Mongo credentials.
+        try:
+            from dotenv import load_dotenv
+            load_dotenv()
+        except ImportError:
+            pass
         with open(path, encoding='utf-8') as f:
-            raw = yaml.safe_load(f)
+            raw = yaml.safe_load(_expand_env(f.read()))
     except FileNotFoundError:
         raise ConfigError(
             f'Config file not found: {path}\n'
@@ -344,13 +376,21 @@ def load_config(path: str | None = None) -> AppConfig:
     if not isinstance(raw, dict):
         raise ConfigError(f'Config file {path} must contain a YAML mapping, got {type(raw).__name__}')
     try:
-        return AppConfig.model_validate(raw)
+        cfg = AppConfig.model_validate(raw)
     except ValidationError as e:
         lines = [f'Config file {path} is invalid:']
         for err in e.errors():
             loc = '.'.join(str(p) for p in err['loc']) or '<root>'
             lines.append(f'  - {loc}: {err["msg"]}')
         raise ConfigError('\n'.join(lines)) from None
+    # The OpenAI client refuses empty API keys. A placeholder lets the bot boot
+    # (and the dashboard API key field can replace it at runtime).
+    for spec in cfg.models:
+        if not spec.api_key:
+            spec.api_key = 'not-needed'
+    if cfg.files is not None and not cfg.files.embeddings.api_key:
+        cfg.files.embeddings.api_key = 'not-needed'
+    return cfg
 
 
 def main() -> int:

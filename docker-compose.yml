@@ -2,6 +2,14 @@ services:
   sirchatalot:
     image: sazonovanton/sirchatalot:latest
     container_name: SirChatalot
+    # MongoDB settings come from the environment (Docker Compose reads .env).
+    environment:
+      MONGODB_URI: ${MONGODB_URI:?set MONGODB_URI in .env}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-sirchatalot}
+      MONGODB_COLLECTION_PREFIX: ${MONGODB_COLLECTION_PREFIX:-sirchatalot_}
+      MONGODB_VECTOR_SEARCH: ${MONGODB_VECTOR_SEARCH:-auto}
+      MONGODB_VECTOR_INDEX: ${MONGODB_VECTOR_INDEX:-sirchatalot_vector_index}
+      SIRCHATALOT_HEALTH_PORT: ${SIRCHATALOT_HEALTH_PORT:-8080}
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs

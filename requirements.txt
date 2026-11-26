@@ -3,8 +3,12 @@ openai>=1.30.0
 tiktoken
 pydantic>=2.5
 PyYAML>=6.0
+python-dotenv>=1.0   # loads .env for ${VAR} placeholders in config.yaml
+# MongoDB: persistent database (PyMongo Async API) + GridFS
+pymongo[srv]>=4.9
+# Optional, only for the one-off SQLite migration (read-only)
 aiosqlite>=0.19
-mcp>=1.9
+mcp>=1.9,<2   # 2.x renamed streamablehttp_client and breaks MCPManager
 telegramify-markdown>=0.5
 trafilatura>=1.8
 pydub>=0.25.1
@@ -14,5 +18,7 @@ Pillow
 aiohttp
 BeautifulSoup4
 aiofiles
+# Optional, only for the `local` embeddings provider (ONNX MiniLM model);
+# no longer used for any persistent storage.
 chromadb
 PyMuPDF

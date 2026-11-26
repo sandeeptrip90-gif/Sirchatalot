@@ -16,6 +16,11 @@ class Services:
     chat: ChatManager
     files_proc: object | None = None   # files.extract.FilesProcessor
     files_rag: object | None = None    # files.rag.FilesRAG
+    persona: object | None = None      # persona.PersonaStore
+    groups: object | None = None       # groups.GroupStore
+    commands: object | None = None     # commands.CommandCenter
+    web_search: object | None = None   # tools.web search engine
+    url_opener: object | None = None   # tools.web.UrlOpener
 
 
 def get_services(context) -> Services:

@@ -1,0 +1,241 @@
+'''Same-port dashboard/API tests — no network, no real Telegram or MongoDB.'''
+
+import base64
+
+import pytest
+import pytest_asyncio
+from aiohttp.test_utils import TestClient, TestServer
+
+from sirchatalot.config import WebSearchConfig
+from sirchatalot.dashboard import (ADMIN_CHAT_USER_ID, DashboardServer,
+                                   apply_overrides)
+from sirchatalot.db import Database
+from sirchatalot.files.extract import FilesProcessor
+from sirchatalot.files.rag import FilesRAG
+from sirchatalot.memory import MemoryStore
+from sirchatalot.tg.services import Services
+from tests.conftest import make_config
+from tests.fake_mongo import FakeGridFSBucket, FakeMongoClient
+from tests.test_agent import text_result
+from tests.test_chat_manager import make_manager
+from tests.test_rag import FakeEmbeddings, files_config
+
+
+class FakeApplication:
+    def __init__(self):
+        self.bot_data = {}
+
+        class Bot:
+            async def set_my_commands(self, commands):
+                return True
+        self.bot = Bot()
+
+
+@pytest_asyncio.fixture
+async def dashboard():
+    client = FakeMongoClient()
+    db = Database(client=client,
+                  bucket_factory=lambda d, bucket_name: FakeGridFSBucket(
+                      d, bucket_name))
+    await db.connect()
+    cfg = make_config(
+        files={'embeddings': {'api_key': 'k', 'model': 'm'}},
+        memory={'max_items': 5},
+        rate_limit={'window_seconds': 3600, 'general_limit': 10})
+    application = FakeApplication()
+    server = DashboardServer(db, cfg, application)
+    manager, registry = make_manager(
+        db, [text_result('hello from admin')], cfg=cfg,
+        files_rag=FilesRAG(cfg.files, FakeEmbeddings(), db=db),
+        memory=MemoryStore(cfg.memory, db))
+    application.bot_data['services'] = Services(
+        cfg=cfg, db=db, registry=registry, chat=manager,
+        files_proc=FilesProcessor(), files_rag=manager.files_rag)
+    yield server, db, cfg
+    await db.close()
+
+
+@pytest_asyncio.fixture
+async def client(dashboard):
+    server, _, _ = dashboard
+    async with TestClient(TestServer(server._app())) as http:
+        yield http
+
+
+def headers():
+    return {'Authorization': 'Bearer test-token'}
+
+
+async def jget(client, path, **kwargs):
+    response = await client.get(path, **kwargs)
+    return response.status, await response.json()
+
+
+async def jpost(client, path, body=None, **kwargs):
+    response = await client.post(path, json=body or {}, **kwargs)
+    return response.status, await response.json()
+
+
+async def jdelete(client, path, body=None, **kwargs):
+    response = await client.delete(path, json=body or {}, **kwargs)
+    return response.status, await response.json()
+
+
+async def test_static_dashboard_and_health_are_on_the_same_app(client):
+    response = await client.get('/')
+    assert response.status == 200
+    text = await response.text()
+    assert 'Control Center' in text
+    assert 'RESTRICTED ACCESS' not in text
+
+    response = await client.get('/health')
+    assert response.status == 200
+    assert (await response.json())['status'] == 'ok'
+
+
+async def test_api_is_directly_accessible(client):
+    status, data = await jget(client, '/api/status')
+    assert status == 200
+    assert data['bot_online'] is True
+    assert data['authenticated'] is True
+
+
+async def test_status_and_config_are_real(client):
+    _, status = await jget(client, '/api/status', headers=headers())
+    assert status['bot_online'] is True
+    assert status['storage'].startswith('MongoDB')
+    assert status['features']['rag'] is True
+    assert 'help' in status['commands']
+
+    _, config = await jget(client, '/api/config', headers=headers())
+    assert config['default_model'] == 'primary'
+    assert config['files']['chunk_size'] == 600
+    assert 'token' not in config['telegram']
+
+
+async def test_admin_chat_is_isolated_and_persisted(client, dashboard):
+    _, db, _ = dashboard
+    status, data = await jpost(client, '/api/chat', {'message': 'hello'},
+                               headers=headers())
+    assert status == 200
+    assert data['text'] == 'hello from admin'
+
+    history = await db.get_history(ADMIN_CHAT_USER_ID)
+    assert [m['content'] for m in history if m['role'] == 'user'] == ['hello']
+    assert await db.get_history(12345) is None
+
+    _, chat = await jget(client, '/api/chat', headers=headers())
+    assert chat['user_id'] == ADMIN_CHAT_USER_ID
+    assert chat['messages'][-1]['text'] == 'hello from admin'
+
+    _, undone = await jpost(client, '/api/chat/undo', headers=headers())
+    assert undone['undone'] is True
+    assert [m for m in await db.get_history(ADMIN_CHAT_USER_ID)
+            if m['role'] == 'user'] == []
+
+
+async def test_users_list_reflects_database(client, dashboard):
+    _, db, _ = dashboard
+    await db.set_user_identity(55, 'Ada', 'ada')
+    await db.save_history(55, [{'role': 'user', 'content': 'hi'}])
+
+    _, data = await jget(client, '/api/users', headers=headers())
+    users = data['users']
+    assert [u['id'] for u in users] == ['55']
+    assert users[0]['name'] == 'Ada'
+    _, detail = await jget(client, '/api/users/55', headers=headers())
+    assert detail['messages'][0]['text'] == 'hi'
+
+    status, search = await jget(client, '/api/users?search=ada',
+                                headers=headers())
+    assert status == 200 and len(search['users']) == 1
+
+
+async def test_models_memory_and_tools_endpoints(client, dashboard):
+    _, db, _ = dashboard
+    _, models = await jget(client, '/api/models', headers=headers())
+    assert [m['name'] for m in models['models']] == ['primary', 'backup']
+
+    _, selected = await jpost(client, '/api/models/select',
+                              {'model': 'backup'}, headers=headers())
+    assert selected['model'] == 'backup'
+    assert await db.get_selected_model(ADMIN_CHAT_USER_ID) == 'backup'
+
+    _, saved = await jpost(client, '/api/memory',
+                           {'content': 'the admin likes knights'},
+                           headers=headers())
+    assert saved['saved'] is True
+    _, memories = await jget(client, '/api/memory', headers=headers())
+    assert memories['memories'][0]['content'] == 'the admin likes knights'
+
+    _, tools = await jget(client, '/api/tools', headers=headers())
+    group = tools['tools'][0]['name']
+    _, toggled = await jpost(client, '/api/tools',
+                             {'name': group, 'enabled': False},
+                             headers=headers())
+    assert toggled['enabled'] is False
+    assert group in await db.get_disabled_tools(ADMIN_CHAT_USER_ID)
+
+
+async def test_rag_upload_search_and_delete(client, dashboard):
+    status, data = await jpost(client, '/api/rag/upload', {
+        'filename': 'notes.txt', 'owner': '0',
+        'data': base64.b64encode(b'apple pie recipe').decode(),
+    }, headers=headers())
+    assert status == 200
+    assert data['filename'] == 'notes.txt'
+
+    _, rag = await jget(client, '/api/rag', headers=headers())
+    assert rag['files'][0]['filename'] == 'notes.txt'
+    assert rag['files'][0]['has_original'] is True
+
+    _, result = await jpost(client, '/api/rag/search', {'query': 'apple'},
+                            headers=headers())
+    assert result['hits'][0]['filename'] == 'notes.txt'
+
+    _, deleted = await jdelete(client, '/api/rag/file',
+                               {'owner': '0', 'filename': 'notes.txt'},
+                               headers=headers())
+    assert deleted['deleted'] is True
+    _, rag = await jget(client, '/api/rag', headers=headers())
+    assert rag['files'] == []
+
+
+async def test_settings_persist_in_database(client, dashboard):
+    _, db, cfg = dashboard
+    _, data = await jpost(client, '/api/behaviour', {
+        'system_message': 'You are a librarian.', 'style': None,
+    }, headers=headers())
+    assert data['system_message'] == 'You are a librarian.'
+    assert cfg.chat.system_message == 'You are a librarian.'
+
+    await jpost(client, '/api/rate-limits',
+                {'window_seconds': 99, 'general_limit': 3}, headers=headers())
+    assert cfg.rate_limit.window_seconds == 99
+
+    cfg2 = make_config(
+        files={'embeddings': {'api_key': 'k', 'model': 'm'}},
+        rate_limit={'window_seconds': 3600, 'general_limit': 10})
+    await apply_overrides(cfg2, db)
+    assert cfg2.chat.system_message == 'You are a librarian.'
+    assert cfg2.rate_limit.window_seconds == 99
+
+    _, stats = await jget(client, '/api/statistics', headers=headers())
+    assert stats['users'] == 0        # admin id 0 is never counted as a user
+    assert stats['chunks'] == 0
+
+
+async def test_duckduckgo_provider_is_real():
+    cfg = WebSearchConfig(provider='duckduckgo', results=2)
+    from sirchatalot.tools.web import DuckDuckGoSearch, make_search_engine
+    assert isinstance(make_search_engine(cfg), DuckDuckGoSearch)
+    html = b'''
+      <div class="result"><a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.com%2Fa">Title A</a>
+      <div class="result__snippet">Snippet A</div></div>
+      <div class="result"><a class="result__a" href="https://example.com/b">Title B</a></div>
+    '''
+    parsed = DuckDuckGoSearch(cfg)._parse(html)
+    assert parsed == [
+        {'title': 'Title A', 'link': 'https://example.com/a', 'snippet': 'Snippet A'},
+        {'title': 'Title B', 'link': 'https://example.com/b', 'snippet': ''},
+    ]

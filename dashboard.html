@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>SirChatalot — Control Center</title>
+<style>
+:root{--bg:#0d1017;--t:#eceef5;--m:#8b92a6;--m2:#5f667a;--acc:#7b8cff;--acc2:#5568ef;--ok:#5fe3a1;--bad:#ff7a7a;
+--glass:linear-gradient(150deg,rgba(255,255,255,.08),rgba(255,255,255,.026));--hair:1px solid rgba(255,255,255,.085);
+--sh:inset 0 1px 0 rgba(255,255,255,.11),0 30px 70px -24px rgba(0,0,0,.65);--r:28px;--ease:cubic-bezier(.32,.72,0,1);
+--font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,system-ui,sans-serif}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--t);font:14px/1.45 var(--font);-webkit-font-smoothing:antialiased;overflow:hidden}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:
+ radial-gradient(60vw 50vh at 12% 8%,rgba(78,104,148,.42),transparent 70%),
+ radial-gradient(50vw 50vh at 92% 92%,rgba(100,112,240,.24),transparent 70%),
+ radial-gradient(40vw 40vh at 60% 40%,rgba(52,70,96,.25),transparent 70%),#0d1017}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;padding:0}
+.hidden{display:none!important}
+.muted{color:var(--m)}
+.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:9px;border:2px solid transparent;background-clip:padding-box}
+*::-webkit-scrollbar-track{background:transparent}
+.glass{background:var(--glass);border:var(--hair);box-shadow:var(--sh);backdrop-filter:blur(30px) saturate(170%);-webkit-backdrop-filter:blur(30px) saturate(170%);border-radius:var(--r)}
+
+#app{display:flex;gap:12px;height:100vh;padding:12px}
+
+/* rail */
+.rail{width:76px;flex:none;display:flex;flex-direction:column;padding:14px 12px;overflow:hidden;transition:width .5s var(--ease)}
+body.rail-open .rail{width:236px}
+.rail-top{display:flex;align-items:center;gap:12px;padding:0 4px 14px;height:54px}
+.logo{width:40px;height:40px;border-radius:14px;flex:none;display:grid;place-items:center;font-weight:800;letter-spacing:-.5px;color:#fff;background:linear-gradient(145deg,#8f9dff,#5568ef);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 8px 20px -6px rgba(85,104,239,.7)}
+.brand{font-size:16px;font-weight:650;letter-spacing:-.2px}
+#nav{flex:1;overflow:auto;display:flex;flex-direction:column;gap:2px;scrollbar-width:none;margin:0 -4px;padding:0 4px}
+#nav::-webkit-scrollbar{display:none}
+.nav-item,.nav-btn{display:flex;align-items:center;gap:12px;height:44px;padding:0 9px;border-radius:15px;color:var(--m);cursor:pointer;white-space:nowrap;transition:background .25s,color .25s;width:100%}
+.nav-item:hover,.nav-btn:hover{background:rgba(255,255,255,.06);color:var(--t)}
+.nav-item.active{background:rgba(123,140,255,.17);color:#fff;box-shadow:inset 0 0 0 1px rgba(123,140,255,.28)}
+.nav-item.active .ico{color:var(--acc)}
+.ico{width:24px;display:grid;place-items:center;flex:none}
+.lbl{opacity:0;transform:translateX(-6px);transition:opacity .3s,transform .4s var(--ease);font-weight:500}
+body.rail-open .lbl{opacity:1;transform:none;transition-delay:.08s}
+.sep{display:block;height:1px;background:rgba(255,255,255,.07);margin:8px 10px;flex:none}
+.nav-btn{margin-top:8px;flex:none}
+
+/* users panel */
+.users,.drawer{flex:none;overflow:hidden;display:flex;flex-direction:column;transition:width .55s var(--ease),opacity .3s,margin .55s var(--ease),visibility 0s}
+.users{width:320px}
+.users>*,.drawer>*{min-width:320px}
+body.users-hidden .users{width:0;opacity:0;margin-right:-12px;visibility:hidden;transition-delay:0s,0s,0s,.55s;border-width:0}
+.ph{display:flex;align-items:center;gap:10px;padding:22px 22px 6px}
+.ph h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.4px}
+.count{font-size:12px;color:var(--m);background:rgba(255,255,255,.07);border-radius:99px;padding:2px 9px}
+.live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(95,227,161,.15);margin-left:auto}
+.seg{display:flex;margin:12px 18px 6px;padding:3px;border-radius:14px;background:rgba(0,0,0,.28)}
+.seg button{flex:1;height:32px;border-radius:11px;color:var(--m);font-weight:550;font-size:13px;transition:.25s}
+.seg button.on{background:rgba(255,255,255,.12);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+.tab{display:flex;flex-direction:column;flex:1;min-height:0}
+.searchrow{display:flex;gap:8px;padding:10px 18px 8px}
+#userList,#commandList{flex:1;overflow:auto;padding:4px 12px 16px}
+.user{display:flex;align-items:center;gap:12px;padding:10px;border-radius:18px;cursor:pointer;border:1px solid transparent;transition:background .2s}
+.user:hover{background:rgba(255,255,255,.05)}
+.user.sel{background:rgba(123,140,255,.15);border-color:rgba(123,140,255,.28)}
+.avatar{width:42px;height:42px;flex:none;border-radius:15px;display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.3)}
+.user .name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.user .meta{font-size:12px;color:var(--m);white-space:nowrap;margin:0}
+.user>.meta{margin-left:auto;align-self:flex-start;padding-top:2px}
+.online{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-left:6px;vertical-align:middle}
+.command{padding:11px 12px;border-radius:14px;color:var(--m);font-size:13px}
+.command:nth-child(odd){background:rgba(255,255,255,.03)}
+.command b{color:var(--acc);font-weight:600}
+
+/* chat */
+.chat{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.ch{display:flex;align-items:center;gap:12px;padding:18px 22px 10px}
+.ch .t{min-width:0;margin-right:auto;padding-left:4px}
+.ch h1{margin:0;font-size:18px;font-weight:700;letter-spacing:-.3px}
+.ch p{margin:1px 0 0;font-size:12.5px;color:var(--m);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iconbtn{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none;color:var(--m);background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);transition:.25s}
+.iconbtn:hover{color:#fff;background:rgba(255,255,255,.12)}
+.pill{display:flex;align-items:center;gap:8px;height:40px;padding:0 15px;border-radius:99px;background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);color:var(--m);font-weight:550;font-size:13px}
+.pill:hover{color:#fff}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 4px rgba(255,122,122,.14)}
+body:has(#chipBot.on) .dot{background:var(--ok);box-shadow:0 0 0 4px rgba(95,227,161,.16)}
+.pw{position:relative}
+.pop{position:absolute;right:0;top:calc(100% + 10px);min-width:236px;padding:8px;z-index:40;border-radius:22px;background:linear-gradient(150deg,rgba(60,66,90,.7),rgba(26,30,42,.8));opacity:0;visibility:hidden;transform:translateY(-6px) scale(.97);transform-origin:top right;transition:opacity .22s,transform .35s var(--ease),visibility 0s .35s}
+.pop.up{top:auto;bottom:calc(100% + 12px);transform-origin:bottom right;transform:translateY(6px) scale(.97)}
+.pop.open{opacity:1;visibility:visible;transform:none;transition-delay:0s}
+.mi{display:flex;align-items:center;gap:12px;width:100%;padding:11px 12px;border-radius:14px;text-align:left;font-weight:500}
+.mi:hover{background:rgba(255,255,255,.08)}
+.mi.danger{color:var(--bad)}
+.chip{display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:13px;color:var(--m);border-radius:12px}
+.chip.on,.chip.off{color:var(--t);font-weight:600}
+.chip.on::before,.chip.off::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.chip.off::before{background:var(--bad)}
+.pop small{display:block;padding:8px 12px 4px;color:var(--m2);font-size:11.5px;border-top:var(--hair);margin-top:6px}
+
+#messages{flex:1;overflow:auto;padding:14px 28px 120px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:min(640px,80%);padding:11px 16px 12px;border-radius:22px 22px 22px 8px;background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);line-height:1.55;align-self:flex-start}
+.msg.you{align-self:flex-end;border-radius:22px 22px 8px 22px;background:linear-gradient(150deg,#8494ff,#5f70f2);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 12px 28px -12px rgba(85,104,239,.7);color:#fff}
+.msg .who{font-size:12px;font-weight:600;color:var(--acc);margin-bottom:3px}
+.msg.you .who{color:rgba(255,255,255,.75);text-align:right}
+.msg pre{background:rgba(0,0,0,.35);border-radius:14px;padding:12px;overflow:auto;font-size:12.5px;margin:8px 0}
+.msg code{background:rgba(0,0,0,.3);border-radius:6px;padding:1px 5px;font-size:12.5px}
+.msg a{color:#b9c2ff}.msg ul,.msg ol{padding-left:20px;margin:6px 0}
+.empty{padding:26px 18px;text-align:center;color:var(--m);font-size:13px}
+#messages>.empty{margin:auto}
+
+.composer{position:absolute;left:22px;right:22px;bottom:20px;display:flex;align-items:center;gap:8px;padding:8px;border-radius:99px;background:linear-gradient(150deg,rgba(70,76,104,.55),rgba(30,34,48,.7));border:var(--hair);box-shadow:var(--sh);backdrop-filter:blur(30px) saturate(170%);-webkit-backdrop-filter:blur(30px) saturate(170%)}
+.composer .grow{flex:1;min-width:0}
+.composer input#messageInput{background:transparent;border:0;box-shadow:none;height:40px;padding:0 6px}
+.send{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:#fff;background:linear-gradient(150deg,#8f9dff,#5568ef);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 8px 20px -8px rgba(85,104,239,.9);transition:transform .25s var(--ease)}
+.send:active{transform:scale(.92)}
+.opt{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:11px 12px;font-weight:500;cursor:pointer}
+
+/* drawer */
+.drawer{width:410px}
+body:not(.drawer-open) .drawer{width:0;opacity:0;margin-left:-12px;visibility:hidden;transition-delay:0s,0s,0s,.55s;border-width:0}
+.drawer>*{min-width:410px}
+.dh{display:flex;align-items:center;justify-content:space-between;padding:20px 20px 8px 26px}
+.dh h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.4px}
+#settingsContent{flex:1;overflow:auto;padding:10px 22px 26px}
+#settingsContent h3{margin:6px 0 10px;font-size:13px;font-weight:600;color:var(--m);letter-spacing:.1px}
+
+/* controls */
+input,textarea,select{width:100%;background:rgba(0,0,0,.26);border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);border-radius:15px;padding:11px 14px;outline:none;transition:box-shadow .2s;color-scheme:dark}
+input:focus,textarea:focus,select:focus{box-shadow:inset 0 0 0 1.5px var(--acc)}
+input::placeholder,textarea::placeholder{color:var(--m2)}
+textarea{resize:vertical;min-height:110px;line-height:1.5}
+input[type=checkbox]{appearance:none;-webkit-appearance:none;width:42px;height:26px;padding:0;border-radius:99px;background:rgba(255,255,255,.16);box-shadow:none;position:relative;flex:none;cursor:pointer;transition:background .25s}
+input[type=checkbox]::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.35);transition:transform .35s var(--ease)}
+input[type=checkbox]:checked{background:var(--acc2)}
+input[type=checkbox]:checked::after{transform:translateX(16px)}
+input[type=checkbox]:focus-visible,button:focus-visible,.nav-item:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 16px;border-radius:99px;font-weight:600;background:rgba(255,255,255,.09);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09);transition:.25s}
+.btn:hover{background:rgba(255,255,255,.15)}
+.btn:active{transform:scale(.97)}
+.btn.sm{min-height:32px;padding:0 13px;font-size:13px}
+.btn.wide{width:100%;margin-top:8px}
+.btn.red,.btn.lime{background:linear-gradient(150deg,#8494ff,#5568ef);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 10px 24px -12px rgba(85,104,239,.9);color:#fff}
+.btn.red.sm,.btn.red[data-kind=banlist],[data-action=user-clear]{background:rgba(255,122,122,.13);color:var(--bad);box-shadow:inset 0 0 0 1px rgba(255,122,122,.25)}
+.btn.ghost{background:transparent}
+.row{display:flex;gap:10px;align-items:center}.row>*{min-width:0}
+label.row{padding:9px 0;cursor:pointer}
+.field{margin:14px 0}.field label{display:block;font-size:13px;font-weight:600;margin-bottom:7px;color:var(--m)}
+.hint{font-size:12px;color:var(--m2);margin-top:6px;line-height:1.5}
+.divider{height:1px;background:rgba(255,255,255,.07);margin:20px 0 16px}
+.kv{display:flex;justify-content:space-between;gap:14px;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.kv b{font-weight:500;color:var(--m)}.kv span{text-align:right;word-break:break-word}
+.list-item{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px 14px;margin-bottom:8px;border-radius:18px;background:rgba(255,255,255,.05);box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);word-break:break-word}
+.badge{display:inline-block;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:600;background:rgba(255,255,255,.1);color:var(--t);white-space:nowrap}
+.badge.lime{background:rgba(95,227,161,.16);color:var(--ok)}.badge.red{background:rgba(255,122,122,.15);color:var(--bad)}
+.statgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px}
+.stat{padding:16px;border-radius:20px;background:rgba(255,255,255,.055);box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+.stat b{display:block;font-size:26px;font-weight:700;letter-spacing:-.6px}
+.stat span{font-size:12.5px;color:var(--m)}
+pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:240px;overflow:auto;white-space:pre-wrap;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b7bdd0}
+
+#toast{position:fixed;z-index:80;left:50%;bottom:104px;max-width:min(420px,90vw);padding:12px 20px;border-radius:99px;font-weight:550;background:rgba(40,45,64,.78);border:var(--hair);box-shadow:var(--sh);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);opacity:0;pointer-events:none;transform:translate(-50%,14px) scale(.96);transition:opacity .25s,transform .45s var(--ease)}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.bad{color:#ffb4b4;box-shadow:inset 0 0 0 1px rgba(255,122,122,.35),var(--sh)}
+#scrim{position:fixed;inset:0;z-index:20;background:rgba(5,7,12,.5);backdrop-filter:blur(3px);opacity:0;pointer-events:none;transition:opacity .3s}
+
+@media(max-width:1180px){
+ .users,.drawer{position:fixed;top:12px;bottom:12px;z-index:30;margin:0!important;transition:transform .5s var(--ease),opacity .3s,visibility 0s}
+ .users{left:100px;width:320px!important;background:linear-gradient(150deg,rgba(60,66,90,.78),rgba(24,28,40,.9))}
+ .drawer{right:12px;width:min(410px,calc(100vw - 24px))!important;background:linear-gradient(150deg,rgba(60,66,90,.78),rgba(24,28,40,.9))}
+ body.users-hidden .users{transform:translateX(-24px);opacity:0;visibility:hidden}
+ body:not(.drawer-open) .drawer{transform:translateX(24px);opacity:0;visibility:hidden}
+ body:not(.users-hidden) #scrim,body.drawer-open #scrim{opacity:1;pointer-events:auto}
+}
+@media(max-width:820px){
+ #app{padding:8px}
+ .rail{position:fixed;left:8px;top:8px;bottom:8px;z-index:35;width:236px!important;transform:translateX(-115%);transition:transform .5s var(--ease)}
+ body.rail-open .rail{transform:none}body.rail-open #scrim{opacity:1;pointer-events:auto}
+ .users{left:8px}
+ #messages{padding:10px 14px 110px}.msg{max-width:90%}
+ .composer{left:10px;right:10px;bottom:12px}.ch{padding:14px 14px 8px}.pill span{display:none}.pill{padding:0 13px}
+}
+@media(prefers-reduced-motion:reduce){*{transition-duration:.01ms!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 18.5V20M10 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM20 20v-1.5a3.5 3.5 0 0 0-2.5-3.3M15.5 4.2a3.5 3.5 0 0 1 0 6.6"/></symbol><symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol><symbol id="i-db" viewBox="0 0 24 24"><path d="M5 5c0-1.1 3.1-2 7-2s7 .9 7 2-3.1 2-7 2-7-.9-7-2zM5 5v7c0 1.1 3.1 2 7 2s7-.9 7-2V5M5 12v7c0 1.1 3.1 2 7 2s7-.9 7-2v-7"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></symbol><symbol id="i-chip" viewBox="0 0 24 24"><path d="M8 8h8v8H8zM4 10h2M4 14h2M18 10h2M18 14h2M10 4v2M14 4v2M10 18v2M14 18v2"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM4 17l5-5 4 4 3-3 4 4"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></symbol><symbol id="i-plane" viewBox="0 0 24 24"><path d="M21 4L3 11l6 2.5L11.5 20 14 15l7-11zM9 13.5L21 4"/></symbol><symbol id="i-timer" viewBox="0 0 24 24"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l2.5 1.5M9.5 2.5h5"/></symbol><symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4"/></symbol><symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol><symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol><symbol id="i-term" viewBox="0 0 24 24"><path d="M5 8l4 4-4 4M12 16h7"/></symbol><symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM9 5v14"/></symbol></svg>
+<div id="app">
+  <nav class="rail glass" aria-label="Sections">
+    <div class="rail-top"><div class="logo">SC</div><b class="brand lbl">SirChatalot</b></div>
+    <div id="nav"><div class="nav-item active" data-section="overview" title="Overview"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-grid"/></svg></span><span class="lbl">Overview</span></div><div class="nav-item" data-section="chat" title="AI Chat"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-chat"/></svg></span><span class="lbl">AI Chat</span></div><div class="nav-item" data-section="users" title="All Users"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-users"/></svg></span><span class="lbl">All Users</span></div><i class="sep"></i><div class="nav-item" data-section="models" title="Models"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-cube"/></svg></span><span class="lbl">Models</span></div><div class="nav-item" data-section="rag" title="RAG / Knowledge"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-db"/></svg></span><span class="lbl">RAG / Knowledge</span></div><div class="nav-item" data-section="behaviour" title="Bot Behaviour"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-pen"/></svg></span><span class="lbl">Bot Behaviour</span></div><div class="nav-item" data-section="memory" title="Memory"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-chip"/></svg></span><span class="lbl">Memory</span></div><div class="nav-item" data-section="groups" title="Groups"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-users"/></svg></span><span class="lbl">Groups</span></div><div class="nav-item" data-section="commands" title="Command Center"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-bars"/></svg></span><span class="lbl">Command Center</span></div><div class="nav-item" data-section="tools" title="Tools &amp; MCP"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-plug"/></svg></span><span class="lbl">Tools &amp; MCP</span></div><div class="nav-item" data-section="web" title="Web Search"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-globe"/></svg></span><span class="lbl">Web Search</span></div><div class="nav-item" data-section="image" title="Image Generation"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-image"/></svg></span><span class="lbl">Image Generation</span></div><div class="nav-item" data-section="audio" title="Audio Settings"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-mic"/></svg></span><span class="lbl">Audio Settings</span></div><i class="sep"></i><div class="nav-item" data-section="telegram" title="Telegram Config"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-plane"/></svg></span><span class="lbl">Telegram Config</span></div><div class="nav-item" data-section="rate" title="Rate Limits"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-timer"/></svg></span><span class="lbl">Rate Limits</span></div><div class="nav-item" data-section="stats" title="Statistics &amp; Logs"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-bars"/></svg></span><span class="lbl">Statistics &amp; Logs</span></div><div class="nav-item" data-section="files" title="Files &amp; Commands"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-folder"/></svg></span><span class="lbl">Files &amp; Commands</span></div><div class="nav-item" data-section="access" title="Access Control"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-shield"/></svg></span><span class="lbl">Access Control</span></div><div class="nav-item" data-section="system" title="System Settings"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-sliders"/></svg></span><span class="lbl">System Settings</span></div></div>
+    <button class="nav-btn" data-action="reload" title="Reload services"><span class="ico"><svg class="i" viewBox="0 0 24 24"><use href="#i-refresh"/></svg></span><span class="lbl">Reload services</span></button>
+  </nav>
+
+  <section class="users glass" id="usersCol">
+    <div class="ph"><h2>People</h2><span id="userCount" class="count">(—)</span><span class="live" title="Live"></span></div>
+    <div class="seg"><button class="on" data-tab="people">Users</button><button data-tab="cmds">Commands</button></div>
+    <div class="tab" id="tabPeople">
+      <div class="searchrow"><input id="userSearch" placeholder="Search user…"><button class="iconbtn" data-action="users-refresh" title="Refresh"><svg class="i" viewBox="0 0 24 24"><use href="#i-refresh"/></svg></button></div>
+      <div id="userList"><div class="empty">Loading users…</div></div>
+    </div>
+    <div class="tab hidden" id="tabCmds"><div id="commandList"><div class="empty">Loading…</div></div></div>
+  </section>
+
+  <main class="chat glass" id="chatCol">
+    <div id="chatPanel" style="display:contents">
+    <div class="ch">
+      <button class="iconbtn" data-toggle="rail" title="Menu"><svg class="i" viewBox="0 0 24 24"><use href="#i-menu"/></svg></button>
+      <button class="iconbtn" data-toggle="users" title="People &amp; commands"><svg class="i" viewBox="0 0 24 24"><use href="#i-users"/></svg></button>
+      <div class="t"><h1>Chat with SirChatalot</h1><p>Administrator test chat — isolated from Telegram conversations.</p></div>
+      <div class="pw"><button class="pill" data-pop="statusPop"><i class="dot"></i><span>Status</span></button>
+        <div class="pop glass" id="statusPop">
+          <div class="chip" id="chipBot">Bot Online</div><div class="chip" id="chipUsers">Users: —</div><div class="chip" id="chipDocs">Docs: —</div><div class="chip" id="chipModel">Model: —</div><div class="chip" id="chipStorage">Storage: MongoDB</div>
+          <small>Telegram + Local AI + RAG · MongoDB-ready</small></div></div>
+      <div class="pw"><button class="iconbtn" data-pop="morePop" title="More"><svg class="i" viewBox="0 0 24 24"><use href="#i-more"/></svg></button>
+        <div class="pop glass" id="morePop">
+          <button class="mi" data-action="chat-retry"><svg class="i" viewBox="0 0 24 24"><use href="#i-refresh"/></svg>Retry last answer</button>
+          <button class="mi" data-action="chat-undo"><svg class="i" viewBox="0 0 24 24"><use href="#i-undo"/></svg>Undo last exchange</button>
+          <button class="mi danger" data-action="chat-clear"><svg class="i" viewBox="0 0 24 24"><use href="#i-trash"/></svg>Clear chat</button></div></div>
+    </div>
+    <div id="messages"><div class="empty">Loading conversation…</div></div>
+    <div class="composer">
+      <input type="file" id="fileInput" class="hidden">
+      <button class="iconbtn" data-action="attach" title="Attach document"><svg class="i" viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
+      <div class="grow"><input id="messageInput" placeholder="Message SirChatalot…" autocomplete="off" onkeydown="if(event.key==='Enter')sendMessage()"></div>
+      <div class="pw"><button class="iconbtn" data-pop="optPop" title="Chat options"><svg class="i" viewBox="0 0 24 24"><use href="#i-sliders"/></svg></button>
+        <div class="pop up glass" id="optPop">
+          <label class="opt">RAG<input type="checkbox" id="chatRag" checked></label>
+          <label class="opt">Tools<input type="checkbox" id="chatTools"></label>
+          <small id="chatContext">admin test session</small></div></div>
+      <button class="send" data-action="send" title="Send"><svg class="i" viewBox="0 0 24 24"><use href="#i-up"/></svg></button>
+    </div>
+    </div>
+  </main>
+
+  <aside class="drawer glass" id="settingsPanel">
+    <div class="dh"><h2 id="settingsTitle">Overview</h2><button class="iconbtn" data-toggle="drawer" title="Close"><svg class="i" viewBox="0 0 24 24"><use href="#i-close"/></svg></button></div>
+    <div id="settingsContent"><div class="empty">Loading…</div></div>
+  </aside>
+</div>
+<div id="scrim" data-toggle="none"></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (s)=>document.querySelector(s);
+const $$ = (s)=>Array.from(document.querySelectorAll(s));
+let section = 'overview';
+let selectedUser = null;
+let uploadMode = 'rag';
+let cache = {status:{}, config:{}};
+
+function toast(msg, bad){
+  const t=$('#toast'); t.textContent=msg; t.classList.toggle('bad',!!bad); t.classList.add('show');
+  clearTimeout(t._timer); t._timer=setTimeout(()=>t.classList.remove('show'), 4500);
+}
+function esc(v){
+  return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function api(path, opts={}){
+  const headers = Object.assign({}, opts.headers||{});
+  if(opts.body && !(opts.body instanceof FormData)) headers['Content-Type']='application/json';
+  let res;
+  try{
+    res = await fetch(path, Object.assign({},opts,{headers}));
+  }catch(e){ throw new Error('Cannot reach the bot server'); }
+  let data;
+  try{ data = await res.json(); }catch(e){ throw new Error('Invalid server response'); }
+  if(!res.ok || data.ok===false) throw new Error(data.error || ('HTTP '+res.status));
+  return data;
+}
+const post = (path, body={})=>api(path,{method:'POST',body:JSON.stringify(body)});
+const del  = (path, body)=>api(path,{method:'DELETE',body: body?JSON.stringify(body):undefined,headers:body?{'Content-Type':'application/json'}:{}});
+
+function md(src){
+  let s=esc(src||'');
+  const blocks=[];
+  s=s.replace(/```([\s\S]*?)```/g,(m,code)=>{blocks.push('<pre>'+code.trim()+'</pre>');return '\u0000'+(blocks.length-1)+'\u0000';});
+  s=s.replace(/`([^`]+)`/g,'<code>$1</code>');
+  s=s.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
+  s=s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const lines=s.split('\n'); let out=[], list=null;
+  for(const line of lines){
+    const t=line.trim();
+    const ul=t.match(/^[-*]\s+(.*)$/), ol=t.match(/^\d+[.)]\s+(.*)$/);
+    if(ul||ol){ const kind=ul?'ul':'ol'; if(list!==kind){ if(list)out.push('</'+list+'>'); list=kind; out.push('<'+kind+'>'); }
+      out.push('<li>'+(ul?ul[1]:ol[1])+'</li>'); continue; }
+    if(list){ out.push('</'+list+'>'); list=null; }
+    if(!t){ out.push('<br>'); } else out.push('<div>'+t+'</div>');
+  }
+  if(list)out.push('</'+list+'>');
+  return out.join('').replace(/\u0000(\d+)\u0000/g,(m,i)=>blocks[+i]);
+}
+
+/* ---------- header / status ---------- */
+async function refreshStatus(){
+  try{
+    const s=await api('/api/status'); cache.status=s;
+    $('#chipBot').textContent=s.bot_online?'Bot Online':'Bot Offline';
+    $('#chipBot').className='chip '+(s.bot_online?'on':'off');
+    $('#chipUsers').textContent='Users: '+s.users;
+    $('#chipDocs').textContent='Docs: '+s.documents;
+    $('#chipModel').textContent='Model: '+s.model;
+    $('#chipStorage').textContent='Storage: '+(s.storage.includes('MongoDB')?'MongoDB':'Other');
+  }catch(e){}
+}
+async function refreshUsers(){
+  const q=$('#userSearch').value.trim();
+  try{
+    const d=await api('/api/users'+(q?'?search='+encodeURIComponent(q):''));
+    $('#userCount').textContent='('+d.users.length+')';
+    $('#userList').innerHTML = d.users.length ? d.users.map(u=>`
+      <div class="user ${selectedUser===u.id?'sel':''}" data-user="${esc(u.id)}">
+        <div class="avatar" style="background:${['linear-gradient(135deg,#8b9bff,#5b6cf0)','linear-gradient(135deg,#5eead4,#2f9e9a)','linear-gradient(135deg,#fbbf8a,#e2776a)','linear-gradient(135deg,#c4a7ff,#7f5be0)','linear-gradient(135deg,#a8d8ff,#5b8fd6)'][Number(u.id)%5]}">${esc((u.name||'?').slice(0,2).toUpperCase())}</div>
+        <div style="min-width:0"><div class="name">${esc(u.name)}<span class="online"></span></div><div class="meta">${esc(u.username||'id '+u.id)} · ${u.messages} msg</div></div>
+        <div class="meta">${esc(u.last_activity?String(u.last_activity).slice(5,16):'—')}</div>
+      </div>`).join('') : '<div class="empty">No users found</div>';
+  }catch(e){ $('#userList').innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+async function refreshCommands(){
+  try{
+    const d=await api('/api/commands');
+    $('#commandList').innerHTML=d.commands.map(c=>`<div class="command"><b>/${esc(c.name)}</b> — ${esc(c.description)}</div>`).join('');
+  }catch(e){}
+}
+async function refreshChat(){
+  try{
+    const d=await api('/api/chat');
+    $('#messages').innerHTML = d.messages.length ? d.messages.map(m=>`
+      <div class="msg ${m.role==='user'?'you':''}">
+        <div class="who">${m.role==='user'?'You':'SirChatalot'}</div>
+        <div>${md(m.text||(m.tool_calls?'[tool calls]':''))}</div>
+      </div>`).join('') : '<div class="empty">No messages yet. Ask the bot something below.</div>';
+    $('#messages').scrollTop=$('#messages').scrollHeight;
+    $('#chatContext').textContent='admin test session · '+d.messages.length+' messages';
+  }catch(e){}
+}
+async function sendMessage(){
+  const input=$('#messageInput'), text=input.value.trim();
+  if(!text) return;
+  input.value='';
+  const box=$('#messages');
+  box.insertAdjacentHTML('beforeend','<div class="msg you"><div class="who">You</div><div>'+md(text)+'</div></div>');
+  box.scrollTop=box.scrollHeight;
+  try{
+    const d=await post('/api/chat',{message:text});
+    box.insertAdjacentHTML('beforeend','<div class="msg"><div class="who">SirChatalot</div><div>'+md(d.text)+'</div></div>');
+    box.scrollTop=box.scrollHeight;
+    refreshStatus();
+  }catch(e){ toast(e.message,true); await refreshChat(); }
+}
+
+/* ---------- settings sections ---------- */
+function setPanel(title, html){
+  $('#settingsTitle').textContent=title;
+  $('#settingsContent').innerHTML=html;
+}
+const field=(label,inner,hint)=>`<div class="field"><label>${esc(label)}</label>${inner}${hint?'<div class="hint">'+esc(hint)+'</div>':''}</div>`;
+const kv=(k,v)=>`<div class="kv"><b>${esc(k)}</b><span>${esc(v)}</span></div>`;
+function memoryRows(memories, filter, uid){
+  const q=String(filter||'').trim().toLowerCase();
+  const rows=(memories||[]).filter(m=>!q||String(m.content).toLowerCase().includes(q));
+  return rows.length?rows.map(m=>`<div class="list-item"><input id="umem_${m.id}" value="${esc(m.content)}"><button class="btn sm" data-action="user-memory-save" data-uid="${esc(uid)}" data-id="${m.id}">Save</button><button class="btn sm red" data-action="user-memory-del" data-uid="${esc(uid)}" data-id="${m.id}">✕</button></div>`).join(''):'<div class="empty">No matching memories</div>';
+}
+
+async function showOverview(){
+  setPanel('Overview',`<div class="statgrid" id="ovStats"><div class="empty">Loading…</div></div>
+    <div class="divider"></div><h3>Quick actions</h3><div class="row" style="flex-wrap:wrap;margin-top:8px">
+    <button class="btn sm" data-action="rag-upload">＋ Upload</button>
+    <button class="btn sm" data-action="rag-reindex">↻ Rebuild Index</button>
+    <button class="btn sm" data-action="reload">↻ Reload</button>
+    <button class="btn sm" data-action="export">⇩ Export Data</button></div>
+    <div class="divider"></div><h3>Storage</h3><div id="ovStorage">${kv('Database','MongoDB Atlas')}${kv('Documents','—')}${kv('Chunks','—')}</div>`);
+  try{
+    const s=await api('/api/statistics');
+    $('#ovStats').innerHTML=[['Users',s.users],['Documents',s.documents],['Chunks',s.chunks],['Messages',s.totals.messages_sent]]
+      .map(([k,v])=>`<div class="stat"><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('');
+    $('#ovStorage').innerHTML=kv('Database','MongoDB Atlas')+kv('Documents',s.documents)+kv('Chunks',s.chunks)+kv('Conversations',s.conversations);
+  }catch(e){ toast(e.message,true); }
+}
+async function showChatSettings(){
+  setPanel('AI Chat',`<h3>Conversation controls</h3><div class="row" style="flex-wrap:wrap;margin:10px 0">
+    <button class="btn sm" data-action="chat-clear">Clear chat</button>
+    <button class="btn sm" data-action="chat-retry">Retry answer</button>
+    <button class="btn sm" data-action="chat-undo">Undo exchange</button></div>
+    <div class="divider"></div><h3>Current model</h3><div id="chatModels" class="empty">Loading…</div>
+    <div class="divider"></div><div class="hint">The admin test session uses user id 0 and never writes to a Telegram conversation.</div>`);
+  try{ const d=await api('/api/models');
+    $('#chatModels').innerHTML=d.models.map(m=>`<div class="list-item"><span>${esc(m.name)} <small class="muted">${esc(m.model)}</small></span>${m.name===d.current?'<span class="badge lime">active</span>':`<button class="btn sm" data-action="select-model" data-model="${esc(m.name)}">Use</button>`}</div>`).join('');
+  }catch(e){}
+}
+async function showUsers(){
+  setPanel('All Users',`<h3>User directory</h3><div class="hint">Select a user in the left column to inspect their profile and history.</div>
+    <div id="userDetail" style="margin-top:12px">${selectedUser?'<div class="empty">Loading…</div>':'<div class="empty">No user selected</div>'}</div>`);
+  if(selectedUser) await loadUserDetail(selectedUser);
+}
+async function loadUserDetail(uid){
+  try{
+    const d=await api('/api/users/'+encodeURIComponent(uid));
+    const u=d.user;
+    $('#userDetail').innerHTML=`
+      ${kv('Name',u.name)}${kv('Username',u.username||'—')}${kv('Model',u.model||'default')}${kv('Style',u.style||'default')}
+      ${kv('Messages',(u.stats&&u.stats.messages_sent)||0)}${kv('Cost USD',(u.stats&&u.stats.cost_usd)||0)}
+      <div class="divider"></div><h3>Memories</h3>
+      ${field('Filter memories','<input id="memFilter" placeholder="Search facts about this user…">')}
+      <div id="userMemoryList">${memoryRows(u.memories,'',uid)}</div>
+      ${field('New memory','<input id="userMemNew" placeholder="A lasting fact about this user">')}
+      <div class="row"><button class="btn sm" data-action="user-memory-add" data-uid="${esc(uid)}">ADD MEMORY</button>
+      <button class="btn sm red" data-action="user-memory-clear" data-uid="${esc(uid)}">CLEAR ALL</button></div>
+      <div class="divider"></div><h3>Files</h3>${u.files.length?u.files.map(f=>`<div class="list-item"><span>${esc(f.filename)}</span><span class="badge">${f.processed?'indexed':'pending'}</span></div>`).join(''):'<div class="empty">No files</div>'}
+      <div class="divider"></div><h3>Chat history (${d.messages.length})</h3>
+      <div style="max-height:260px;overflow:auto">${d.messages.map(m=>`<div class="list-item"><b>${esc(m.role)}</b><span>${esc((m.text||'').slice(0,180))}</span></div>`).join('')||'<div class="empty">Empty</div>'}</div>
+      <div class="divider"></div><button class="btn red wide" data-action="user-clear" data-uid="${esc(uid)}">Delete this user's chat history</button>`;
+  }catch(e){ $('#userDetail').innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+async function showModels(){
+  setPanel('Models',`<h3>Configured models</h3><div class="hint">OpenAI-compatible endpoints only. Credentials are never shown.</div><div id="modelList" style="margin-top:10px">Loading…</div>`);
+  try{
+    const d=await api('/api/models');
+    $('#modelList').innerHTML=d.models.map(m=>`<div class="list-item" style="display:block">
+      <div class="row"><b>${esc(m.name)}</b>${m.name===d.current?'<span class="badge lime">active</span>':''}${m.name===d.default?'<span class="badge">default</span>':''}</div>
+      <div class="hint">${esc(m.model)} · ${esc(m.base_url||'api.openai.com')} · ${m.vision?'vision ':''}${m.tools?'tools':''}</div>
+      <div class="row" style="margin-top:6px"><button class="btn sm" data-action="select-model" data-model="${esc(m.name)}">Use for admin chat</button>
+      <button class="btn sm ghost" data-action="select-default" data-model="${esc(m.name)}">Set default</button></div></div>`).join('')+
+      `<div class="divider"></div>${kv('Fallback chain',d.fallback_chain.join(' → ')||'none')}
+    <div class="divider"></div><h3>Connect local / compatible model</h3>
+    <div class="hint">llama.cpp, LM Studio, vLLM, Ollama — any OpenAI-compatible endpoint.</div>
+    ${field('Endpoint URL','<input id="localBaseUrl" placeholder="http://127.0.0.1:18437/v1">')}
+    ${field('Model name','<input id="localModelName" placeholder="gemma4-e4b-mtp">')}
+    ${field('Display name','<input id="localDisplayName" value="local">')}
+    ${field('API key (optional)','<input id="localApiKey" type="password" placeholder="not-needed">','Leave empty for local servers.')}
+    <label class="row"><input type="checkbox" id="localTools" checked> Enable agent tools</label>
+    <label class="row"><input type="checkbox" id="localVision"> Vision support</label>
+    <button class="btn red wide" data-action="model-connect"> CONNECT MODEL</button>
+    <button class="btn wide" data-action="model-test" style="margin-top:6px"> TEST CONNECTION</button>
+    <div id="modelTestResult" class="hint" style="margin-top:6px"></div>
+    <div class="divider"></div>${field('Model API key (saved in .env)','<input id="modelKey" type="password" placeholder="sk-...">','Used for chat and embeddings. Leave blank to keep the current key.')}
+    <button class="btn red wide" data-action="model-key">SAVE API KEY</button>`;
+  }catch(e){}
+}
+async function showRag(){
+  setPanel('RAG / Knowledge Base',`<h3>Knowledge base</h3><div id="ragFiles">Loading…</div>
+    <div class="row" style="margin:10px 0"><button class="btn sm" data-action="rag-upload">＋ Upload</button>
+    <button class="btn sm" data-action="rag-reindex">↻ Rebuild index</button></div>
+    ${field('Semantic search','<input id="ragQuery" placeholder="Search the knowledge base..."><button class="btn sm" data-action="rag-search" style="margin-top:6px">Search</button>')}
+    <div id="ragHits"></div>
+    <div class="divider"></div><h3>Runtime configuration</h3><div id="ragConfig">Loading…</div>`);
+  try{
+    const d=await api('/api/rag');
+    $('#ragFiles').innerHTML=d.files.length?d.files.map(f=>`<div class="list-item"><span>${esc(f.owner)}/${esc(f.filename)} <small class="muted">${esc(f.chunks||0)} chunks</small></span>
+      <span>${f.has_original?'<span class="badge lime">original</span>':'<span class="badge red">no file</span>'}
+      <button class="btn sm red" data-action="rag-delete" data-owner="${esc(f.owner)}" data-file="${esc(f.filename)}">✕</button></span></div>`).join(''):'<div class="empty">No indexed documents</div>';
+    $('#ragConfig').innerHTML=kv('Chunk size',d.config?d.config.chunk_size:'—')+kv('Overlap',d.config?d.config.overlap_percent:'—')+
+      kv('Top-K',d.config?d.config.search_results:'—')+kv('Max distance',d.config?d.config.max_distance:'—')+
+      kv('Vector index',d.vector_index||'—')+kv('Vector search',d.vector_working?'available':'cosine fallback')+
+      `<div class="row" style="margin-top:8px"><input id="cfgChunk" type="number" value="${d.config?d.config.chunk_size:600}" style="width:80px">
+       <input id="cfgTopK" type="number" value="${d.config?d.config.search_results:4}" style="width:70px">
+       <button class="btn sm" data-action="rag-config">Save</button></div>`;
+  }catch(e){}
+}
+/* ---- persona / behaviour / learning / personal chat ---- */
+const PERSONA_TABS=[['persona','Persona'],['behaviour','Behaviour'],['learning','Learning'],['personal','Personal Chat'],['runtime','Runtime']];
+let personaTab='persona';
+const linesOf = (v)=>String(v||'').split('\n').map(x=>x.trim()).filter(Boolean);
+const joinLines = (v)=>Array.isArray(v)?v.join('\n'):'';
+const boolRows = (prefix, src, keys)=>keys.map(k=>`<label class="row"><input type="checkbox" id="${prefix}${k}" ${src&&src[k]?'checked':''}> ${esc(k.replaceAll('_',' '))}</label>`).join('');
+async function showBehaviour(){
+  setPanel('Bot Behaviour',`<div class="seg" style="margin:0 0 12px;flex-wrap:wrap">${PERSONA_TABS.map(([k,l])=>`<button class="${personaTab===k?'on':''}" data-action="persona-tab" data-ptab="${k}">${l}</button>`).join('')}</div><div id="personaPane"><div class="empty">Loading…</div></div>`);
+  await renderPersonaPane();
+}
+async function renderPersonaPane(){
+  const pane=$('#personaPane'); if(!pane) return;
+  try{
+    if(personaTab==='runtime'){ await renderRuntimeBehaviour(pane); return; }
+    const d=await api('/api/persona'); cache.persona=d;
+    pane.innerHTML = personaTab==='persona' ? personaForm(d)
+      : personaTab==='behaviour' ? behaviourForm(d)
+      : personaTab==='learning' ? learningForm(d) : personalForm(d);
+  }catch(e){ pane.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+function personaForm(d){
+  const p=d.persona, c=p.company||{}, sp=p.system_prompts||{};
+  return `${field('Bot name',`<input id="pName" value="${esc(p.name||'')}">`)}
+    ${field('Language',`<input id="pLang" value="${esc(p.language||'')}">`)}
+    ${field('Master prompt (safe base)',`<textarea id="pMaster" rows="5">${esc(p.master_prompt||'')}</textarea>`,'Editable. Never add guarantees or invented company facts.')}
+    <h3>Organisation (optional)</h3>
+    ${field('Name',`<input id="pCompanyName" value="${esc(c.name||'')}">`)}
+    ${field('About / role',`<input id="pCompanyRole" value="${esc(c.role||'')}">`)}
+    ${field('Join link',`<input id="pCompanyJoin" value="${esc(c.join_link||'')}">`)}
+    ${field('Platform link',`<input id="pCompanyPlatform" value="${esc(c.platform_link||'')}">`)}
+    ${field('Notes',`<textarea id="pCompanyNotes" rows="2">${esc(c.notes||'')}</textarea>`)}
+    ${field('Facts (one per line)',`<textarea id="pCompanyFacts" rows="3">${esc(joinLines(c.facts))}</textarea>`)}
+    <h3>Scope prompts</h3>
+    ${field('Private chat',`<textarea id="pPrivate" rows="2">${esc(sp.private||'')}</textarea>`)}
+    ${field('Group chat',`<textarea id="pGroup" rows="2">${esc(sp.group||'')}</textarea>`)}
+    <button class="btn red wide" data-action="persona-save" data-part="persona">SAVE PERSONA</button>`;
+}
+function behaviourForm(d){
+  const b=d.behaviour, q=b.quality||{};
+  return `${field('Group reply mode',`<select id="bMode"><option value="all" ${b.reply_mode==='all'?'selected':''}>All messages</option><option value="mentions" ${b.reply_mode!=='all'?'selected':''}>Mentions / replies only</option></select>`)}
+    ${field('Max emojis',`<input id="bEmojis" type="number" min="0" value="${esc(b.max_emojis)}">`)}
+    ${boolRows('b_',b,['ignore_bots','ignore_stickers','ignore_link_only','ignore_acknowledgements','ignore_endings'])}
+    ${field('Acknowledgements (one per line)',`<textarea id="bAck" rows="3">${esc(joinLines(b.acknowledgements))}</textarea>`)}
+    ${field('Endings (one per line)',`<textarea id="bEnd" rows="2">${esc(joinLines(b.endings))}</textarea>`)}
+    ${field('Quality max characters',`<input id="bChars" type="number" min="0" value="${esc(q.max_characters||0)}">`)}
+    <label class="row"><input type="checkbox" id="bQuality" ${q.enabled!==false?'checked':''}> Quality filter</label>
+    <button class="btn red wide" data-action="persona-save" data-part="behaviour">SAVE BEHAVIOUR</button>`;
+}
+function learningForm(d){
+  const l=d.learning||{}, lessons=l.lessons||[];
+  return `${field('Add a lesson',`<input id="lNew" placeholder="Always answer in Hinglish">`)}
+    <button class="btn wide" data-action="lesson-add">ADD LESSON</button>
+    <div class="divider"></div><h3>Lessons</h3><div id="lessonList">${lessons.length?lessons.map((x,i)=>`<div class="list-item"><span>${esc(x.text)}</span><button class="btn sm red" data-action="lesson-del" data-idx="${i}">✕</button></div>`).join(''):'<div class="empty">No lessons yet</div>'}</div>
+    <div class="divider"></div>${field('Link policy',`<select id="lPolicy"><option value="allow" ${l.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${l.link_policy==='block'?'selected':''}>Block</option></select>`)}
+    ${field('Allowed links (one per line)',`<textarea id="lAllowed" rows="3">${esc(joinLines(l.allowed_links))}</textarea>`)}
+    ${field('Blocked links (one per line)',`<textarea id="lBlocked" rows="3">${esc(joinLines(l.blocked_links))}</textarea>`)}
+    <button class="btn red wide" data-action="persona-save" data-part="learning">SAVE LEARNING</button>`;
+}
+function personalForm(d){
+  const p=d.personal||{};
+  return `${field('First DM welcome',`<textarea id="pcWelcome" rows="3">${esc(p.first_dm_welcome||'')}</textarea>`)}
+    ${boolRows('pc_',p,['use_hinglish','natural_hinglish','learning_from_corrections','personalised_replies','isolated_private_memory','no_group_join_pressure'])}
+    ${field('Full-memory note',`<textarea id="pcFull" rows="2">${esc(p.full_memory_note||'')}</textarea>`)}
+    <button class="btn red wide" data-action="persona-save" data-part="personal">SAVE PERSONAL CHAT</button>`;
+}
+async function renderRuntimeBehaviour(pane){
+  const d=await api('/api/behaviour');
+  pane.innerHTML=`${field('Persona / System Prompt',`<textarea id="sysPrompt" rows="5">${esc(d.system_message)}</textarea>`)}
+    <button class="btn red wide" data-action="behaviour-save">SAVE PERSONALITY</button>
+    ${field('Response style', `<select id="styleSel"><option value="">Default</option>${Object.keys(d.styles).map(k=>`<option value="${esc(k)}" ${k===d.admin_style?'selected':''}>${esc(k)} — ${esc(d.styles[k])}</option>`).join('')}</select>`)}
+    <div class="divider"></div><h3>Conversation</h3>
+    <label class="row"><input type="checkbox" id="behSummary" ${d.chat.summarize_too_long?'checked':''}> Smart history compaction</label>
+    <label class="row"><input type="checkbox" id="behModeration" ${d.chat.moderation?'checked':''}> Moderation</label>
+    ${field('Keep recent messages',`<input id="behKeep" type="number" min="2" value="${esc(d.chat.keep_recent_messages)}">`)}
+    ${field('Image size',`<input id="behImage" type="number" min="1" value="${esc(d.chat.image_size)}">`)}
+    <button class="btn wide" data-action="behaviour-save">SAVE BEHAVIOUR</button>
+    <div class="divider"></div><h3>Feature toggles</h3><div id="featureToggles">Loading…</div>`;
+  const f=await api('/api/features');
+  $('#featureToggles').innerHTML=Object.entries(f.features).map(([k,v])=>`<label class="row"><input type="checkbox" data-feature="${k}" ${v?'checked':''}> ${esc(k)}</label>`).join('');
+}
+async function savePersonaPart(part){
+  const d=cache.persona||await api('/api/persona');
+  if(part==='persona'){
+    const p=d.persona, c=p.company||{}, sp=p.system_prompts||{};
+    await post('/api/persona',{persona:{...p,name:$('#pName').value.trim(),language:$('#pLang').value.trim(),master_prompt:$('#pMaster').value,
+      company:{...c,name:$('#pCompanyName').value.trim(),role:$('#pCompanyRole').value.trim(),join_link:$('#pCompanyJoin').value.trim(),
+        platform_link:$('#pCompanyPlatform').value.trim(),notes:$('#pCompanyNotes').value,facts:linesOf($('#pCompanyFacts').value)},
+      system_prompts:{...sp,private:$('#pPrivate').value,group:$('#pGroup').value}}});
+  }else if(part==='behaviour'){
+    await post('/api/persona',{behaviour:{...d.behaviour,reply_mode:$('#bMode').value,max_emojis:Number($('#bEmojis').value),
+      ignore_bots:$('#b_ignore_bots').checked,ignore_stickers:$('#b_ignore_stickers').checked,ignore_link_only:$('#b_ignore_link_only').checked,
+      ignore_acknowledgements:$('#b_ignore_acknowledgements').checked,ignore_endings:$('#b_ignore_endings').checked,
+      acknowledgements:linesOf($('#bAck').value),endings:linesOf($('#bEnd').value),
+      quality:{...(d.behaviour.quality||{}),enabled:$('#bQuality').checked,max_characters:Number($('#bChars').value)}}});
+  }else if(part==='learning'){
+    await post('/api/persona',{learning:{...d.learning,link_policy:$('#lPolicy').value,
+      allowed_links:linesOf($('#lAllowed').value),blocked_links:linesOf($('#lBlocked').value)}});
+  }else if(part==='personal'){
+    await post('/api/persona',{personal:{...d.personal,first_dm_welcome:$('#pcWelcome').value,full_memory_note:$('#pcFull').value,
+      use_hinglish:$('#pc_use_hinglish').checked,natural_hinglish:$('#pc_natural_hinglish').checked,
+      learning_from_corrections:$('#pc_learning_from_corrections').checked,personalised_replies:$('#pc_personalised_replies').checked,
+      isolated_private_memory:$('#pc_isolated_private_memory').checked,no_group_join_pressure:$('#pc_no_group_join_pressure').checked}});
+  }
+  toast('Saved'); cache.persona=null; await renderPersonaPane();
+}
+async function showMemory(){
+  setPanel('Memory',`<h3>Persistent user memory</h3><div id="memList">Loading…</div>
+    ${field('New memory','<input id="memText" placeholder="A lasting fact about the user...">')}
+    <button class="btn red wide" data-action="memory-add">SAVE MEMORY</button>`);
+  try{ const d=await api('/api/memory');
+    $('#memList').innerHTML=d.memories.length?d.memories.map(m=>`<div class="list-item"><span>${esc(m.content)}</span><button class="btn sm red" data-action="memory-del" data-id="${m.id}">✕</button></div>`).join(''):'<div class="empty">No memories in this session</div>';
+  }catch(e){}
+}
+async function showTools(){
+  setPanel('Tools & MCP',`<h3>Agent tools</h3><div id="toolList">Loading…</div><div class="divider"></div><h3>MCP servers</h3><div id="mcpList">Loading…</div>`);
+  try{ const d=await api('/api/tools');
+    $('#toolList').innerHTML=d.tools.length?d.tools.map(t=>`<div class="list-item"><label class="row"><input type="checkbox" data-tool="${esc(t.name)}" ${t.enabled?'checked':''}> <span>${esc(t.name)}</span></label><span class="badge ${t.mcp?'red':''}">${t.mcp?'MCP':'built-in'}</span></div>`).join(''):'<div class="empty">No tools enabled</div>';
+    $('#mcpList').innerHTML=d.mcp_servers.length?d.mcp_servers.map(s=>`<div class="list-item"><span>${esc(s.name)}</span><span class="badge">${esc(s.transport)}</span></div>`).join(''):'<div class="empty">No MCP servers configured</div>';
+  }catch(e){}
+}
+async function showWeb(){
+  setPanel('Web Search',`<h3>DuckDuckGo / configured provider</h3><div id="webInfo">Loading…</div>
+    ${field('Test query','<input id="webQuery" placeholder="Search the web...">')}
+    <button class="btn red wide" data-action="web-search">SEARCH</button><div id="webResults"></div>`);
+  try{ const d=await api('/api/config');
+    $('#webInfo').innerHTML=d.web?kv('Provider',d.web.search.provider)+kv('Results',d.web.search.results)+kv('URL opening',d.web.url_open?'enabled':'disabled'):'<div class="empty">Web features are disabled</div>';
+  }catch(e){}
+}
+async function showImage(){
+  setPanel('Image Generation',`<h3>Image engine</h3><div id="imgInfo">Loading…</div><div class="divider"></div>
+    <div class="hint">Use /imagine in Telegram or just ask the model to draw something. Images are generated by SirChatalot's existing engine.</div>`);
+  try{
+    const s=await api('/api/status');
+    $('#imgInfo').innerHTML=kv('Runtime feature',s.features.image?'enabled':'disabled')+
+      (s.features.image?'<div class="hint">The existing engine also serves /imagine in Telegram.</div>':'<div class="empty">Image generation is not configured</div>');
+  }catch(e){}
+}
+async function showAudio(){
+  setPanel('Audio Settings',`<h3>Speech to text</h3><div id="audioInfo">Loading…</div><div class="divider"></div>
+    <div class="hint">Voice/video transcription uses the configured audio engine and ffmpeg.</div>`);
+  try{ const s=await api('/api/status'); const c=await api('/api/config');
+    $('#audioInfo').innerHTML=kv('Runtime feature',s.features.audio?'enabled':'disabled')+kv('Webhook downloads','Telegram Bot API');
+  }catch(e){}
+}
+async function showTelegram(){
+  setPanel('Telegram Configuration',`<h3>Bot connection</h3><div id="tgInfo">Loading…</div><div class="divider"></div>
+    <label class="row"><input type="checkbox" id="tgReply"> Reply to the user's message</label>
+    <label class="row"><input type="checkbox" id="tgBan"> Enable banlist</label>
+    <button class="btn red wide" data-action="telegram-save">SAVE</button>
+    <div class="divider"></div><h3>Commands</h3><div id="tgCommands">Loading…</div>`);
+  try{ const d=await api('/api/telegram');
+    $('#tgInfo').innerHTML=kv('Token','••••'+d.token_tail)+kv('Admin id',d.admin_id||'—')+kv('Access codes',d.access_codes)+kv('Poll timeout',d.network.poll_timeout)+kv('Heartbeat',d.network.heartbeat_seconds+'s');
+    $('#tgReply').checked=d.reply_to_message; $('#tgBan').checked=d.banlist_enabled;
+    const c=await api('/api/commands');
+    $('#tgCommands').innerHTML=c.commands.map(x=>`<div class="command"><b>/${esc(x.name)}</b> — ${esc(x.description)}</div>`).join('');
+  }catch(e){}
+}
+async function showRate(){
+  setPanel('Rate Limits',`<h3>Per-user sliding window</h3><div id="rateInfo">Loading…</div>
+    ${field('Window (seconds)','<input id="rateWindow" type="number" min="1">')}
+    ${field('General limit (0 = unlimited)','<input id="rateLimit" type="number" min="0">')}
+    <button class="btn red wide" data-action="rate-save">SAVE LIMITS</button>`);
+  try{ const d=await api('/api/rate-limits');
+    if(!d.enabled){ $('#rateInfo').innerHTML='<div class="empty">Rate limiting is disabled</div>'; return; }
+    $('#rateInfo').innerHTML=kv('Window',d.window_seconds+'s')+kv('Limit',d.general_limit??'unlimited')+kv('Overrides',Object.keys(d.user_overrides||{}).length);
+    $('#rateWindow').value=d.window_seconds; $('#rateLimit').value=d.general_limit??0;
+  }catch(e){}
+}
+async function showStats(){
+  setPanel('Statistics & Logs',`<h3>Usage</h3><div id="statGrid"><div class="empty">Loading…</div></div>
+    <div class="divider"></div><h3>Log tail</h3><pre class="logs" id="logTail">Loading…</pre>`);
+  try{ const d=await api('/api/statistics');
+    $('#statGrid').innerHTML=[['Users',d.users],['Messages',d.totals.messages_sent],['Prompt tokens',d.totals.prompt_tokens],['Completion tokens',d.totals.completion_tokens],['Images',d.totals.images_generated],['Cost USD',d.totals.cost_usd.toFixed(4)],['Documents',d.documents],['Memories',d.memories]]
+      .map(([k,v])=>`<div class="stat"><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('');
+    const l=await api('/api/logs');
+    $('#logTail').textContent=l.lines.slice(-80).join('\n')||'(no log lines yet)';
+  }catch(e){}
+}
+async function showFiles(){
+  setPanel('Files & Commands',`<h3>Document registry</h3><div id="fileList">Loading…</div>
+    <div class="divider"></div><h3>Telegram commands</h3><div id="fileCommands">Loading…</div>`);
+  try{ const d=await api('/api/files');
+    $('#fileList').innerHTML=d.files.length?d.files.map(f=>`<div class="list-item"><span>${esc(f.owner)}/${esc(f.filename)}</span><span class="badge">${esc(f.chunks||0)} chunks</span></div>`).join(''):'<div class="empty">No documents</div>';
+    const c=await api('/api/commands');
+    $('#fileCommands').innerHTML=c.commands.map(x=>`<div class="command"><b>/${esc(x.name)}</b> — ${esc(x.description)}</div>`).join('');
+  }catch(e){}
+}
+async function showAccess(){
+  setPanel('Access Control',`<h3>Whitelist</h3><div id="wlList">Loading…</div>
+    ${field('Telegram user id','<input id="accessId" placeholder="123456789">')}
+    <div class="row"><button class="btn sm" data-action="access-add" data-kind="whitelist">Whitelist</button>
+    <button class="btn sm red" data-action="access-add" data-kind="banlist">Ban</button></div>
+    <div class="divider"></div><h3>Banlist</h3><div id="blList">Loading…</div>`);
+  try{ const d=await api('/api/access');
+    const render=(ids,kind)=>ids.length?ids.map(id=>`<div class="list-item"><span>${esc(id)}</span><button class="btn sm" data-action="access-remove" data-kind="${kind}" data-id="${esc(id)}">✕</button></div>`).join(''):'<div class="empty">Empty</div>';
+    $('#wlList').innerHTML=render(d.whitelist,'whitelist'); $('#blList').innerHTML=render(d.banlist,'banlist');
+  }catch(e){}
+}
+async function showSystem(){
+  setPanel('System Settings',`<h3>Runtime</h3><div id="sysInfo">Loading…</div>
+    <div class="divider"></div><div class="row" style="flex-wrap:wrap">
+    <button class="btn sm" data-action="reload">↻ Rebuild services</button>
+    <button class="btn sm" data-action="export">⇩ Export data</button></div>
+    <div class="divider"></div><div class="hint">HTTP dashboard, API and /health share the bot's port (Render PORT). All permanent data lives in MongoDB Atlas — no SQLite or ChromaDB storage dependency remains.</div>`);
+  try{ const d=await api('/api/system');
+    $('#sysInfo').innerHTML=kv('Host',d.host)+kv('Port',d.port)+kv('Storage',d.storage)+kv('Health',d.health)+
+      kv('Uptime',Math.round(d.uptime_seconds/60)+' min')+kv('Access','direct (no token)')+kv('Config',d.config_path);
+  }catch(e){}
+}
+/* ---- groups ---- */
+let groupSelected=null;
+const GROUP_KEYS=['bot_muted','links_allowed','link_removal','abuse_removal','fraud_removal','bot_removal'];
+function groupSettingsFields(prefix,s){
+  s=s||{};
+  return `${field('Reply mode',`<select id="${prefix}mode"><option value="all" ${s.group_mode==='all'?'selected':''}>All messages</option><option value="mentions" ${s.group_mode!=='all'?'selected':''}>Mentions / replies only</option></select>`)}
+    ${field('Business name',`<input id="${prefix}name" value="${esc(s.name||'')}">`)}
+    ${field('Join link',`<input id="${prefix}join" value="${esc(s.join_link||'')}">`)}
+    ${field('Welcome message',`<input id="${prefix}welcome" value="${esc(s.welcome_message||'')}">`)}
+    ${field('Goodbye message',`<input id="${prefix}goodbye" value="${esc(s.goodbye_message||'')}">`)}
+    ${field('Notes',`<textarea id="${prefix}notes" rows="2">${esc(s.notes||'')}</textarea>`)}
+    ${boolRows(prefix,s,GROUP_KEYS)}`;
+}
+function readGroupSettings(prefix){
+  const out={group_mode:$('#'+prefix+'mode').value,name:$('#'+prefix+'name').value.trim(),
+    join_link:$('#'+prefix+'join').value.trim(),welcome_message:$('#'+prefix+'welcome').value,
+    goodbye_message:$('#'+prefix+'goodbye').value,notes:$('#'+prefix+'notes').value};
+  for(const k of GROUP_KEYS) out[k]=$('#'+prefix+k).checked;
+  return out;
+}
+async function showGroups(){
+  setPanel('Groups',`<h3>Groups</h3><div class="hint">Per-group behaviour, moderation, business details and owners. Values persist in MongoDB.</div>
+    <div id="groupList" style="margin-top:10px"><div class="empty">Loading…</div></div>
+    <div class="divider"></div><h3>Register a group</h3>
+    ${field('Chat id',`<input id="newGroupId" placeholder="-1001234567890">`)}
+    ${field('Title',`<input id="newGroupTitle" placeholder="My group">`)}
+    <button class="btn wide" data-action="group-register">REGISTER GROUP</button>
+    <div class="divider"></div><div id="groupDetail"></div>
+    <div class="divider"></div><h3>Global defaults</h3><div id="groupDefaults"><div class="empty">Loading…</div></div>
+    <button class="btn red wide" data-action="group-defaults-save">SAVE GLOBAL DEFAULTS</button>
+    <div class="divider"></div><h3>Broadcast</h3>
+    <div class="hint">Sends through the live Telegram bot. Media needs a Telegram file_id or public URL.</div>
+    ${field('Message',`<textarea id="bcText" rows="3" placeholder="Announcement text…"></textarea>`)}
+    ${field('Media type',`<select id="bcKind"><option value="text">Text only</option><option value="photo">Photo</option><option value="video">Video</option><option value="document">Document</option></select>`)}
+    ${field('file_id / public URL (media only)',`<input id="bcMedia" placeholder="AgAC… or https://…">`)}
+    ${field('Group ids (comma separated, blank = all authorised groups)',`<input id="bcGroups" placeholder="-100123, -100456">`)}
+    ${field('User ids (Master only)',`<input id="bcUsers" placeholder="123456789">`)}
+    <label class="row"><input type="checkbox" id="bcAllUsers"> Broadcast to all known users (Master only)</label>
+    <button class="btn red wide" data-action="broadcast-send">SEND BROADCAST</button>
+    <div id="bcResult" class="hint" style="margin-top:8px"></div>
+    ${field('Recent broadcasts','<div id="broadcastLog"><div class="empty">Loading…</div></div>')}
+    <div class="divider"></div><h3>Scheduled messages</h3><div id="scheduleList"><div class="empty">Loading…</div></div>
+    ${field('Message','<textarea id="schText" rows="2" placeholder="Scheduled text…"></textarea>')}
+    <div class="row"><input id="schHour" type="number" min="0" max="23" placeholder="hour"><input id="schMinute" type="number" min="0" max="59" placeholder="minute"></div>
+    ${field('Group ids (blank = verified groups)',`<input id="schGroups" placeholder="-100123">`)}
+    <label class="row"><input type="checkbox" id="schVerified" checked> Verified groups only</label>
+    <button class="btn red wide" data-action="schedule-add">ADD SCHEDULE</button>`);
+  try{
+    const d=await api('/api/groups');
+    $('#groupList').innerHTML=d.groups.length?d.groups.map(g=>`<div class="list-item" style="cursor:pointer" data-action="group-select" data-chat="${esc(g.chat_id)}"><span><b>${esc(g.title||g.chat_id)}</b><div class="hint">${esc(g.chat_id)} · ${esc(g.status)} · ${esc(g.settings.group_mode)}</div></span><span class="badge ${g.status==='verified'?'lime':''}">${esc(g.status)}</span></div>`).join(''):'<div class="empty">No groups yet</div>';
+    $('#groupDefaults').innerHTML=groupSettingsFields('gd_',d.defaults);
+    await loadGroupExtras();
+    if(groupSelected) await loadGroupDetail(groupSelected);
+  }catch(e){ $('#groupList').innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+async function loadGroupDetail(chatId){
+  const box=$('#groupDetail'); if(!box) return;
+  try{
+    const d=await api('/api/groups/'+encodeURIComponent(chatId));
+    const g=d.group, s=d.settings;
+    box.innerHTML=`<h3>${esc(g.title||chatId)} <span class="badge ${g.status==='verified'?'lime':''}">${esc(g.status||'active')}</span></h3>
+      <div class="hint">${esc(chatId)}</div>
+      <div class="row" style="margin:8px 0"><button class="btn sm" data-action="group-verify" data-chat="${esc(chatId)}">Verify</button>
+      <button class="btn sm" data-action="group-mute" data-chat="${esc(chatId)}" data-muted="${s.bot_muted?'0':'1'}">${s.bot_muted?'Unmute bot':'Mute bot'}</button></div>
+      ${groupSettingsFields('g_',s)}
+      <button class="btn red wide" data-action="group-save" data-chat="${esc(chatId)}">SAVE GROUP</button>
+      <div class="divider"></div><h3>Owners</h3>
+      ${(g.owner_ids||[]).length?g.owner_ids.map(id=>`<div class="list-item"><span>${esc(id)}</span></div>`).join(''):'<div class="empty">No owners</div>'}
+      ${field('Add owner id',`<input id="ownerAdd" placeholder="123456789">`)}
+      <button class="btn wide" data-action="group-owner-add" data-chat="${esc(chatId)}">ADD OWNER</button>`;
+  }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+
+function renderBroadcastLog(history){
+  const box=$('#broadcastLog'); if(!box) return;
+  box.innerHTML=(history&&history.length)?history.slice(0,20).map(h=>`<div class="list-item" style="display:block"><div class="row"><b>${esc(h.kind)}</b><span class="badge ${h.failed?'red':'lime'}">${esc(h.sent)} sent / ${esc(h.failed)} failed</span></div><div class="hint">${esc(h.ts)} · ${esc(h.scope)}</div><div class="hint">${esc((h.text||'').slice(0,140))}</div></div>`).join(''):'<div class="empty">No broadcasts yet</div>';
+}
+function renderSchedules(schedules){
+  const box=$('#scheduleList'); if(!box) return;
+  box.innerHTML=(schedules&&schedules.length)?schedules.map(s=>`<div class="list-item" style="display:block">
+    <div class="row"><b>${String(s.hour).padStart(2,'0')}:${String(s.minute||0).padStart(2,'0')}</b>
+    <span class="badge ${s.enabled?'lime':'red'}">${s.enabled?'on':'off'}</span></div>
+    <div class="hint">${esc(s.text)}</div>
+    <div class="row" style="margin-top:6px"><button class="btn sm" data-action="schedule-toggle" data-id="${esc(s.id)}" data-enabled="${s.enabled?'0':'1'}">${s.enabled?'Disable':'Enable'}</button>
+    <button class="btn sm red" data-action="schedule-del" data-id="${esc(s.id)}">✕</button></div></div>`).join(''):'<div class="empty">No scheduled messages</div>';
+}
+async function loadGroupExtras(){
+  try{
+    const b=await api('/api/broadcasts'); renderBroadcastLog(b.history);
+    const s=await api('/api/schedule'); renderSchedules(s.schedules);
+  }catch(e){}
+}
+async function sendBroadcast(){
+  const ids=(v)=>String(v||'').split(',').map(x=>x.trim()).filter(Boolean);
+  const body={kind:$('#bcKind').value,text:$('#bcText').value,media:$('#bcMedia').value.trim(),
+    group_ids:ids($('#bcGroups').value),user_ids:ids($('#bcUsers').value),
+    all_users:$('#bcAllUsers').checked};
+  const box=$('#bcResult');
+  try{
+    const r=await post('/api/broadcasts',body);
+    box.innerHTML='<b>'+(r.ok?'Broadcast accepted':'Broadcast failed')+'</b><br>'+esc(r.sent+' sent / '+r.failed+' failed');
+    toast(r.ok?'Broadcast sent':'Broadcast had failures',!r.ok);
+    await loadGroupExtras();
+  }catch(e){ box.innerHTML=esc(e.message); toast(e.message,true); }
+}
+async function addSchedule(){
+  const hour=Number($('#schHour').value), minute=Number($('#schMinute').value);
+  if(!Number.isFinite(hour)||hour<0||hour>23){ toast('Enter an hour between 0 and 23',true); return; }
+  const body={hour,minute:Number.isFinite(minute)?minute:0,text:$('#schText').value.trim(),
+    group_ids:String($('#schGroups').value).split(',').map(x=>x.trim()).filter(Boolean),
+    verified_only:$('#schVerified').checked};
+  if(!body.text){ toast('Enter a message',true); return; }
+  await post('/api/schedule',body); $('#schText').value=''; toast('Schedule saved'); await loadGroupExtras();
+}
+
+/* ---- command center ---- */
+let cmdSelected=null, cmdCache={}, pendingCmd=null;
+async function showCommands(){
+  setPanel('Command Center',`<div class="hint">All 22 commands share the same executor as Telegram. Enable/disable, edit, run and audit them here.</div>
+    <div id="cmdCards" style="margin-top:10px"><div class="empty">Loading…</div></div>
+    <div class="divider"></div><div id="cmdDetail"></div>
+    <div class="divider"></div><h3>Execution history</h3><div id="cmdHistory"><div class="empty">Loading…</div></div>
+    <div class="divider"></div><h3>Invitations</h3><div id="cmdInvites"><div class="empty">Loading…</div></div>`);
+  try{
+    const d=await api('/api/commands');
+    cmdCache={}; d.commands.forEach(c=>cmdCache[c.name]=c);
+    $('#cmdCards').innerHTML=d.commands.map(c=>`<div class="list-item" style="display:block;cursor:pointer" data-action="cmd-select" data-name="${esc(c.name)}">
+      <div class="row"><b>/${esc(c.name)}</b><span class="badge">${esc(c.category)}</span>${c.sensitive?'<span class="badge red">sensitive</span>':''}<span class="badge ${c.enabled?'lime':'red'}">${c.enabled?'on':'off'}</span></div>
+      <div class="hint">${esc(c.description)}</div>
+      <label class="row" style="padding:4px 0"><input type="checkbox" data-cmd-enabled="${esc(c.name)}" ${c.enabled?'checked':''}> enabled</label></div>`).join('');
+    renderCmdHistory(d.history); renderInvites(d.invitations);
+    if(cmdSelected) await loadCommandDetail(cmdSelected);
+  }catch(e){ $('#cmdCards').innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+function renderCmdHistory(history){
+  const box=$('#cmdHistory'); if(!box) return;
+  box.innerHTML=(history&&history.length)?history.slice(0,40).map(h=>`<div class="list-item" style="display:block">
+    <div class="row"><b>/${esc(h.command)}</b><span class="badge ${h.ok?'lime':'red'}">${h.ok?'ok':'failed'}</span><span class="badge">${esc(h.origin||'')}</span></div>
+    <div class="hint">${esc(h.actor_name||h.actor_id||'')} · ${esc(h.ts||'')}</div>
+    <div class="hint">${esc((h.text||'').slice(0,220))}</div></div>`).join(''):'<div class="empty">No executions yet</div>';
+}
+function renderInvites(invites){
+  const box=$('#cmdInvites'); if(!box) return;
+  box.innerHTML=(invites&&invites.length)?invites.map(i=>`<div class="list-item" style="display:block">
+    <div class="row"><b>${esc(i.invitee_username||i.invitee_id||'invite')}</b><span class="badge ${i.accepted?'lime':'red'}">${i.accepted?'accepted':'pending'}</span></div>
+    <div class="hint">group ${esc(i.group_id||'—')} · expires ${esc(i.expires_at||'—')}</div></div>`).join(''):'<div class="empty">No invitations</div>';
+}
+async function loadCommandDetail(name){
+  const box=$('#cmdDetail'); if(!box) return;
+  const spec=cmdCache[name]||{};
+  try{
+    const d=await api('/api/commands/'+encodeURIComponent(name));
+    const s=d.command;
+    box.innerHTML=`<h3>/${esc(name)}</h3>
+      <div class="hint">${esc(spec.usage||s.usage)} · scope ${esc(spec.scope||'')}</div>
+      ${field('Description',`<input id="cdDesc" value="${esc(s.description)}">`)}
+      ${field('Usage',`<input id="cdUsage" value="${esc(s.usage)}">`)}
+      <label class="row"><input type="checkbox" id="cdEnabled" ${s.enabled?'checked':''}> Enabled</label>
+      <h3>Roles (cannot exceed the mandatory minimum)</h3>
+      ${(spec.mandatory_roles||[]).map(r=>`<label class="row"><input type="checkbox" data-cd-role="${esc(r)}" ${s.roles.includes(r)?'checked':''}> ${esc(r)}</label>`).join('')}
+      ${field('Config (JSON)',`<textarea id="cdConfig" rows="3">${esc(JSON.stringify(s.config||{},null,2))}</textarea>`)}
+      <button class="btn red wide" data-action="cmd-save" data-name="${esc(name)}">SAVE COMMAND</button>
+      <button class="btn wide" data-action="cmd-reset" data-name="${esc(name)}">RESET DEFAULTS</button>
+      <div class="divider"></div><h3>Run</h3>
+      ${(spec.args||[]).map(a=>field(a,`<input id="run_${esc(a)}" placeholder="${esc(a)}">`)).join('')}
+      ${field('Arguments / text',`<input id="runArgs" placeholder="${esc(spec.args_help||'')}">`)}
+      <div class="row"><input id="runChatId" placeholder="chat id (optional)"><select id="runChatType"><option value="private">private</option><option value="group">group</option></select></div>
+      <label class="row"><input type="checkbox" id="runConfirm"> Confirm sensitive action</label>
+      <button class="btn red wide" data-action="cmd-run" data-name="${esc(name)}">RUN COMMAND</button>
+      <div id="cmdResult" class="hint" style="margin-top:8px"></div>`;
+  }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+async function runCommand(name, body){
+  try{
+    const r=await post('/api/commands/'+encodeURIComponent(name)+'/run',body);
+    const box=$('#cmdResult');
+    if(r.needs_confirmation){
+      pendingCmd={name,body};
+      if(box) box.innerHTML=md(r.text)+'<div style="margin-top:8px"><button class="btn sm red" data-action="cmd-confirm">CONFIRM &amp; RUN</button></div>';
+      else toast(r.text,true);
+    }else{
+      pendingCmd=null;
+      if(box) box.innerHTML='<b>'+(r.ok?'OK':'Failed')+'</b><br>'+md(r.text||'');
+      toast(r.ok?'Command executed':'Command failed',!r.ok);
+    }
+    await refreshCmdHistory();
+  }catch(e){ toast(e.message,true); }
+}
+async function refreshCmdHistory(){
+  try{
+    const h=await api('/api/commands/history'); renderCmdHistory(h.history);
+    const inv=await api('/api/invitations'); renderInvites(inv.invitations);
+  }catch(e){}
+}
+
+const sections={overview:showOverview,chat:showChatSettings,users:showUsers,models:showModels,rag:showRag,behaviour:showBehaviour,
+  memory:showMemory,groups:showGroups,commands:showCommands,tools:showTools,web:showWeb,image:showImage,audio:showAudio,telegram:showTelegram,rate:showRate,
+  stats:showStats,files:showFiles,access:showAccess,system:showSystem};
+const titles={overview:'Overview',chat:'AI Chat',users:'All Users',models:'Models',rag:'RAG / Knowledge',
+  behaviour:'Bot Behaviour',memory:'Memory',groups:'Groups',commands:'Command Center',tools:'Tools & MCP',web:'Web Search',image:'Image Generation',
+  audio:'Audio Settings',telegram:'Telegram Configuration',rate:'Rate Limits',stats:'Statistics & Logs',
+  files:'Files & Commands',access:'Access Control',system:'System Settings'};
+async function loadSection(name){ section=name; $$('.nav-item').forEach(n=>n.classList.toggle('active',n.dataset.section===name));
+  $('#settingsTitle').textContent=titles[name]||name;
+  try{ await sections[name](); }catch(e){ setPanel(titles[name]||name,'<div class="empty">'+esc(e.message)+'</div>'); }
+}
+
+/* ---------- interactions ---------- */
+document.addEventListener('click', async (ev)=>{
+  if(ev.target.closest('input,textarea,select,label')) return;
+  const nav=ev.target.closest('.nav-item'); if(nav){ document.body.classList.add('drawer-open'); if(innerWidth<=820) document.body.classList.remove('rail-open'); await loadSection(nav.dataset.section); return; }
+  const user=ev.target.closest('[data-user]'); if(user){ selectedUser=user.dataset.user; refreshUsers(); document.body.classList.add('drawer-open'); if(innerWidth<=1180) document.body.classList.add('users-hidden'); await loadSection('users'); return; }
+  const act=ev.target.closest('[data-action]'); if(!act) return;
+  const a=act.dataset.action;
+  try{
+    if(a==='reload'){ await post('/api/reload'); toast('Services reloaded'); refreshAll(); return; }
+    if(a==='users-refresh'){ await refreshUsers(); return; }
+    if(a==='send'){ await sendMessage(); return; }
+    if(a==='attach'){ uploadMode='chat'; $('#fileInput').click(); return; }
+    if(a==='chat-clear'){ await del('/api/chat'); toast('Test chat cleared'); await refreshChat(); return; }
+    if(a==='chat-retry'){ const d=await post('/api/chat/retry'); toast(d.found?'Answer regenerated':'Nothing to retry',!d.found); await refreshChat(); return; }
+    if(a==='chat-undo'){ const d=await post('/api/chat/undo'); toast(d.undone?'Last exchange removed':'Nothing to undo',!d.undone); await refreshChat(); return; }
+    if(a==='user-clear'){ await del('/api/users/'+act.dataset.uid+'/history'); toast('History deleted'); await loadSection('users'); await refreshUsers(); return; }
+    if(a==='user-memory-add'){ const text=$('#userMemNew').value.trim(); if(!text) return;
+      await post('/api/users/'+encodeURIComponent(act.dataset.uid)+'/memories',{content:text}); toast('Memory saved'); await loadUserDetail(act.dataset.uid); return; }
+    if(a==='user-memory-save'){ const input=$('#umem_'+act.dataset.id); const text=input?input.value.trim():''; if(!text) return;
+      await post('/api/users/'+encodeURIComponent(act.dataset.uid)+'/memories/'+act.dataset.id,{content:text}); toast('Memory updated'); await loadUserDetail(act.dataset.uid); return; }
+    if(a==='user-memory-del'){ await del('/api/users/'+encodeURIComponent(act.dataset.uid)+'/memories/'+act.dataset.id); toast('Memory deleted'); await loadUserDetail(act.dataset.uid); return; }
+    if(a==='user-memory-clear'){ await del('/api/users/'+encodeURIComponent(act.dataset.uid)+'/memories'); toast('Memories cleared'); await loadUserDetail(act.dataset.uid); return; }
+    if(a==='select-model'){ await post('/api/models/select',{model:act.dataset.model}); toast('Model switched'); await loadSection(section); refreshStatus(); return; }
+    if(a==='select-default'){ await post('/api/models/select',{model:act.dataset.model,set_default:true}); toast('Default model updated'); await loadSection('models'); refreshStatus(); return; }
+    if(a==='model-connect'||a==='model-test'){
+      const body={name:$('#localDisplayName').value.trim()||'local',
+        model:$('#localModelName').value.trim(), base_url:$('#localBaseUrl').value.trim(),
+        api_key:$('#localApiKey').value.trim(), tools:$('#localTools').checked,
+        vision:$('#localVision').checked, set_default:true};
+      if(!body.model||!body.base_url){ toast('Endpoint URL and model name are required',true); return; }
+      if(a==='model-test'){
+        const t=await post('/api/models/test',body);
+        const mname=$('#localModelName').value.trim();
+        const msg=t.ok?(t.found?'OK — '+mname+' is reachable (HTTP '+t.http_status+')':'Endpoint reachable, model not listed: '+(t.models||[]).join(', ')):(t.error||'Connection failed');
+        $('#modelTestResult').textContent=msg; toast(msg,!t.ok||!t.found); return; }
+      const r=await post('/api/models/connect',body);
+      $('#localApiKey').value=''; toast('Connected '+r.model+' → '+r.endpoint);
+      await loadSection('models'); refreshStatus(); return; }
+    if(a==='model-key'){ const k=$('#modelKey').value.trim(); if(!k){ toast('Enter an API key first',true); return; }
+      await post('/api/models/credentials',{api_key:k}); $('#modelKey').value=''; toast('API key saved to .env and applied'); return; }
+    if(a==='rag-upload'){ uploadMode='rag'; $('#fileInput').click(); return; }
+    if(a==='rag-delete'){ await del('/api/rag/file',{owner:act.dataset.owner,filename:act.dataset.file}); toast('Document deleted'); await loadSection('rag'); refreshStatus(); return; }
+    if(a==='rag-reindex'){ const d=await post('/api/rag/reindex'); toast(`Reindexed ${d.reindexed}, failed ${d.failed}, missing ${d.missing}`); await loadSection(section); return; }
+    if(a==='rag-search'){
+      const q=$('#ragQuery').value.trim(); if(!q) return;
+      const d=await post('/api/rag/search',{query:q});
+      $('#ragHits').innerHTML=d.hits.length?d.hits.map(h=>`<div class="list-item" style="display:block"><b>${esc(h.filename)}</b> <span class="badge">${Number(h.distance).toFixed(3)}</span><div class="hint">${esc(h.text.slice(0,300))}</div></div>`).join(''):'<div class="empty">No hits</div>'; return; }
+    if(a==='rag-config'){ await post('/api/rag/config',{chunk_size:Number($('#cfgChunk').value),search_results:Number($('#cfgTopK').value)}); toast('RAG settings saved'); await loadSection('rag'); return; }
+    if(a==='behaviour-save'){
+      const payload={system_message:$('#sysPrompt').value,style:$('#styleSel').value,
+        summarize_too_long:$('#behSummary').checked,moderation:$('#behModeration').checked,
+        keep_recent_messages:Number($('#behKeep').value),image_size:Number($('#behImage').value)};
+      await post('/api/behaviour',payload); personaTab='runtime'; toast('Behaviour saved'); await loadSection('behaviour'); return; }
+    if(a==='persona-tab'){ personaTab=act.dataset.ptab; await renderPersonaPane(); return; }
+    if(a==='persona-save'){ await savePersonaPart(act.dataset.part); return; }
+    if(a==='lesson-add'){ const text=$('#lNew').value.trim(); if(!text) return;
+      const d=cache.persona||await api('/api/persona');
+      await post('/api/persona',{learning:{...d.learning,lessons:[...(d.learning.lessons||[]),{text}]}});
+      cache.persona=null; toast('Lesson added'); await renderPersonaPane(); return; }
+    if(a==='lesson-del'){ const d=cache.persona||await api('/api/persona');
+      const lessons=(d.learning.lessons||[]).filter((_,i)=>i!==Number(act.dataset.idx));
+      await post('/api/persona',{learning:{...d.learning,lessons}}); cache.persona=null; toast('Lesson removed'); await renderPersonaPane(); return; }
+    if(a==='group-select'){ groupSelected=act.dataset.chat; await showGroups(); return; }
+    if(a==='group-register'){ const chat=$('#newGroupId').value.trim(); if(!chat){ toast('Chat id is required',true); return; }
+      await post('/api/groups',{chat_id:chat,title:$('#newGroupTitle').value.trim()}); groupSelected=chat; toast('Group registered'); await showGroups(); return; }
+    if(a==='group-save'){ await post('/api/groups/'+encodeURIComponent(act.dataset.chat),{settings:readGroupSettings('g_')}); toast('Group saved'); await loadGroupDetail(act.dataset.chat); return; }
+    if(a==='group-defaults-save'){ await post('/api/groups',{global:true,settings:readGroupSettings('gd_')}); toast('Global defaults saved'); await showGroups(); return; }
+    if(a==='group-verify'){ await post('/api/groups/'+encodeURIComponent(act.dataset.chat),{action:'verify'}); toast('Group verified'); await showGroups(); return; }
+    if(a==='group-mute'){ await post('/api/groups/'+encodeURIComponent(act.dataset.chat),{settings:{bot_muted:act.dataset.muted==='1'}}); toast('Group updated'); await showGroups(); return; }
+    if(a==='group-owner-add'){ const id=$('#ownerAdd').value.trim(); if(!id){ toast('Owner id is required',true); return; }
+      await post('/api/groups/'+encodeURIComponent(act.dataset.chat),{action:'owner_add',owner_id:Number(id)}); toast('Owner added'); await loadGroupDetail(act.dataset.chat); return; }
+    if(a==='broadcast-send'){ await sendBroadcast(); return; }
+    if(a==='schedule-add'){ await addSchedule(); return; }
+    if(a==='schedule-del'){ await del('/api/schedule/'+encodeURIComponent(act.dataset.id)); toast('Schedule removed'); await loadGroupExtras(); return; }
+    if(a==='schedule-toggle'){ const enabled=act.dataset.enabled==='1';
+      const d=await api('/api/schedule'); const s=(d.schedules||[]).find(x=>x.id===act.dataset.id);
+      if(s){ await post('/api/schedule',{...s,enabled}); toast(enabled?'Schedule enabled':'Schedule disabled'); await loadGroupExtras(); } return; }
+    if(a==='cmd-select'){ cmdSelected=act.dataset.name; await showCommands(); return; }
+    if(a==='cmd-save'){ const roles=$$('[data-cd-role]').filter(x=>x.checked).map(x=>x.dataset.cdRole);
+      let config={}; try{ config=JSON.parse($('#cdConfig').value||'{}'); }catch(e){ toast('Config must be valid JSON',true); return; }
+      await post('/api/commands/'+encodeURIComponent(act.dataset.name),{description:$('#cdDesc').value,usage:$('#cdUsage').value,enabled:$('#cdEnabled').checked,roles,config});
+      cmdSelected=act.dataset.name; toast('Command saved'); await showCommands(); return; }
+    if(a==='cmd-reset'){ await post('/api/commands/'+encodeURIComponent(act.dataset.name),{reset:true}); cmdSelected=act.dataset.name; toast('Command reset'); await showCommands(); return; }
+    if(a==='cmd-run'){ const name=act.dataset.name; const spec=cmdCache[name]||{};
+      const per=(spec.args||[]).map(x=>($('#run_'+x)?$('#run_'+x).value.trim():'')).filter(Boolean);
+      const raw=$('#runArgs').value.trim(); const args=raw?raw.split(/\s+/):per;
+      const chat=$('#runChatId').value.trim(); const type=$('#runChatType').value;
+      await runCommand(name,{args,text:raw||per.join(' '),chat_id:chat||undefined,chat_type:type,confirmed:$('#runConfirm').checked}); return; }
+    if(a==='cmd-confirm'){ if(!pendingCmd) return; await runCommand(pendingCmd.name,{...pendingCmd.body,confirmed:true}); return; }
+    if(a==='memory-add'){ const text=$('#memText').value.trim(); if(!text) return;
+      await post('/api/memory',{content:text}); $('#memText').value=''; toast('Memory saved'); await loadSection('memory'); return; }
+    if(a==='memory-del'){ await del('/api/memory',{id:Number(act.dataset.id)}); await loadSection('memory'); return; }
+    if(a==='web-search'){ const q=$('#webQuery').value.trim(); if(!q) return;
+      const d=await post('/api/web-search',{query:q});
+      $('#webResults').innerHTML=d.results.length?d.results.map(r=>`<div class="list-item" style="display:block"><a href="${esc(r.link)}" target="_blank" rel="noopener"><b>${esc(r.title)}</b></a><div class="hint">${esc(r.snippet)}</div></div>`).join(''):'<div class="empty">No results</div>'; return; }
+    if(a==='telegram-save'){ await post('/api/telegram',{reply_to_message:$('#tgReply').checked,banlist_enabled:$('#tgBan').checked}); toast('Telegram settings saved'); return; }
+    if(a==='rate-save'){ await post('/api/rate-limits',{window_seconds:Number($('#rateWindow').value),general_limit:Number($('#rateLimit').value)}); toast('Limits saved'); await loadSection('rate'); return; }
+    if(a==='access-add'){ const id=$('#accessId').value.trim(); if(!id) return;
+      await post('/api/access',{kind:act.dataset.kind,user_id:id}); $('#accessId').value=''; toast('Access list updated'); await loadSection('access'); return; }
+    if(a==='access-remove'){ await post('/api/access',{kind:act.dataset.kind,user_id:act.dataset.id,remove:true}); await loadSection('access'); return; }
+    if(a==='export'){ const d=await api('/api/export'); const blob=new Blob([JSON.stringify(d.data,null,2)],{type:'application/json'});
+      const link=document.createElement('a'); link.href=URL.createObjectURL(blob); link.download='sirchatalot-export.json'; link.click(); URL.revokeObjectURL(link.href); toast('Export downloaded'); return; }
+  }catch(e){ toast(e.message,true); }
+});
+document.addEventListener('change', async (ev)=>{
+  const t=ev.target;
+  try{
+    if(t.matches('[data-feature]')){ await post('/api/features',{[t.dataset.feature]:t.checked}); toast('Feature updated'); await loadSection(section); }
+    else if(t.matches('[data-cmd-enabled]')){ const name=t.dataset.cmdEnabled;
+      await post('/api/commands/'+encodeURIComponent(name),{enabled:t.checked});
+      toast('Command '+(t.checked?'enabled':'disabled')); cmdSelected=name; await showCommands(); }
+    else if(t.matches('[data-tool]')){ await post('/api/tools',{name:t.dataset.tool,enabled:t.checked}); toast('Tool updated'); }
+    else if(t.id==='memFilter' && selectedUser){ const d=await api('/api/users/'+encodeURIComponent(selectedUser));
+      $('#userMemoryList').innerHTML=memoryRows(d.user.memories,t.value,selectedUser); }
+    else if(t.id==='fileInput' && t.files && t.files[0]){
+      const file=t.files[0]; const buf=await file.arrayBuffer();
+      let bytes=new Uint8Array(buf), binary=''; for(let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+      const data='data:'+(file.type||'application/octet-stream')+';base64,'+btoa(binary);
+      const result=uploadMode==='chat'
+        ? await post('/api/chat/upload',{filename:file.name,data,content_type:file.type})
+        : await post('/api/rag/upload',{filename:file.name,data,owner:'0',content_type:file.type});
+      toast((uploadMode==='chat'?'Attached ':'Indexed ')+result.filename);
+      await loadSection(section); await refreshStatus(); await refreshChat();
+      t.value='';
+    }
+  }catch(e){ toast(e.message,true); }
+});
+$('#userSearch').addEventListener('input',()=>refreshUsers());
+async function applyChatToggles(){
+  try{
+    const d=await api('/api/tools');
+    const ragGroups=d.tools.filter(t=>/rag|search|read_file/i.test(t.name)).map(t=>t.name);
+    const toolsOn=$('#chatTools').checked, ragOn=$('#chatRag').checked;
+    for(const t of d.tools){
+      const want=toolsOn && (!ragGroups.includes(t.name)||ragOn);
+      if(want === t.enabled) continue;
+      await post('/api/tools',{name:t.name,enabled:want});
+    }
+    toast('Chat tool access updated');
+  }catch(e){ toast(e.message,true); }
+}
+$('#chatRag').addEventListener('change',applyChatToggles);
+$('#chatTools').addEventListener('change',applyChatToggles);
+
+function refreshAll(){ refreshStatus(); refreshUsers(); refreshCommands(); refreshChat(); loadSection(section); }
+(async function init(){
+  refreshAll();
+  setInterval(refreshStatus,30000);
+  setInterval(refreshUsers,60000);
+})();
+
+(function(){
+const B=document.body;
+if(innerWidth<1180) B.classList.add('users-hidden');
+function closePops(){ $$('.pop.open').forEach(p=>p.classList.remove('open')); }
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-toggle]');
+  if(t){ const k=t.dataset.toggle;
+    if(k==='rail') B.classList.toggle('rail-open');
+    if(k==='users') B.classList.toggle('users-hidden');
+    if(k==='drawer') B.classList.toggle('drawer-open');
+    if(k==='none'){ B.classList.remove('rail-open','drawer-open'); if(innerWidth<=1180) B.classList.add('users-hidden'); }
+    closePops(); return; }
+  const p=e.target.closest('[data-pop]');
+  if(p){ const el=document.getElementById(p.dataset.pop), was=el.classList.contains('open'); closePops(); if(!was) el.classList.add('open'); return; }
+  const tab=e.target.closest('[data-tab]');
+  if(tab){ $$('[data-tab]').forEach(b=>b.classList.toggle('on',b===tab));
+    $('#tabPeople').classList.toggle('hidden',tab.dataset.tab!=='people'); $('#tabCmds').classList.toggle('hidden',tab.dataset.tab!=='cmds'); return; }
+  if(!e.target.closest('.pop')||e.target.closest('.pop [data-action]')) closePops();
+});
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closePops(); } });
+})();
+</script>
+</body>
+</html>

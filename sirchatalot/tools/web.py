@@ -120,11 +120,46 @@ class BraveSearch(SearchEngine):
                 for r in (data.get('web') or {}).get('results', [])]
 
 
+class DuckDuckGoSearch(SearchEngine):
+    '''Keyless search via DuckDuckGo's HTML endpoint (no API credentials).'''
+
+    async def search(self, query: str) -> list[dict] | None:
+        try:
+            async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
+                async with session.get(
+                        'https://html.duckduckgo.com/html/',
+                        params={'q': query}, headers=BROWSER_HEADERS,
+                        proxy=self.proxy) as response:
+                    raw = await read_capped(response)
+            return self._parse(raw)[:self.cfg.results]
+        except Exception as e:
+            logger.error('Web search failed (duckduckgo): %s', e)
+            return None
+
+    def _parse(self, raw: bytes) -> list[dict]:
+        soup = BeautifulSoup(raw, 'html.parser')
+        results = []
+        for node in soup.select('.result')[:self.cfg.results]:
+            link = node.select_one('a.result__a')
+            if link is None:
+                continue
+            url = link.get('href', '')
+            if '/l/?uddg=' in url:
+                url = urllib.parse.unquote(url.split('uddg=', 1)[1].split('&')[0])
+            snippet = node.select_one('.result__snippet')
+            results.append({'title': link.get_text(' ', strip=True),
+                            'link': url,
+                            'snippet': snippet.get_text(' ', strip=True)
+                            if snippet else ''})
+        return results
+
+
 SEARCH_PROVIDERS = {
     'google': GoogleSearch,
     'searxng': SearxngSearch,
     'tavily': TavilySearch,
     'brave': BraveSearch,
+    'duckduckgo': DuckDuckGoSearch,
 }
 
 

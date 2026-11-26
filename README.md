@@ -23,14 +23,15 @@ define a fallback chain that is tried automatically when the primary model error
   into the system prompt. Users view and delete them with `/memory`.
 * **Smart history compaction** — older history is folded into an incrementally updated
   rolling summary; recent turns stay verbatim.
-* **Documents / agentic RAG** — send PDF, DOCX, PPTX, TXT and similar files; they are
-  chunked, embedded and stored in ChromaDB, and the model searches them when answering.
+* **Documents / agentic RAG** — send PDF, DOCX, PPTX, TXT and similar files; originals
+  are kept in MongoDB GridFS, chunks + embeddings in MongoDB, retrieved with Atlas
+  Vector Search (automatic cosine fallback) and searched by the model when answering.
 * **Vision** — send photos to vision-capable models.
 * **Voice/video messages** — Whisper (or compatible) transcription, with an optional
   transcript-only mode. Requires [ffmpeg](https://ffmpeg.org/).
 * **Image generation** — `/imagine` or just ask the bot; OpenAI images API or
   OpenRouter chat-based image models.
-* **Web search** — Google CSE, SearXNG, Tavily or Brave; page opening via the Jina
+* **Web search** — Google CSE, SearXNG, Tavily, Brave or keyless DuckDuckGo; page opening via the Jina
   Reader or fully local extraction (trafilatura), both LLM-friendly markdown.
 * **Proper Telegram formatting** — model markdown is converted to valid MarkdownV2
   (code blocks, lists, quotes) with a plain-text fallback; the "typing…" indicator
@@ -60,14 +61,46 @@ define a fallback chain that is tried automatically when the primary model error
 
 The command menu is registered in Telegram automatically at startup.
 
+## Web Control Center
+
+`python main.py` starts **one process**: the Telegram long-polling bot and an
+aiohttp server on the same port (`PORT` on Render, otherwise
+`SIRCHATALOT_HEALTH_PORT`, default 8080), bound to `0.0.0.0`. It serves:
+
+- `/` — the single-file Neo-Brutalist dashboard (`dashboard.html`, inline CSS/JS);
+- `/api/*` — JSON endpoints backed by the existing services;
+- `/health` — 200 only when MongoDB answers ping, otherwise 503.
+
+Open `http://<host>:<port>/` — the dashboard opens directly with **no token or
+login form**. Every `/api/*` route is likewise open, so expose the port only on
+a trusted network or behind your own authenticated reverse proxy.
+
+The dashboard's 17 sections cover overview, users, models, RAG, personality,
+memory, tools/MCP, web search, image/audio, Telegram settings, rate limits,
+statistics/logs, files/commands, access control and system settings. The chat
+panel is an **administrator-only test session** (user id `0`) that uses the same
+ChatManager but never writes into a Telegram conversation. Model switching,
+personality edits, RAG upload/search/reindex, memory, tool toggles, access
+lists, rate limits and settings all call real backend operations; settings are
+persisted in MongoDB so they survive restarts. Uploaded originals live in
+GridFS — the bot does not require a persistent local disk.
+
+> Note: feature toggles rebuild the service graph in-process (no Telegram
+> reconnect). RAG settings such as chunk size are applied at runtime and to
+> subsequent reindexing; already-embedded chunks keep their original vectors
+> until you press **Rebuild index**.
+
 ## Getting started
 
 1. Create a bot with [BotFather](https://t.me/botfather) and get the token.
-2. Clone the repository and install dependencies: `pip install -r requirements.txt`
+2. Create a MongoDB Atlas cluster (the free M0 tier is enough) and a database user.
+3. Clone the repository and install dependencies: `pip install -r requirements.txt`
    (plus `ffmpeg` for voice support).
-3. Copy `config.yaml.example` to `./data/config.yaml` and fill in your keys.
-4. Validate the config: `python3 -m sirchatalot.config ./data/config.yaml`
-5. Run `python3 main.py`, or use Docker: `docker compose up -d --build`.
+4. Copy `.env.example` to `.env` and set `MONGODB_URI` / `MONGODB_DATABASE` (see below).
+   Never commit the filled-in `.env`.
+5. Copy `config.yaml.example` to `./data/config.yaml` and fill in your LLM keys.
+6. Validate the config: `python3 -m sirchatalot.config ./data/config.yaml`
+7. Run `python3 main.py`, or use Docker: `docker compose up -d --build`.
 
 ## Configuration
 
@@ -79,20 +112,63 @@ startup with a clear error, so typos can't silently disable features.
 **Optional sections** — `rate_limit`, `image_generation`, `audio`, `web`, `files`,
 `memory` — enable a feature by their presence: remove the section to disable it.
 
+### MongoDB Atlas (required)
+
+All persistent state is in MongoDB; the Telegram bot and its config file are the
+only things that need local disk. Configuration comes from environment variables
+(`.env` for local runs, service environment variables on Render):
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `MONGODB_URI` | yes | — | Atlas connection string with the user's password |
+| `MONGODB_DATABASE` | no | `sirchatalot` | Dedicated database for the bot's collections |
+| `MONGODB_COLLECTION_PREFIX` | no | `sirchatalot_` | Prefix on every collection/GridFS bucket, so unrelated collections in the same cluster are untouched |
+| `MONGODB_VECTOR_SEARCH` | no | `auto` | `auto` = use Atlas Vector Search if available, else cosine fallback; `on` = require it; `off` = always cosine |
+| `MONGODB_VECTOR_INDEX` | no | `sirchatalot_vector_index` | Name of the Atlas Vector Search index on `sirchatalot_rag_chunks` |
+| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | no | `10000` | Startup connection/ping timeout |
+| `SIRCHATALOT_HEALTH_PORT` / `PORT` | no | `8080` | Port for the HTTP dashboard, `/api/*` and `/health` |
+| `SIRCHATALOT_HEALTH_HOST` | no | `0.0.0.0` | Bind host for that port |
+| Dashboard login | — | none | The control center opens directly; protect the port with your network/proxy |
+
+Startup pings MongoDB and creates indexes; shutdown closes the single shared
+`AsyncMongoClient`. Failures are logged without connection details and Telegram
+users only see a generic error. Data is isolated by the Telegram user id on every
+query; uploaded documents, chunks, memories and conversations of one user cannot
+be read or deleted by another (the `common` owner is intentionally shared).
+
+Optional Atlas Vector Search index on `sirchatalot_rag_chunks` (change the
+database name to match `MONGODB_DATABASE`):
+
+```json
+{
+  "fields": [{
+    "type": "vector", "path": "embedding",
+    "numDimensions": 1536, "similarity": "cosine"
+  }, {
+    "type": "filter", "path": "owner"
+  }],
+  "name": "sirchatalot_vector_index", "type": "vectorSearch"
+}
+```
+
+`numDimensions` must match the embedding model: 1536 for `text-embedding-3-small`
+(the default), 384 for the `local` ONNX MiniLM provider. Without this index the
+bot automatically uses application-side cosine similarity instead.
+
 ### telegram (required)
 
 ```yaml
 telegram:
   token: "0000000000:xxxx"          # BotFather token
   access_codes: [somecode]          # remove/empty = the bot is open to everyone
-  banlist_enabled: false            # ban users listed in ./data/banlist.txt
+  banlist_enabled: false            # ban users listed in the MongoDB banlist
   reply_to_message: false           # reply directly to the user's message
   # admin_id: 123456789             # gets error notifications (throttled)
 ```
 
 If `access_codes` is set, the bot answers only whitelisted users; sending a code
-whitelists the sender (stored in `./data/whitelist.txt`, one id per line, editable
-by hand).
+whitelists the sender (stored in MongoDB). Legacy `./data/whitelist.txt` and
+`./data/banlist.txt` files are imported once if present.
 
 Connectivity is configured under `telegram.network`. The defaults are tuned for a
 proxied, unstable link (python-telegram-bot's own defaults — 5 second timeouts and
@@ -328,22 +404,23 @@ files:
   search_results: 4
 ```
 
-Send a document (PDF, DOCX, DOC, PPTX, PPT, TXT, MD, CSV, LOG) and it is chunked,
-embedded and stored in ChromaDB; the bot gets a `semantic_search` tool and a list
-of available files in its system prompt. Files placed in `./data/files/common/`
-are ingested at startup and are visible to all users. `/listfiles` shows your
-files, `/deletefiles` lets you delete them one by one or all at once (files,
-vectors and registry).
+Send a document (PDF, DOCX, DOC, PPTX, PPT, TXT, MD, CSV, LOG) and the original is
+stored in GridFS, the text is chunked and stored with its vector in MongoDB; the
+bot gets a `semantic_search` tool and a list of available files in its system
+prompt. Common documents already in GridFS (owner `common`) are ingested at
+startup; files placed in `./data/files/common/` are uploaded and ingested once as
+a bootstrap. `/listfiles` shows your files, `/deletefiles` deletes them one by one
+or all at once (originals, vectors and registry).
 
 `provider: local` computes embeddings on the bot's machine with the ONNX
-MiniLM model bundled with ChromaDB — no API calls at all (the model, ~80 MB,
-is downloaded on first use).
+MiniLM model from ChromaDB's embedding functions — no API calls at all (the
+model, ~80 MB, is downloaded on first use). ChromaDB is not used for storage.
 
 The configured embeddings identity (provider/model/base_url) is tracked in the
-database: when it changes, the bot automatically drops the vector store on the
-next start and re-embeds every registered file from disk (a registered file whose
-source is missing is dropped from the registry with a log line). Depending on the
-number of documents this can take a while on startup.
+database: when it changes, the bot drops the embeddings on the next start and
+re-embeds every registered file from its GridFS original (legacy local files are
+a fallback; a file whose source is gone is dropped from the registry). Depending
+on the number of documents this can take a while on startup.
 
 ### mcp_servers (optional)
 
@@ -385,19 +462,55 @@ agent:
 
 logging:
   level: WARNING            # DEBUG | INFO | WARNING | ERROR | CRITICAL
-  log_chats: false          # dump chats to ./data/chats on /delete
+  log_chats: false          # save chat dumps to GridFS (owner "chatlogs") on /delete
 ```
 
 ## Data and state
 
-All state (chat history, per-user model/style/tool toggles, memory, statistics,
-rate limiting, file registry) lives in a SQLite database at `./data/db.sqlite3`.
-Uploaded files go to `./data/files/<user_id>/`, the ChromaDB vector store lives in
-`./data/files/chromadb`. Logs rotate daily in `./logs`.
+MongoDB holds all permanent state: `users`, `chat_history`, `stats`,
+`rate_events`, `files`, `memories`, `meta`, `settings`, `rag_documents` and
+`rag_chunks` collections (all prefixed with `MONGODB_COLLECTION_PREFIX`), plus
+uploaded originals in a dedicated GridFS bucket. Every query for user data is
+scoped to the Telegram user id; no permanent data is kept in SQLite, ChromaDB or
+local folders. Logs rotate daily in `./logs`.
 
-> Upgrading from the old (INI/pickle) version: there is no data migration. Create
-> `data/config.yaml` from the example; the old `.config` and `data/tech/*.pickle`
-> are ignored.
+### Migrating from SQLite / ChromaDB / local files
+
+The migration is optional and idempotent — rerunning it never duplicates data,
+and it never deletes the originals:
+
+```
+python3 -m sirchatalot.migrate_to_mongodb \
+  --sqlite ./data/db.sqlite3 \
+  --chromadb ./data/files/chromadb \
+  --files-dir ./data/files
+```
+
+It copies users, history, memories, statistics, rate events, the file registry,
+meta and whitelist/banlist files, imports ChromaDB chunks with their vectors, and
+uploads legacy documents from `./data/files/<user>/` into GridFS. Existing Atlas
+data in other collections is not touched. The script requires `MONGODB_URI` and
+works best with the same `config.yaml` used by the bot (so missing vectors can be
+recomputed with the configured embeddings model).
+
+> Upgrading from the old (INI/pickle) version: those files are still ignored;
+> create `data/config.yaml` from the example.
+
+## Deploying on Render Free
+
+1. Create a **Background Worker** from this repository (or a Docker image); the
+   disk is ephemeral, which is fine because only `config.yaml`/`.env` are local.
+2. Set `MONGODB_URI` (Atlas connection string), `MONGODB_DATABASE` and the rest of
+   the MongoDB variables from the table above as environment variables. Never put
+   the Atlas password in the repository.
+3. Put the YAML config in `./data/config.yaml` (mount/copy it at deploy time) and
+   set `SIRCHATALOT_CONFIG` if it lives elsewhere.
+4. If the service type exposes an HTTP health check, set `SIRCHATALOT_HEALTH_PORT`
+   (Render sets `PORT`) and point it at `/health`: the endpoint returns 200 only
+   when MongoDB answers ping, otherwise 503 with no internal details.
+5. Sleep/wake and redeploys keep conversations, documents, embeddings and memory,
+   because none of them are stored on the local filesystem. On wake the bot
+   reconnects, pings MongoDB and reindexes only if the embeddings model changed.
 
 ## Docker
 
@@ -413,14 +526,18 @@ Or build from source:
 docker compose -f docker-compose.build.yml up -d --build
 ```
 
-Both compose files mount `./data` (config, database, files) and `./logs`. The
+Both compose files read MongoDB variables from `.env` (Compose interpolates it),
+mount `./data` (config and optional bootstrap files) and `./logs`. Permanent data
+is in MongoDB, not in the mounted folder. The
 image includes ffmpeg (voice) and catdoc (legacy `.doc`/`.ppt` conversion); for
 npx-based stdio MCP servers uncomment the nodejs block in the Dockerfile and
 build your own image.
 
 ### Healthcheck
 
-The image runs `healthcheck.py` every minute: the container is healthy while the
+The image runs `healthcheck.py` every minute as a container check (and, when
+`SIRCHATALOT_HEALTH_PORT`/`PORT` is set, a HTTP `/health` endpoint that also verifies
+MongoDB): the container is healthy while the
 heartbeat file is fresh **and** the Bot API was reachable within
 `SIRCHATALOT_HEARTBEAT_MAX_AGE` (default 300 s; keep it a few times
 `telegram.network.heartbeat_seconds`). Check it with `docker ps` or:
@@ -435,12 +552,24 @@ uncomment the `autoheal=true` label and the `autoheal` service in
 
 ## Development
 
-Run the test suite (no network or API keys needed):
+Run the test suite (no network, API keys or MongoDB needed — the real database
+code runs against an in-memory async MongoDB double):
 
 ```
 pip install -r requirements-dev.txt
 python -m pytest
 ```
+
+To additionally test against a real Atlas cluster:
+
+```
+set SIRCHATALOT_MONGODB_INTEGRATION=1
+set MONGODB_URI=mongodb+srv://USER:PASSWORD@cluster0.example.mongodb.net/
+python -m pytest tests/test_mongodb.py
+```
+
+The live test creates a temporary database with a random name and drops it at
+the end; it never uses or modifies the bot's configured collections.
 
 Live smoke checklist after changes: `/start`, a text message, `/model` switch +
 another message, `/retry`, `/undo`, `/style`, a photo with a caption, a voice note,

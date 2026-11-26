@@ -23,10 +23,10 @@ def test_embeddings_factory_dispatch(monkeypatch):
                       LocalEmbeddings)
 
 
-async def test_rag_remove_single_file(tmp_path):
+async def test_rag_remove_single_file(db):
     from sirchatalot.files.rag import FilesRAG
     from tests.test_rag import FakeEmbeddings, files_config
-    rag = FilesRAG(files_config(), FakeEmbeddings(), chromadb_path=str(tmp_path / 'c'))
+    rag = FilesRAG(files_config(), FakeEmbeddings(), db=db)
     await rag.process_text('apple text', 'u1', 'a.txt')
     await rag.process_text('banana text', 'u1', 'b.txt')
     assert await rag.remove_file('u1', 'a.txt')
@@ -73,7 +73,7 @@ async def test_reindex_on_embeddings_change(db, tmp_path):
     from tests.test_rag import FakeEmbeddings, files_config
 
     cfg = make_config(files={'embeddings': {'api_key': 'k', 'model': 'model-A'}})
-    rag = FilesRAG(files_config(), FakeEmbeddings(), chromadb_path=str(tmp_path / 'c'))
+    rag = FilesRAG(files_config(), FakeEmbeddings(), db=db)
     services = Services(cfg=cfg, db=db, registry=None, chat=None,
                         files_proc=FilesProcessor(), files_rag=rag)
     files_dir = tmp_path / 'files'

@@ -1,0 +1,369 @@
+'''
+Group records, per-group settings and moderation.
+
+Group state lives in MongoDB (``groups`` collection) with a global defaults
+document in the shared settings collection. Group settings only override the
+global defaults; nothing is stored on the local filesystem.
+'''
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+
+from sirchatalot.db import Database
+from sirchatalot.logging_setup import get_logger
+
+logger = get_logger('groups')
+
+GROUP_DEFAULTS_KEY = 'group_defaults'
+OWNERS_KEY = 'group_owners'
+
+# The exact settings keys requested for group management.
+DEFAULT_GROUP_SETTINGS = {
+    'group_mode': 'mentions',       # all | mentions
+    'bot_muted': False,
+    'links_allowed': True,
+    'link_removal': True,
+    'abuse_removal': True,
+    'fraud_removal': True,
+    'bot_removal': True,
+    'name': '',
+    'join_link': '',
+    'welcome_message': 'Welcome {name} to {group}!',
+    'goodbye_message': '',
+    'notes': '',
+}
+
+BOOLEAN_KEYS = {
+    'bot_muted', 'links_allowed', 'link_removal', 'abuse_removal',
+    'fraud_removal', 'bot_removal',
+}
+TEXT_KEYS = {
+    'name', 'join_link', 'welcome_message', 'goodbye_message', 'notes',
+}
+
+LINK_RE = re.compile(
+    r'(?:https?://|www\.)[^\s<>]+|(?:t\.me|telegram\.me)/[^\s<>]+|'
+    r'\b[a-z0-9][a-z0-9.-]*\.(?:com|net|org|online|in|io|co|app|me|xyz|site)'
+    r'(?:/[^\s<>]*)?',
+    re.IGNORECASE,
+)
+
+ABUSE_RE = re.compile(
+    r'\b(fuck|fucking|fucker|bitch|bastard|asshole|dickhead|'
+    r'madarchod|madarchood|bhosdi|bhosdike|chutiya|chutiyapa|randi|'
+    r'harami|kamina|kamine|gandu|saala|sala|kutta|kutte)\b',
+    re.IGNORECASE,
+)
+
+THREAT_RE = re.compile(
+    r'\b(i will kill|kill you|i\'ll kill|maar dunga|maar dalunga|'
+    r'jaan se maar|tujhe maar|gala ghont|destroy you|hurt you)\b',
+    re.IGNORECASE,
+)
+
+FRAUD_RE = re.compile(
+    r'\b(guaranteed? (?:return|returns|profit|profits|income|earning|earnings)|'
+    r'risk[ -]?free (?:return|profit|investment)|double your money|'
+    r'100% (?:sure|guaranteed|profit|returns?)|no loss|'
+    r'pakka (?:profit|return|paise|income)|guaranteed paisa|'
+    r'fixed daily (?:return|profit|income))\b',
+    re.IGNORECASE,
+)
+
+PLACEHOLDER_RE = re.compile(r'\{(name|group|bot|join_link)\}')
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _as_bool(value, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().casefold()
+    if text in ('1', 'true', 'on', 'yes', 'enabled', 'enable'):
+        return True
+    if text in ('0', 'false', 'off', 'no', 'disabled', 'disable'):
+        return False
+    return default
+
+
+def normalize_settings(raw: dict | None,
+                        base: dict | None = None) -> dict:
+    '''Coerce a partial settings document into the supported shape.'''
+    out = dict(base or DEFAULT_GROUP_SETTINGS)
+    for key, value in (raw or {}).items():
+        if key in BOOLEAN_KEYS:
+            out[key] = _as_bool(value, bool(out.get(key)))
+        elif key in TEXT_KEYS:
+            out[key] = str(value or '')[:4000]
+        elif key == 'group_mode':
+            mode = str(value or '').strip().casefold()
+            out[key] = mode if mode in ('all', 'mentions') else out[key]
+    return out
+
+
+class GroupStore:
+    def __init__(self, db: Database):
+        self.db = db
+
+    # ---- global defaults ----
+
+    async def global_settings(self) -> dict:
+        return normalize_settings(await self.db.get_setting(GROUP_DEFAULTS_KEY))
+
+    async def save_global_settings(self, data: dict) -> dict:
+        merged = normalize_settings(data, await self.global_settings())
+        await self.db.set_setting(GROUP_DEFAULTS_KEY, merged)
+        return merged
+
+    # ---- group records ----
+
+    async def ensure_group(self, chat_id: int | str, title: str | None = None) -> dict:
+        record = await self.db.get_group(chat_id)
+        if record is None:
+            settings = await self.global_settings()
+            await self.db.save_group(chat_id, {
+                'title': title or '',
+                'settings': settings,
+                'business': {},
+                'owner_ids': [],
+                'status': 'active',
+            })
+            return await self.db.get_group(chat_id) or {}
+        if title and title != record.get('title'):
+            await self.db.save_group(chat_id, {'title': title})
+            record['title'] = title
+        return record
+
+    async def get_group(self, chat_id: int | str) -> dict | None:
+        return await self.db.get_group(chat_id)
+
+    async def list_groups(self) -> list[dict]:
+        return await self.db.list_groups()
+
+    async def effective_settings(self, chat_id: int | str | None) -> dict:
+        defaults = await self.global_settings()
+        if chat_id is None:
+            return defaults
+        record = await self.get_group(chat_id)
+        if not record:
+            return defaults
+        return normalize_settings(record.get('settings'), defaults)
+
+    async def update_settings(self, chat_id: int | str, data: dict) -> dict:
+        record = await self.ensure_group(chat_id)
+        current = normalize_settings(record.get('settings'))
+        merged = normalize_settings(data, current)
+        fields = {'settings': merged}
+        # Keep the business view in sync with the editable business fields.
+        business = dict(record.get('business') or {})
+        changed = False
+        for key in ('name', 'join_link', 'notes', 'welcome_message',
+                    'goodbye_message'):
+            if business.get(key) != merged.get(key):
+                business[key] = merged.get(key)
+                changed = True
+        if changed:
+            fields['business'] = business
+        await self.db.save_group(chat_id, fields)
+        return merged
+
+    async def set_setting(self, chat_id: int | str, key: str, value) -> bool:
+        if key not in DEFAULT_GROUP_SETTINGS:
+            return False
+        record = await self.ensure_group(chat_id)
+        current = normalize_settings(record.get('settings'))
+        current[key] = value
+        merged = normalize_settings(current)
+        fields = {'settings': merged}
+        if key in ('name', 'join_link', 'notes', 'welcome_message'):
+            business = dict(record.get('business') or {})
+            business[key] = merged[key]
+            fields['business'] = business
+        await self.db.save_group(chat_id, fields)
+        return True
+
+    async def update_business(self, chat_id: int | str, data: dict) -> dict:
+        record = await self.ensure_group(chat_id)
+        business = dict(record.get('business') or {})
+        for key, value in (data or {}).items():
+            if key in ('name', 'join_link', 'notes', 'welcome_message',
+                       'goodbye_message'):
+                business[key] = str(value or '')[:4000]
+        await self.db.save_group(chat_id, {'business': business})
+        return business
+
+    # ---- ownership / registration ----
+
+    async def global_owners(self) -> dict:
+        data = await self.db.get_setting(OWNERS_KEY)
+        return data if isinstance(data, dict) else {}
+
+    async def add_global_owner(self, user_id: int, *,
+                               invited_by: int | None = None,
+                               username: str = '') -> dict:
+        owners = await self.global_owners()
+        owners[str(int(user_id))] = {
+            'user_id': int(user_id),
+            'username': username,
+            'invited_by': invited_by,
+            'status': 'accepted',
+            'accepted_at': _now().isoformat(),
+        }
+        await self.db.set_setting(OWNERS_KEY, owners)
+        return owners[str(int(user_id))]
+
+    async def remove_global_owner(self, user_id: int) -> bool:
+        owners = await self.global_owners()
+        if str(int(user_id)) not in owners:
+            return False
+        owners.pop(str(int(user_id)), None)
+        await self.db.set_setting(OWNERS_KEY, owners)
+        return True
+
+    async def is_global_owner(self, user_id: int) -> bool:
+        return str(int(user_id)) in await self.global_owners()
+
+    async def add_owner(self, chat_id: int | str, user_id: int) -> list[int]:
+        record = await self.ensure_group(chat_id)
+        owners = {int(x) for x in (record.get('owner_ids') or [])}
+        owners.add(int(user_id))
+        await self.db.save_group(chat_id, {'owner_ids': sorted(owners)})
+        return sorted(owners)
+
+    async def remove_owner(self, chat_id: int | str, user_id: int) -> list[int]:
+        record = await self.ensure_group(chat_id)
+        owners = {int(x) for x in (record.get('owner_ids') or [])}
+        owners.discard(int(user_id))
+        await self.db.save_group(chat_id, {'owner_ids': sorted(owners)})
+        return sorted(owners)
+
+    async def owner_group_ids(self, user_id: int) -> list[str]:
+        out = []
+        for record in await self.list_groups():
+            if int(user_id) in {int(x) for x in (record.get('owner_ids') or [])}:
+                out.append(str(record.get('chat_id') or record.get('_id')))
+        return out
+
+    async def is_owner(self, user_id: int, chat_id: int | str | None = None) -> bool:
+        if chat_id is not None:
+            record = await self.get_group(chat_id)
+            return bool(record) and int(user_id) in {
+                int(x) for x in (record.get('owner_ids') or [])}
+        return bool(await self.owner_group_ids(user_id))
+
+    async def visible_group_ids(self, user_id: int,
+                                master_id: int | None = None) -> list[str]:
+        if master_id is not None and int(user_id) == int(master_id):
+            return [str(r.get('chat_id') or r.get('_id'))
+                    for r in await self.list_groups()]
+        return await self.owner_group_ids(user_id)
+
+    async def register(self, chat_id: int | str, *, title: str = '',
+                       owner_id: int | None = None,
+                       verified: bool = False) -> dict:
+        await self.ensure_group(chat_id, title)
+        fields = {'title': title or '', 'status': 'verified' if verified else 'pending',
+                  'registered_at': _now()}
+        if owner_id is not None:
+            record = await self.get_group(chat_id) or {}
+            owners = {int(x) for x in (record.get('owner_ids') or [])}
+            owners.add(int(owner_id))
+            fields['owner_ids'] = sorted(owners)
+        await self.db.save_group(chat_id, fields)
+        return await self.get_group(chat_id) or {}
+
+    async def verify(self, chat_id: int | str) -> bool:
+        record = await self.get_group(chat_id)
+        if not record:
+            return False
+        await self.db.save_group(chat_id, {'status': 'verified'})
+        return True
+
+    # ---- rendering / moderation ----
+
+    async def render_welcome(self, chat_id: int | str, *, name: str = '',
+                             bot_name: str = '', goodbye: bool = False) -> str:
+        settings = await self.effective_settings(chat_id)
+        record = await self.get_group(chat_id) or {}
+        group_name = (settings.get('name') or record.get('title') or 'the group')
+        key = 'goodbye_message' if goodbye else 'welcome_message'
+        template = settings.get(key) or ''
+        if not template:
+            return ''
+        return (PLACEHOLDER_RE.sub(
+            lambda m: {'name': name or 'there', 'group': group_name,
+                       'bot': bot_name or 'the bot',
+                       'join_link': settings.get('join_link') or ''}[m.group(1)], template))
+
+    @staticmethod
+    def moderate(text: str, settings: dict, *, is_admin: bool = False,
+                 sender_is_bot: bool = False, is_self: bool = False,
+                 allowed_links: list[str] | None = None,
+                 blocked_links: list[str] | None = None) -> list[dict]:
+        '''Return moderation actions for one message. Admins are exempt.'''
+        if is_admin or not text:
+            return []
+        actions: list[dict] = []
+        if sender_is_bot and not is_self and settings.get('bot_removal'):
+            actions.append({'action': 'delete', 'reason': 'bot message'})
+            return actions
+
+        links = [m.group(0).rstrip('.,;:!?)\'"]') for m in LINK_RE.finditer(text)]
+        if links:
+            allowed = [str(x).casefold() for x in (allowed_links or [])]
+            blocked = [str(x).casefold() for x in (blocked_links or [])]
+            bad = []
+            for link in links:
+                low = link.casefold()
+                if any(domain and domain in low for domain in blocked):
+                    bad.append(link)
+                elif any(domain and domain in low for domain in allowed):
+                    continue
+                elif not settings.get('links_allowed', True):
+                    bad.append(link)
+            if bad and settings.get('link_removal'):
+                actions.append({'action': 'delete', 'reason': 'disallowed link',
+                                'matches': bad})
+
+        if settings.get('abuse_removal') and ABUSE_RE.search(text):
+            actions.append({'action': 'delete', 'reason': 'abuse'})
+        if settings.get('fraud_removal') and FRAUD_RE.search(text):
+            actions.append({'action': 'delete', 'reason': 'fraud claim'})
+        if THREAT_RE.search(text):
+            actions.append({'action': 'delete', 'reason': 'threat'})
+        return actions
+
+    @staticmethod
+    def should_reply(text: str, settings: dict, *, is_reply_to_bot: bool = False,
+                     mentioned: bool = False, is_bot: bool = False,
+                     is_sticker: bool = False, behaviour: dict | None = None) -> bool:
+        '''Decide whether the bot should answer a group message.'''
+        behaviour = behaviour or {}
+        if settings.get('bot_muted'):
+            return False
+        if is_bot and behaviour.get('ignore_bots', True):
+            return False
+        if is_sticker and behaviour.get('ignore_stickers', True):
+            return False
+        stripped = (text or '').strip()
+        if not stripped:
+            return False
+        lowered = stripped.casefold().strip(' .!?')
+        if behaviour.get('ignore_acknowledgements', True) and lowered in {
+                str(x).casefold() for x in behaviour.get('acknowledgements', [])}:
+            return False
+        if behaviour.get('ignore_endings', True) and lowered in {
+                str(x).casefold() for x in behaviour.get('endings', [])}:
+            return False
+        if behaviour.get('ignore_link_only', True) and LINK_RE.fullmatch(stripped):
+            return False
+        mode = settings.get('group_mode') or behaviour.get('reply_mode', 'mentions')
+        if mode == 'all':
+            return True
+        return bool(mentioned or is_reply_to_bot)

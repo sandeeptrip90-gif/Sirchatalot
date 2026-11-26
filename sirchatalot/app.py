@@ -5,6 +5,7 @@ Application wiring: build services from config, register handlers, run polling.
 import asyncio
 import contextlib
 import os
+import re
 import sys
 import time
 
@@ -12,6 +13,7 @@ from telegram.error import InvalidToken
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
+    ChatMemberHandler,
     CommandHandler,
     MessageHandler,
     filters,
@@ -19,7 +21,8 @@ from telegram.ext import (
 
 from sirchatalot.chat_manager import ChatManager
 from sirchatalot.config import AppConfig, ConfigError, TelegramNetworkConfig, load_config
-from sirchatalot.db import Database
+from sirchatalot.dashboard import DashboardServer, apply_overrides
+from sirchatalot.db import COMMON_USER, Database
 from sirchatalot.health import HEARTBEAT_PATH, write_heartbeat
 from sirchatalot.logging_setup import get_logger, setup_logging
 from sirchatalot.model_registry import ModelRegistry
@@ -29,6 +32,12 @@ from sirchatalot.tg.services import Services
 logger = get_logger('app')
 
 COMMON_FILES_DIR = './data/files/common'
+
+
+def safe_error_text(error) -> str:
+    '''Redact connection strings before an error reaches a log or Telegram.'''
+    text = f'{type(error).__name__}: {error}'
+    return re.sub(r'mongodb(?:\+srv)?://[^\s@]+@', 'mongodb://<redacted>@', text)[:200]
 
 DOCUMENT_FILTER = (
     filters.Document.MimeType('application/pdf')
@@ -78,19 +87,31 @@ def build_services(cfg: AppConfig, db: Database) -> Services:
         from sirchatalot.files.rag import FilesRAG
         files_proc = FilesProcessor()
         files_rag = FilesRAG(cfg.files, make_embeddings_engine(cfg.files.embeddings,
-                                                               proxy=cfg.proxies.llm))
+                                                              proxy=cfg.proxies.llm),
+                             db=db)
 
     memory = None
     if cfg.memory is not None:
         from sirchatalot.memory import MemoryStore
         memory = MemoryStore(cfg.memory, db)
 
+    from sirchatalot.commands import CommandCenter
+    from sirchatalot.groups import GroupStore
+    from sirchatalot.persona import PersonaStore
+    persona = PersonaStore(db)
+    groups = GroupStore(db)
+
     chat = ChatManager(cfg, db, registry,
                        image_engine=image_engine, audio_engine=audio_engine,
                        web_search=web_search, url_opener=url_opener,
-                       files_rag=files_rag, memory=memory)
-    return Services(cfg=cfg, db=db, registry=registry, chat=chat,
-                    files_proc=files_proc, files_rag=files_rag)
+                       files_rag=files_rag, memory=memory, persona=persona)
+    commands = CommandCenter(cfg, db, persona, groups)
+    services = Services(cfg=cfg, db=db, registry=registry, chat=chat,
+                        files_proc=files_proc, files_rag=files_rag,
+                        persona=persona, groups=groups, commands=commands,
+                        web_search=web_search, url_opener=url_opener)
+    commands.services = services
+    return services
 
 
 def embeddings_fingerprint(cfg: AppConfig) -> str:
@@ -100,12 +121,25 @@ def embeddings_fingerprint(cfg: AppConfig) -> str:
     return f'{emb.provider}:{emb.model}:{emb.base_url or "default"}'
 
 
+async def _document_text(services: Services, owner: str, filename: str,
+                        files_dir: str) -> str | None:
+    '''Get the text of a registered document, preferring the original in GridFS.
+    The local path is only a fallback for files uploaded by older versions.'''
+    blob = await services.db.get_document(owner, filename)
+    if blob is not None:
+        return await services.files_proc.convert_bytes_to_text(blob, filename)
+    path = os.path.join(files_dir, owner, filename)
+    if os.path.exists(path):
+        return await services.files_proc.convert_to_text(path)
+    return None
+
+
 async def reindex_if_embeddings_changed(services: Services,
                                         files_dir: str = './data/files') -> None:
     '''
     Vectors from different embedding models are incompatible. Track the
     configured embeddings identity in the DB; when it changes, drop the vector
-    store and re-embed every registered file from disk.
+    store and re-embed every registered file from its original in GridFS.
     '''
     if services.files_rag is None:
         return
@@ -117,57 +151,74 @@ async def reindex_if_embeddings_changed(services: Services,
         await services.db.set_meta('embeddings_fingerprint', fingerprint)
         return
 
-    logger.warning(f'Embeddings changed ({stored} -> {fingerprint}); '
-                   f'reindexing all files...')
-    print(f'Embeddings model changed — reindexing all uploaded files, please wait...')
+    logger.warning('Embeddings changed (%s -> %s); reindexing all files...',
+                   stored, fingerprint)
+    print('Embeddings model changed — reindexing all uploaded files, please wait...')
     await services.files_rag.reset()
     reindexed = missing = failed = 0
     for owner in await services.db.list_file_owners():
-        owner_dir = os.path.join(files_dir, owner)
         for entry in await services.db.list_files(owner):
             filename = entry['filename']
-            path = os.path.join(owner_dir, filename)
-            if not os.path.exists(path):
-                logger.warning(f'Source file missing, dropping from registry: {path}')
+            text = await _document_text(services, owner, filename, files_dir)
+            if text is None:
+                logger.warning('Source file missing, dropping from registry: %s/%s',
+                               owner, filename)
                 await services.db.delete_file(owner, filename)
                 missing += 1
                 continue
-            text = await services.files_proc.convert_to_text(path)
-            processed = bool(text) and await services.files_rag.process_text(
+            processed = await services.files_rag.process_text(
                 text, user_id=owner, filename=filename)
             if processed:
                 reindexed += 1
             else:
                 failed += 1
                 await services.db.upsert_file(owner, filename, entry['summary'], False)
-                logger.error(f'Could not reindex {path}')
+                logger.error('Could not reindex %s/%s', owner, filename)
     await services.db.set_meta('embeddings_fingerprint', fingerprint)
-    logger.warning(f'Reindexing done: {reindexed} ok, {missing} missing, {failed} failed')
+    logger.warning('Reindexing done: %s ok, %s missing, %s failed',
+                   reindexed, missing, failed)
     print(f'Reindexing done: {reindexed} ok, {missing} missing, {failed} failed')
 
 
 async def ingest_common_files(services: Services) -> None:
-    '''Process files from ./data/files/common into the RAG database as user "common".'''
-    if services.files_rag is None or not os.path.isdir(COMMON_FILES_DIR):
+    '''Index common documents stored in GridFS (and bootstrap local files from
+    ./data/files/common on first start). Nothing here needs a persistent disk.'''
+    if services.files_rag is None:
         return
-    known = {f['filename']: f for f in await services.db.list_files('common')}
-    for name in sorted(os.listdir(COMMON_FILES_DIR)):
-        path = os.path.join(COMMON_FILES_DIR, name)
-        if not os.path.isfile(path):
+    known = {f['filename']: f for f in await services.db.list_files(COMMON_USER)}
+    if os.path.isdir(COMMON_FILES_DIR):
+        for name in sorted(os.listdir(COMMON_FILES_DIR)):
+            path = os.path.join(COMMON_FILES_DIR, name)
+            if not os.path.isfile(path) or name in known:
+                continue
+            try:
+                with open(path, 'rb') as f:
+                    data = f.read()
+            except OSError:
+                logger.exception('Could not read common file %s', name)
+                continue
+            await services.db.put_document(COMMON_USER, name, data, source='common')
+            known[name] = {'filename': name, 'summary': None, 'processed': False}
+    for name, entry in known.items():
+        if entry.get('processed'):
             continue
-        if known.get(name, {}).get('processed'):
+        blob = await services.db.get_document(COMMON_USER, name)
+        if blob is None:
+            logger.error('Common file %s has no stored original', name)
             continue
-        text = await services.files_proc.convert_to_text(path)
+        text = await services.files_proc.convert_bytes_to_text(blob, name)
         if text is None:
-            logger.error(f'Could not convert common file {name} to text')
+            logger.error('Could not convert common file %s to text', name)
             continue
-        processed = await services.files_rag.process_text(text, user_id='common', filename=name)
+        processed = await services.files_rag.process_text(
+            text, user_id=COMMON_USER, filename=name)
         if not processed:
-            logger.error(f'Could not process common file {name} into the RAG dataset')
+            logger.error('Could not process common file %s into the RAG dataset', name)
             continue
-        summary = await services.chat.summarize_text(text[:4096]) or ''
-        await services.db.upsert_file('common', name, summary, True)
-        logger.info(f'Common file {name} was processed into the RAG dataset')
+        summary = ((await services.chat.summarize_text(text[:4096]) or '')
+                   if services.chat is not None else '')
+        await services.db.upsert_file(COMMON_USER, name, summary, True)
+        logger.info('Common file %s was processed into the RAG dataset', name)
 
 
 class ErrorNotifier:
@@ -191,7 +242,7 @@ class ErrorNotifier:
 
     async def __call__(self, update, context) -> None:
         error = context.error
-        logger.error('Unhandled error in handler', exc_info=error)
+        logger.error('Unhandled error in handler: %s', safe_error_text(error))
         message = getattr(update, 'effective_message', None)
         if message is not None:
             try:
@@ -201,7 +252,7 @@ class ErrorNotifier:
                 pass
         if self.admin_id is None:
             return
-        key = f'{type(error).__name__}: {error}'[:200]
+        key = safe_error_text(error)
         if not self._should_notify(key):
             return
         user = getattr(update, 'effective_user', None)
@@ -281,7 +332,13 @@ class ConnectionWatchdog:
         '''Ping the Bot API; returns None on success or a description of the failure.'''
         limit = self.net.connect_timeout + self.net.read_timeout + 5
         try:
-            await asyncio.wait_for(application.bot.get_me(), timeout=limit)
+            if sys.version_info >= (3, 11):
+                # asyncio.timeout propagates cancellation reliably; wait_for
+                # can swallow it when the awaited call finishes immediately.
+                async with asyncio.timeout(limit):
+                    await application.bot.get_me()
+            else:
+                await asyncio.wait_for(application.bot.get_me(), timeout=limit)
             return None
         except asyncio.CancelledError:
             raise
@@ -291,7 +348,9 @@ class ConnectionWatchdog:
 
 def bot_commands(cfg: AppConfig) -> list[tuple[str, str]]:
     '''Commands shown in the Telegram command menu (set_my_commands).'''
+    from sirchatalot.commands import COMMAND_SPECS
     commands = [
+        ('start', 'Start the bot'),
         ('help', 'Show help'),
         ('retry', 'Regenerate the last answer'),
         ('undo', 'Remove the last exchange'),
@@ -309,7 +368,20 @@ def bot_commands(cfg: AppConfig) -> list[tuple[str, str]]:
     if cfg.files is not None:
         commands.append(('listfiles', 'List your files'))
         commands.append(('deletefiles', 'Delete all your files'))
+    known = {name for name, _ in commands}
+    for name, spec in COMMAND_SPECS.items():
+        if name not in known:
+            commands.append((name, spec.description))
     return commands
+
+
+async def telegram_menu(cfg: AppConfig, db: Database) -> list[tuple[str, str]]:
+    '''Menu that respects Command Center enable/disable settings.'''
+    from sirchatalot.commands import COMMAND_SPECS
+    from sirchatalot.commands import telegram_menu as enabled_menu
+    ishani = set(COMMAND_SPECS)
+    base = [(n, d) for n, d in bot_commands(cfg) if n not in ishani]
+    return base + await enabled_menu(db, cfg)
 
 
 def register_handlers(application: Application) -> None:
@@ -327,6 +399,17 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler('deletefiles', handlers.delete_files_command))
     application.add_handler(CommandHandler('memory', handlers.memory_command))
     application.add_handler(CommandHandler('tools', handlers.tools_command))
+
+    for name in ('pdf', 'document', 'details', 'search', 'panel', 'stop',
+                 'learn', 'assigngroup', 'unassigngroup', 'assign',
+                 'verifygroup', 'owners', 'fullmemory', 'memoryusers',
+                 'webtoken', 'accept', 'registergroup', 'mygroups',
+                 'grouppanel', 'groupset'):
+        application.add_handler(
+            CommandHandler(name, handlers.command_handler(name)))
+
+    application.add_handler(ChatMemberHandler(
+        handlers.chat_member, ChatMemberHandler.CHAT_MEMBER))
 
     application.add_handler(CallbackQueryHandler(handlers.model_button, pattern=r'^model:'))
     application.add_handler(CallbackQueryHandler(handlers.style_button, pattern=r'^style:'))
@@ -347,27 +430,39 @@ def build_application(cfg: AppConfig, db: Database,
     everything bound to the event loop (HTTP clients, DB, MCP) is created here
     and torn down in post_shutdown.'''
     mcp_manager = None
+    dashboard_server = None
+    scheduler = None
 
     async def post_init(application: Application) -> None:
-        nonlocal mcp_manager
+        nonlocal mcp_manager, scheduler
         await db.connect()
+        # persisted dashboard settings must be applied before services exist
+        await apply_overrides(cfg, db)
         services = build_services(cfg, db)
         application.bot_data['services'] = services
+        await dashboard_server.start()
         if cfg.mcp_servers:
             from sirchatalot.mcp_client import MCPManager
             from sirchatalot.tools import registry as tool_registry
             mcp_manager = MCPManager(cfg.mcp_servers, tool_registry)
             await mcp_manager.start()
         try:
-            await application.bot.set_my_commands(bot_commands(cfg))
+            await application.bot.set_my_commands(await telegram_menu(cfg, db))
         except Exception:
             logger.exception('Could not set the bot command menu')
         await reindex_if_embeddings_changed(services)
         await ingest_common_files(services)
+        from sirchatalot.broadcasts import ScheduleService
+        scheduler = ScheduleService(db, services.groups, application.bot)
+        application.bot_data['scheduler'] = scheduler
+        scheduler.start()
         watchdog.start(application)
 
     async def post_shutdown(application: Application) -> None:
         await watchdog.stop()
+        if scheduler is not None:
+            await scheduler.stop()
+        await dashboard_server.stop()
         if mcp_manager is not None:
             await mcp_manager.stop()
         await db.close()
@@ -393,6 +488,7 @@ def build_application(cfg: AppConfig, db: Database,
         builder = (builder.proxy(cfg.proxies.telegram)
                    .get_updates_proxy(cfg.proxies.telegram))
     application = builder.build()
+    dashboard_server = DashboardServer(db, cfg, application)
     register_handlers(application)
     application.add_error_handler(ErrorNotifier(cfg.telegram.admin_id))
     return application
@@ -422,13 +518,21 @@ def run() -> None:
     else:
         print('No access codes set. The bot is available to everyone.')
 
-    os.makedirs('./data/chats', exist_ok=True)
     net = cfg.telegram.network
     watchdog = ConnectionWatchdog(net)
     db = Database()
     attempt = 0
 
     while True:
+        # python-telegram-bot closes its loop on shutdown; a new Application
+        # built afterwards would otherwise bind to that closed loop.
+        try:
+            current_loop = asyncio.get_event_loop()
+        except RuntimeError:
+            current_loop = None
+        if current_loop is None or current_loop.is_closed():
+            asyncio.set_event_loop(asyncio.new_event_loop())
+        watchdog._task = None
         try:
             application = build_application(cfg, db, watchdog)
         except Exception:

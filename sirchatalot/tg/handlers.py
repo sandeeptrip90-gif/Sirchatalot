@@ -9,6 +9,8 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from sirchatalot.commands import CommandContext
+from sirchatalot.groups import GroupStore
 from sirchatalot.logging_setup import get_logger
 from sirchatalot.tg import ratelimit
 from sirchatalot.tg.auth import check_user, is_authorized
@@ -22,8 +24,7 @@ from sirchatalot.tg.utils import (
 
 logger = get_logger('handlers')
 
-FILES_DIR = './data/files'
-VOICE_DIR = './data/voice'
+VOICE_DIR = './data/voice'   # temporary downloads only; never permanent storage
 
 GENERIC_ERROR = 'Sorry, something went wrong. You can try later or /delete your session.'
 
@@ -69,67 +70,112 @@ async def _reply_outcome(update: Update, context, outcome) -> None:
     _track(context, update.effective_user.id, sent)
 
 
+# ---- shared Ishani command adapter ----
+
+GROUP_TYPES = ('group', 'supergroup')
+
+
+def _is_group_chat(chat) -> bool:
+    return chat is not None and chat.type in GROUP_TYPES
+
+
+async def _is_group_admin(update, context) -> bool:
+    chat = update.effective_chat
+    user = update.effective_user
+    if not _is_group_chat(chat) or user is None:
+        return False
+    try:
+        member = await context.bot.get_chat_member(chat.id, user.id)
+        return member.status in ('administrator', 'creator')
+    except Exception:
+        logger.debug('Could not check group admin status', exc_info=True)
+        return False
+
+
+async def _bot_paused(services) -> bool:
+    return (await services.db.get_meta('bot_paused')) == '1'
+
+
+def _parse_command(text: str) -> tuple[str, list[str], str]:
+    match = re.match(r'^/(\w+)(?:@\w+)?\s*(.*)$', text or '', re.DOTALL)
+    if not match:
+        return '', [], ''
+    name = match.group(1).lower()
+    rest = match.group(2).strip()
+    return name, rest.split(), rest
+
+
+async def run_ishani_command(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                             name: str | None = None) -> None:
+    '''Telegram adapter: identical business logic to the dashboard executor.'''
+    services = get_services(context)
+    center = getattr(services, 'commands', None)
+    if center is None:
+        await update.effective_message.reply_text(
+            'The command center is not available.')
+        return
+    parsed_name, args, rest = _parse_command(
+        update.message.text if update.message else '')
+    name = (name or parsed_name).lower()
+    if not name:
+        return
+    if await _bot_paused(services) and name not in ('start', 'stop', 'help'):
+        return
+    confirmed = False
+    if args and args[-1].casefold() in ('confirm', 'yes'):
+        confirmed = True
+        args = args[:-1]
+        rest = ' '.join(args)
+    chat = update.effective_chat
+    user = update.effective_user
+    reply_to = None
+    if update.message and update.message.reply_to_message:
+        reply_to = update.message.reply_to_message.from_user
+    ctx = CommandContext(
+        actor_id=user.id,
+        actor_name=user.first_name or user.full_name or '',
+        username=user.username or '',
+        chat_id=chat.id if chat else None,
+        chat_type=chat.type if chat else 'private',
+        args=args,
+        text=rest,
+        is_group_admin=await _is_group_admin(update, context),
+        confirmed=confirmed,
+        origin='telegram',
+        bot=context.bot,
+        reply_to_user_id=(reply_to.id if reply_to and not reply_to.is_bot else None),
+    )
+    result = await center.execute(name, ctx)
+    if result.needs_confirmation:
+        await update.effective_message.reply_text(
+            f'{result.text}\nSend /{name} ' +
+            (' '.join(args) + ' ' if args else '') + 'confirm')
+        return
+    if result.text:
+        await send_message(update, result.text,
+                           reply_to_message=services.cfg.telegram.reply_to_message)
+
+
+def command_handler(name: str):
+    '''Build a PTB handler that routes one slash command through the executor.'''
+    async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await run_ishani_command(update, context, name)
+    handler.__name__ = f'{name}_command'
+    return is_authorized(handler)
+
+
 # ---- commands ----
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     access = await check_user(update, context, update.message.text if update.message else None)
     if access is not True:
         return
-    services = get_services(context)
-    user = update.effective_user
-    outcome = await services.chat.process_text(user.id, f"Hi! I'm {user.full_name}!")
-    await _reply_outcome(update, context, outcome)
+    await run_ishani_command(update, context, 'start')
 
 
 @is_authorized
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    services = get_services(context)
-    cfg = services.cfg
-    text = 'This is a bot that allows you to chat with an AI.\n\n'
-    text += 'Commands:\n'
-    text += '/start - Start the bot\n'
-    text += '/help - Show this message\n'
-    text += '/retry - Regenerate the answer to your last message\n'
-    text += '/undo - Remove the last exchange from the history\n'
-    text += '/delete - Delete chat history\n'
-    text += '/statistics - Show statistics\n'
-    text += '/limit - Check your rate limit\n'
-    text += '/style - Choose a style for the bot\n'
-    text += '/model - Choose the AI model\n'
-    text += '/tools - Enable/disable tools available to the AI\n'
-    if cfg.memory is not None:
-        text += '/memory - View and clear what the bot remembers about you\n'
-    if cfg.image_generation is not None:
-        text += '/imagine <prompt> - Generate an image\n'
-    if cfg.files is not None:
-        text += '/listfiles - List your files in the RAG database\n'
-        text += '/deletefiles - Delete all your files\n'
-        text += ('\nYou can send documents (PDF, DOCX, PPTX, TXT...) to the bot. '
-                 'It will use them to answer your questions (agentic RAG).\n')
-    text += '\nYou can also send an image if the current model supports vision.\n'
-    if cfg.audio is not None:
-        text += 'The bot will answer to your voice messages if you send them.\n'
-    if cfg.web is not None and cfg.web.search is not None:
-        text += '\nYou can ask the bot to search the web for something.\n'
-    if cfg.web is not None and cfg.web.url_open is not None and cfg.web.url_open.enabled:
-        text += 'The bot can also open links you send it.\n'
-    if cfg.image_generation is not None:
-        from sirchatalot.media.images import _is_dalle
-        text += '\nImage generation: `/imagine <prompt>`'
-        if cfg.image_generation.api == 'images' and _is_dalle(cfg.image_generation.model):
-            text += (' with flags `--natural`, `--vivid`, `--sd`, `--hd`, '
-                     '`--horizontal`, `--vertical`, `--revision`.\n'
-                     'Example: `/imagine a cat on a table --natural`\n')
-        elif cfg.image_generation.api == 'images':
-            text += (' with flags `--horizontal`, `--vertical`.\n'
-                     'Example: `/imagine a cat on a table --horizontal`\n')
-        else:
-            text += (' with flags `--ratio 16:9` (aspect ratio), `--res 2K` '
-                     '(512/1K/2K/4K), `--horizontal`, `--vertical`, `--square`.\n'
-                     'Example: `/imagine a cat on a table --ratio 16:9 --res 2K`\n'
-                     '(support depends on the model)\n')
-        text += 'You can also just ask the bot to draw something.\n'
-    await send_message(update, text)
+    await run_ishani_command(update, context, 'help')
 
 
 @is_authorized
@@ -353,13 +399,80 @@ async def style_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 @is_authorized
 async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = get_services(context)
+    chat = update.effective_chat
+    scope = history_id = group = None
+    if _is_group_chat(chat):
+        if not await _group_message_allowed(update, context, services):
+            return
+        groups = getattr(services, 'groups', None)
+        if groups is not None:
+            group = await groups.effective_settings(chat.id)
+        scope = f'group:{chat.id}'
+        history_id = chat.id
+    elif await _bot_paused(services):
+        return
     status = StatusReporter(update)
     async with typing_action(context, update.effective_chat.id):
-        outcome = await services.chat.process_text(update.effective_user.id,
-                                                   update.message.text,
-                                                   on_status=status)
+        outcome = await services.chat.process_text(
+            update.effective_user.id, update.message.text, on_status=status,
+            scope=scope, history_id=history_id, group=group)
     await status.cleanup()
     await _reply_outcome(update, context, outcome)
+
+
+async def _group_message_allowed(update, context, services) -> bool:
+    '''Moderation + reply gate for group messages.'''
+    groups = getattr(services, 'groups', None)
+    if groups is None:
+        return True
+    chat = update.effective_chat
+    message = update.message
+    persona = getattr(services, 'persona', None)
+    await groups.ensure_group(chat.id, chat.title)
+    settings = await groups.effective_settings(chat.id)
+    behaviour = await persona.get_behaviour() if persona else {}
+    learning = await persona.get_learning() if persona else {}
+    is_admin = await _is_group_admin(update, context)
+    sender = update.effective_user
+    # Moderation covers both the message text and URLs hidden in inline
+    # buttons (Ishani used inline-button links as a moderation bypass).
+    button_urls = []
+    markup = getattr(message, 'reply_markup', None)
+    for row in getattr(markup, 'inline_keyboard', None) or []:
+        for button in row:
+            url = getattr(button, 'url', None)
+            if url:
+                button_urls.append(url)
+    moderation_text = '\n'.join(
+        [message.text or ''] + button_urls)
+    actions = GroupStore.moderate(
+        moderation_text, settings, is_admin=is_admin,
+        sender_is_bot=bool(sender and sender.is_bot), is_self=False,
+        allowed_links=learning.get('allowed_links'),
+        blocked_links=learning.get('blocked_links'))
+    for action in actions:
+        if action.get('action') != 'delete':
+            continue
+        try:
+            await context.bot.delete_message(chat.id, message.message_id)
+        except Exception:
+            logger.debug('Could not delete a moderated group message', exc_info=True)
+        try:
+            await services.db.log_moderation(
+                sender.id if sender else 0, str(action.get('reason')))
+        except Exception:
+            logger.debug('Could not log group moderation', exc_info=True)
+        return False
+    text = message.text or ''
+    mentioned = bool(
+        context.bot.username
+        and f'@{context.bot.username}'.casefold() in text.casefold())
+    reply = message.reply_to_message
+    reply_to_bot = bool(
+        reply and reply.from_user and reply.from_user.id == context.bot.id)
+    return GroupStore.should_reply(
+        text, settings, is_reply_to_bot=reply_to_bot, mentioned=mentioned,
+        is_bot=bool(sender and sender.is_bot), behaviour=behaviour)
 
 
 @is_authorized
@@ -492,17 +605,20 @@ async def downloader(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 f'Sorry, the file is too big. Max file size is '
                 f'{services.cfg.files.max_file_size_mb} MB.')
             return
-        user_dir = os.path.join(FILES_DIR, str(user_id))
-        os.makedirs(user_dir, exist_ok=True)
-        file_path = os.path.join(user_dir, filename)
-        await tg_file.download_to_drive(custom_path=file_path)
-        logger.info(f'File {filename} saved for user {user_id}')
+        data = bytes(await tg_file.download_as_bytearray())
+        await services.db.put_document(
+            str(user_id), filename, data,
+            content_type=getattr(document, 'mime_type', None), source='upload')
+        logger.info('File %s stored in MongoDB for user %s', filename, user_id)
         progress = await update.effective_message.reply_text(
             f'File {filename} was saved. Processing the file...')
 
         async with typing_action(context, update.effective_chat.id):
-            text = await services.files_proc.convert_to_text(file_path)
+            text = await services.files_proc.convert_bytes_to_text(data, filename)
             if text is None:
+                # no searchable text: don't leave an orphaned original behind
+                await services.db.delete_document(str(user_id), filename)
+                await services.db.delete_rag_document(str(user_id), filename)
                 await progress.edit_text('Sorry, could not extract text from the file.')
                 return
             processed = await services.files_rag.process_text(text, user_id=user_id,
@@ -572,12 +688,10 @@ async def _files_view(services, user_id: int):
 
 
 async def _delete_one_file(services, user_id: int, filename: str) -> None:
-    path = os.path.join(FILES_DIR, str(user_id), filename)
-    if os.path.exists(path):
-        os.remove(path)
+    # RAG removal also deletes the GridFS original, but only for this owner.
     await services.files_rag.remove_file(user_id, filename)
     await services.db.delete_file(str(user_id), filename)
-    logger.info(f'File {filename} deleted for user {user_id}')
+    logger.info('File %s deleted for user %s', filename, user_id)
 
 
 @is_authorized
@@ -601,10 +715,8 @@ async def files_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     action = query.data.removeprefix('files:')
     try:
         if action == 'clear':
-            user_dir = os.path.join(FILES_DIR, str(user_id))
-            if os.path.exists(user_dir):
-                for name in os.listdir(user_dir):
-                    os.remove(os.path.join(user_dir, name))
+            # Chunks, document metadata and GridFS originals are all removed
+            # from MongoDB, scoped to the requesting user.
             await services.files_rag.remove_user(user_id)
             await services.db.delete_files(str(user_id))
         elif action.startswith('del:'):
@@ -618,3 +730,34 @@ async def files_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     except Exception:
         logger.exception(f'Error deleting files for user {user_id}')
         await query.edit_message_text('Sorry, something went wrong while deleting files.')
+
+
+async def chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    '''Welcome/goodbye templates for group joins and leaves.'''
+    chat = update.effective_chat
+    member = getattr(update, 'chat_member', None)
+    if not _is_group_chat(chat) or member is None:
+        return
+    services = get_services(context)
+    groups = getattr(services, 'groups', None)
+    if groups is None:
+        return
+    await groups.ensure_group(chat.id, chat.title)
+    old = getattr(member.old_chat_member, 'status', '')
+    new = getattr(member.new_chat_member, 'status', '')
+    joined = old in ('left', 'kicked') and new in ('member', 'administrator', 'creator')
+    left = old in ('member', 'administrator', 'creator') and new in ('left', 'kicked')
+    if not joined and not left:
+        return
+    user = member.new_chat_member.user
+    if user.is_bot:
+        return
+    text = await groups.render_welcome(
+        chat.id, name=user.first_name or user.username or '',
+        bot_name=context.bot.username or '', goodbye=left)
+    if text:
+        try:
+            await context.bot.send_message(chat.id, text)
+        except Exception:
+            logger.debug('Could not send a group welcome/goodbye message',
+                         exc_info=True)

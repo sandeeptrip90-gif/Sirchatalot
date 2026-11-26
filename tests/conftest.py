@@ -2,6 +2,7 @@ import pytest_asyncio
 
 from sirchatalot.config import AppConfig
 from sirchatalot.db import Database
+from tests.fake_mongo import FakeGridFSBucket, FakeMongoClient
 
 BASE_CONFIG = {
     'telegram': {'token': 'test-token'},
@@ -23,8 +24,14 @@ def make_config(**overrides) -> AppConfig:
 
 
 @pytest_asyncio.fixture
-async def db(tmp_path):
-    database = Database(str(tmp_path / 'test.sqlite3'))
+async def db():
+    '''Real Database code, backed by an in-memory async MongoDB double.'''
+    client = FakeMongoClient()
+    database = Database(
+        client=client,
+        bucket_factory=lambda mongo_db, bucket_name: FakeGridFSBucket(
+            mongo_db, bucket_name=bucket_name),
+    )
     await database.connect()
     yield database
     await database.close()

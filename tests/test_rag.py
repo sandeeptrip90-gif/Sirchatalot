@@ -27,8 +27,8 @@ def files_config(**overrides):
 
 
 @pytest.fixture
-def rag(tmp_path):
-    return FilesRAG(files_config(), FakeEmbeddings(), chromadb_path=str(tmp_path / 'chroma'))
+def rag(db):
+    return FilesRAG(files_config(), FakeEmbeddings(), db=db)
 
 
 async def test_search_sorted_and_attributed(rag):

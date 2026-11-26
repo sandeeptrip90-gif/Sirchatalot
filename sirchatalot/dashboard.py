@@ -1,0 +1,1448 @@
+'''
+Lightweight same-port HTTP control center for SirChatalot.
+
+Serves the single-file dashboard and a small JSON API from the same aiohttp
+application as /health, on the same port as the Telegram process. Every endpoint
+reuses the existing ChatManager / Database / FilesRAG / MemoryStore / registries;
+no second AI engine or duplicated storage is created.
+
+Access: the UI and API are intentionally open (no login token). Bind the port
+to a trusted network / private service; `/health` stays public by design.
+'''
+
+import base64
+import binascii
+import json
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from aiohttp import web
+
+from sirchatalot.broadcasts import (BroadcastService, ScheduleService,
+                                    new_schedule_id)
+from sirchatalot.commands import (COMMAND_SPECS, CommandCenter,
+                                  CommandContext)
+from sirchatalot.db import COMMON_USER, Database
+from sirchatalot.groups import DEFAULT_GROUP_SETTINGS, GroupStore
+from sirchatalot.logging_setup import get_logger
+from sirchatalot.persona import (DEFAULT_BEHAVIOUR, DEFAULT_LEARNING,
+                                 DEFAULT_PERSONA, DEFAULT_PERSONAL,
+                                 PersonaStore)
+
+logger = get_logger('dashboard')
+
+ADMIN_CHAT_USER_ID = 0        # reserved: never a real Telegram user id
+OVERRIDES_KEY = 'dashboard_overrides'
+DEFAULT_DASHBOARD_PATH = Path(__file__).resolve().parent.parent / 'dashboard.html'
+LOG_PATH = './logs/sirchatalot.log'
+
+
+def _redact_url(url: str | None) -> str | None:
+    if not url:
+        return url
+    parts = urlsplit(url)
+    if parts.username:
+        netloc = f'<redacted>@{parts.hostname or ""}'
+        if parts.port:
+            netloc += f':{parts.port}'
+        return urlunsplit((parts.scheme, netloc, parts.path, '', ''))
+    return url
+
+
+def _message_text(message: dict) -> str:
+    content = message.get('content')
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get('type') == 'text':
+                parts.append(item.get('text', ''))
+            elif item.get('type') == 'image_url':
+                parts.append('[image]')
+        return ' '.join(p for p in parts if p)
+    return ''
+
+
+def _json_safe(value):
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (set, tuple)):
+        return list(value)
+    if hasattr(value, '__str__') and type(value).__name__ == 'ObjectId':
+        return str(value)
+    raise TypeError(f'cannot serialize {type(value).__name__}')
+
+
+async def load_overrides(db: Database) -> dict:
+    try:
+        raw = await db.get_meta(OVERRIDES_KEY)
+        data = json.loads(raw) if raw else {}
+        return data if isinstance(data, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+async def save_overrides(db: Database, data: dict) -> None:
+    await db.set_meta(OVERRIDES_KEY, json.dumps(data, default=_json_safe))
+
+
+async def apply_overrides(cfg, db: Database) -> None:
+    '''Apply persisted dashboard settings before services are built at startup.'''
+    overrides = await load_overrides(db)
+    chat = overrides.get('chat') or {}
+    if chat.get('system_message'):
+        cfg.chat.system_message = chat['system_message']
+    for key in ('summarize_too_long', 'compact_threshold', 'keep_recent_messages',
+                'moderation', 'image_size', 'end_user_id', 'max_session_length'):
+        if key in chat:
+            setattr(cfg.chat, key, chat[key])
+    files = overrides.get('files') or {}
+    if cfg.files is not None:
+        for key in ('chunk_size', 'overlap_percent', 'max_distance', 'search_results'):
+            if key in files:
+                setattr(cfg.files, key, files[key])
+    rate = overrides.get('rate_limit') or {}
+    if cfg.rate_limit is not None:
+        for key in ('window_seconds', 'general_limit'):
+            if key in rate:
+                setattr(cfg.rate_limit, key, rate[key])
+        if 'user_overrides' in rate:
+            cfg.rate_limit.user_overrides = {
+                int(k): v for k, v in rate['user_overrides'].items()}
+    # Dashboard-connected OpenAI-compatible models (local llama.cpp, LM Studio,
+    # vLLM, Ollama...). Kept in MongoDB so they survive restarts.
+    for data in overrides.get('models') or []:
+        try:
+            from sirchatalot.config import ModelSpec
+            spec_data = {k: v for k, v in data.items() if k != 'default'}
+            spec = ModelSpec.model_validate(spec_data)
+        except Exception:
+            logger.warning('Could not restore a dashboard-connected model')
+            continue
+        cfg.models = [m for m in cfg.models if m.name != spec.name] + [spec]
+        if data.get('default'):
+            cfg.default_model = spec.name
+    if overrides.get('default_model') in {m.name for m in cfg.models}:
+        cfg.default_model = overrides['default_model']
+    telegram = overrides.get('telegram') or {}
+    for key in ('reply_to_message', 'banlist_enabled'):
+        if key in telegram:
+            setattr(cfg.telegram, key, telegram[key])
+    # Feature toggles are applied to the config object, so build_services()
+    # naturally creates only the enabled services.
+    features = overrides.get('features') or {}
+    for name in ('files', 'memory', 'web', 'image_generation', 'audio'):
+        if features.get(name) is False and getattr(cfg, name) is not None:
+            setattr(cfg, name, None)
+
+
+class DashboardServer:
+    def __init__(self, db: Database, cfg, application, *,
+                 path: str | None = None):
+        self.db = db
+        self.cfg = cfg
+        self.application = application
+        self.path = path or os.environ.get(
+            'SIRCHATALOT_DASHBOARD_PATH', str(DEFAULT_DASHBOARD_PATH))
+        self.started_at = time.time()
+        self._runner = None
+        self._site = None
+        self._fallback_center = None
+        # pristine sections, used to re-enable features toggled off at runtime
+        self._base_cfg = cfg.model_copy(deep=True)
+
+    # ---- helpers ----
+
+    def _services(self):
+        return self.application.bot_data.get('services')
+
+    def _command_center(self):
+        '''Reuse the application's CommandCenter; build one for isolated tests.'''
+        services = self._services()
+        center = getattr(services, 'commands', None) if services else None
+        if center is not None:
+            center.services = services
+            return center
+        if self._fallback_center is None:
+            self._fallback_center = CommandCenter(
+                self.cfg, self.db, PersonaStore(self.db), GroupStore(self.db),
+                services=services)
+        return self._fallback_center
+
+    def _persona_store(self):
+        services = self._services()
+        store = getattr(services, 'persona', None) if services else None
+        return store or self._command_center().persona
+
+    def _group_store(self):
+        services = self._services()
+        store = getattr(services, 'groups', None) if services else None
+        return store or self._command_center().groups
+
+    def _broadcast_service(self):
+        return BroadcastService(
+            self.db, self._group_store(), self._command_center(),
+            getattr(self.application, 'bot', None))
+
+    def _schedule_service(self):
+        return ScheduleService(
+            self.db, self._group_store(),
+            getattr(self.application, 'bot', None))
+
+    async def _refresh_menu(self):
+        '''Keep Telegram's command menu in sync with enable/disable changes.'''
+        try:
+            from sirchatalot.app import telegram_menu
+            bot = getattr(self.application, 'bot', None)
+            if bot is not None:
+                await bot.set_my_commands(await telegram_menu(self.cfg, self.db))
+        except Exception:
+            logger.debug('Could not refresh the Telegram command menu',
+                         exc_info=True)
+
+    @staticmethod
+    def _ok(**payload):
+        payload.setdefault('ok', True)
+        return web.json_response(payload, dumps=lambda o: json.dumps(
+            o, default=_json_safe))
+
+    @staticmethod
+    def _fail(message: str, status: int = 400):
+        # messages are generated by us; never echo driver errors to the browser
+        return web.json_response({'ok': False, 'error': message}, status=status)
+
+    async def _json(self, request) -> dict:
+        try:
+            data = await request.json()
+            return data if isinstance(data, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    async def _ids_from(self, collection: str, field: str | None = None) -> set[str]:
+        cursor = self.db.collection(collection).find(
+            {}, {field: 1} if field else {'_id': 1})
+        return {str(doc.get(field or '_id')) async for doc in cursor}
+
+    async def _user_ids(self) -> set[str]:
+        ids = await self._ids_from('users')
+        ids |= await self._ids_from('chat_history')
+        ids |= await self._ids_from('stats')
+        ids |= await self._ids_from('memories', 'user_id')
+        return {i for i in ids if i.isdigit() and i != str(ADMIN_CHAT_USER_ID)}
+
+    async def _overrides_update(self, **changes):
+        data = await load_overrides(self.db)
+        data.update(changes)
+        await save_overrides(self.db, data)
+
+    async def _rebuild_services(self):
+        from sirchatalot.app import (build_services, telegram_menu,
+                                     ingest_common_files,
+                                     reindex_if_embeddings_changed)
+        services = build_services(self.cfg, self.db)
+        self.application.bot_data['services'] = services
+        try:
+            await self.application.bot.set_my_commands(
+                await telegram_menu(self.cfg, self.db))
+        except Exception:
+            logger.warning('Could not refresh the Telegram command menu')
+        await reindex_if_embeddings_changed(services)
+        await ingest_common_files(services)
+        return services
+
+    async def _ingest(self, owner, filename: str, data: bytes,
+                      content_type: str | None = None) -> dict:
+        from sirchatalot.tg.handlers import sanitize_filename
+        services = self._services()
+        if services is None or services.files_rag is None:
+            raise RuntimeError('RAG is not enabled')
+        filename = sanitize_filename(filename)
+        await self.db.put_document(str(owner), filename, data,
+                                   content_type=content_type, source='dashboard')
+        text = await services.files_proc.convert_bytes_to_text(data, filename)
+        if not text:
+            await self.db.delete_document(str(owner), filename)
+            await self.db.delete_rag_document(str(owner), filename)
+            raise RuntimeError('Could not extract text from that document')
+        if not await services.files_rag.process_text(
+                text, user_id=owner, filename=filename):
+            raise RuntimeError('Could not index that document')
+        summary = ''
+        if services.chat is not None:
+            summary = await services.chat.summarize_text(text[:4096]) or ''
+        await self.db.upsert_file(str(owner), filename, summary, True)
+        return {'filename': filename, 'owner': str(owner), 'summary': summary}
+
+    @staticmethod
+    def _decode_data(value: str) -> bytes:
+        try:
+            return base64.b64decode(value.split(',', 1)[-1], validate=True)
+        except (binascii.Error, ValueError):
+            raise RuntimeError('Invalid file data')
+
+    # ---- status / config ----
+
+    async def status(self, request):
+        from sirchatalot.app import bot_commands
+        ids = await self._user_ids()
+        model = (await self._services().registry.spec_for_user(ADMIN_CHAT_USER_ID)).name \
+            if self._services() else self.cfg.default_model
+        return self._ok(
+            bot_online=True,
+            users=len(ids),
+            documents=await self.db.collection('files').count_documents({}),
+            chunks=await self.db.count_chunks(),
+            memories=await self.db.collection('memories').count_documents({}),
+            conversations=await self.db.collection('chat_history').count_documents({}),
+            model=model,
+            default_model=self.cfg.default_model,
+            storage='MongoDB Atlas (GridFS for originals)',
+            health='ok' if await self.db.ping() else 'degraded',
+            uptime_seconds=int(time.time() - self.started_at),
+            authenticated=True,
+            commands=[c[0] for c in bot_commands(self.cfg)],
+            features={
+                'rag': self.cfg.files is not None,
+                'memory': self.cfg.memory is not None,
+                'web': self.cfg.web is not None,
+                'image': self.cfg.image_generation is not None,
+                'audio': self.cfg.audio is not None,
+                'mcp': len(self.cfg.mcp_servers) > 0,
+            },
+        )
+
+    async def config(self, request):
+        from sirchatalot.app import bot_commands
+        return self._ok(
+            default_model=self.cfg.default_model,
+            fallback_chain=self.cfg.fallback_chain,
+            chat={
+                'system_message': self.cfg.chat.system_message,
+                'summarize_too_long': self.cfg.chat.summarize_too_long,
+                'compact_threshold': self.cfg.chat.compact_threshold,
+                'keep_recent_messages': self.cfg.chat.keep_recent_messages,
+                'moderation': self.cfg.chat.moderation,
+                'image_size': self.cfg.chat.image_size,
+                'end_user_id': self.cfg.chat.end_user_id,
+                'max_session_length': self.cfg.chat.max_session_length,
+            },
+            styles={k: v.description for k, v in self.cfg.styles.items()},
+            files=(self.cfg.files.model_dump() if self.cfg.files else None),
+            memory=(self.cfg.memory.model_dump() if self.cfg.memory else None),
+            rate_limit=(self.cfg.rate_limit.model_dump() if self.cfg.rate_limit
+                        else None),
+            web=(self.cfg.web.model_dump() if self.cfg.web else None),
+            telegram={
+                'token_tail': self.cfg.telegram.token[-4:] if self.cfg.telegram.token else '',
+                'access_codes': len(self.cfg.telegram.access_codes),
+                'admin_id': self.cfg.telegram.admin_id,
+                'reply_to_message': self.cfg.telegram.reply_to_message,
+                'banlist_enabled': self.cfg.telegram.banlist_enabled,
+                'network': self.cfg.telegram.network.model_dump(),
+            },
+            commands=[{'name': name, 'description': desc}
+                      for name, desc in bot_commands(self.cfg)],
+        )
+
+    # ---- users ----
+
+    async def users(self, request):
+        search = request.query.get('search', '').strip().lower()
+        result = []
+        for uid in sorted(await self._user_ids(), key=lambda x: int(x)):
+            profile = await self.db.collection('users').find_one({'_id': int(uid)})
+            history = await self.db.collection('chat_history').find_one({'_id': int(uid)})
+            stats = await self.db.get_stats(int(uid))
+            name = (profile or {}).get('full_name') or f'User {uid}'
+            if search and search not in name.lower() and search not in uid:
+                continue
+            updated = (history or {}).get('updated_at')
+            result.append({
+                'id': uid, 'name': name,
+                'username': (profile or {}).get('username'),
+                'model': (profile or {}).get('selected_model'),
+                'messages': (stats or {}).get('messages_sent', 0),
+                'last_activity': _json_safe(updated) if updated else None,
+                'files': len(await self.db.list_files(uid)),
+            })
+        return self._ok(users=result)
+
+    async def user_detail(self, request):
+        uid = request.match_info['uid']
+        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+            return self._fail('Invalid user id')
+        profile = await self.db.collection('users').find_one({'_id': int(uid)})
+        history = await self.db.get_history(int(uid)) or []
+        return self._ok(
+            user={
+                'id': uid,
+                'name': (profile or {}).get('full_name') or f'User {uid}',
+                'username': (profile or {}).get('username'),
+                'model': (profile or {}).get('selected_model'),
+                'style': (profile or {}).get('style_name'),
+                'stats': await self.db.get_stats(int(uid)),
+                'memories': await self.db.list_memories(int(uid)),
+                'files': await self.db.list_files(uid),
+            },
+            messages=[{'role': m.get('role'), 'text': _message_text(m),
+                       'tool_calls': bool(m.get('tool_calls'))} for m in history],
+        )
+
+    async def user_delete_history(self, request):
+        uid = request.match_info['uid']
+        if not uid.isdigit():
+            return self._fail('Invalid user id')
+        deleted = await self.db.delete_history(int(uid))
+        return self._ok(deleted=deleted)
+
+    async def user_memories(self, request):
+        uid = request.match_info['uid']
+        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+            return self._fail('Invalid user id')
+        user_id = int(uid)
+        mid = request.match_info.get('mid')
+        memory_id = None
+        if mid is not None:
+            try:
+                memory_id = int(mid)
+            except ValueError:
+                return self._fail('Invalid memory id')
+        if request.method == 'GET':
+            return self._ok(memories=await self.db.list_memories(user_id))
+        if request.method == 'DELETE':
+            deleted = (await self.db.delete_memory(user_id, memory_id)
+                       if memory_id is not None
+                       else await self.db.clear_memories(user_id))
+            return self._ok(deleted=deleted)
+        body = await self._json(request)
+        content = str(body.get('content') or '').strip()[:1000]
+        if not content:
+            return self._fail('Memory content is required')
+        if memory_id is not None:
+            updated = await self.db.update_memory(user_id, memory_id, content)
+            return self._ok(updated=updated)
+        max_items = self.cfg.memory.max_items if self.cfg.memory else 30
+        await self.db.add_memory(user_id, content, max_items)
+        return self._ok(memories=await self.db.list_memories(user_id))
+
+    # ---- admin chat ----
+
+    async def chat(self, request):
+        uid = ADMIN_CHAT_USER_ID
+        if request.method == 'GET':
+            uid_raw = request.query.get('user_id')
+            if uid_raw and uid_raw.isdigit():
+                uid = int(uid_raw)
+            history = await self.db.get_history(uid) or []
+            return self._ok(
+                user_id=uid,
+                messages=[{'role': m.get('role'), 'text': _message_text(m),
+                           'tool_calls': bool(m.get('tool_calls'))}
+                          for m in history],
+            )
+        services = self._services()
+        if services is None:
+            return self._fail('Services are not ready', 503)
+        body = await self._json(request)
+        message = str(body.get('message', '')).strip()
+        if not message:
+            return self._fail('Message is required')
+        try:
+            outcome = await services.chat.process_text(uid, message)
+        except Exception:
+            logger.exception('Dashboard chat failed')
+            return self._fail('Chat request failed', 500)
+        if outcome is None:
+            return self._fail('The assistant could not answer', 502)
+        return self._ok(text=outcome.text, media=len(outcome.media or []))
+
+    async def chat_action(self, request):
+        services = self._services()
+        action = request.match_info.get('action')
+        if services is None:
+            return self._fail('Services are not ready', 503)
+        if action == 'retry':
+            outcome = await services.chat.retry(ADMIN_CHAT_USER_ID)
+            return self._ok(text=outcome.text if outcome else '',
+                            found=outcome is not None)
+        if action == 'undo':
+            return self._ok(undone=await services.chat.undo(ADMIN_CHAT_USER_ID))
+        return self._fail('Unknown action')
+
+    async def chat_clear(self, request):
+        services = self._services()
+        if services is None:
+            return self._fail('Services are not ready', 503)
+        return self._ok(deleted=await services.chat.delete_chat(ADMIN_CHAT_USER_ID))
+
+    async def chat_upload(self, request):
+        body = await self._json(request)
+        filename = str(body.get('filename', ''))
+        if not filename or 'data' not in body:
+            return self._fail('filename and data are required')
+        try:
+            info = await self._ingest(ADMIN_CHAT_USER_ID, filename,
+                                      self._decode_data(str(body['data'])),
+                                      body.get('content_type'))
+        except RuntimeError as exc:
+            return self._fail(str(exc))
+        return self._ok(**info)
+
+    # ---- models ----
+
+    async def models(self, request):
+        services = self._services()
+        current = ''
+        if services is not None:
+            spec = await services.registry.spec_for_user(ADMIN_CHAT_USER_ID)
+            current = spec.name
+        return self._ok(
+            current=current,
+            default=self.cfg.default_model,
+            models=[{
+                'name': m.name, 'model': m.model,
+                'base_url': _redact_url(m.base_url),
+                'vision': m.vision, 'tools': m.tools,
+                'prompt_price': m.prompt_price,
+                'completion_price': m.completion_price,
+                'timeout_seconds': m.timeout_seconds,
+            } for m in self.cfg.models],
+            fallback_chain=self.cfg.fallback_chain,
+        )
+
+    async def model_select(self, request):
+        body = await self._json(request)
+        name = str(body.get('model', ''))
+        uid = int(body.get('user_id') or ADMIN_CHAT_USER_ID)
+        services = self._services()
+        if services is None or not await services.registry.select(uid, name):
+            return self._fail('Unknown model')
+        if body.get('set_default'):
+            self.cfg.default_model = name
+            services.registry.default = name
+            await self._overrides_update(default_model=name)
+        return self._ok(model=name, user_id=uid)
+
+    async def model_credentials(self, request):
+        '''Set the model/embeddings API key from the control center. The value is
+        stored only in the local, gitignored .env and applied immediately.'''
+        body = await self._json(request)
+        key = str(body.get('api_key', '')).strip()
+        name = str(body.get('name') or self.cfg.default_model)
+        spec = self.cfg.model_spec(name)
+        if spec is None:
+            return self._fail('Unknown model')
+        if not key:
+            return self._ok(model=name, configured=bool(spec.api_key))
+        spec.api_key = key
+        if self.cfg.files is not None:
+            self.cfg.files.embeddings.api_key = key
+        os.environ['MODEL_API_KEY'] = key
+        env_path = Path('.env')
+        try:
+            lines = env_path.read_text(encoding='utf-8').splitlines() \
+                if env_path.exists() else []
+            out = []
+            written = False
+            for line in lines:
+                if line.startswith('MODEL_API_KEY='):
+                    out.append(f'MODEL_API_KEY={key}')
+                    written = True
+                else:
+                    out.append(line)
+            if not written:
+                out.append(f'MODEL_API_KEY={key}')
+            env_path.write_text('\n'.join(out) + '\n', encoding='utf-8')
+        except OSError:
+            return self._fail('Could not write the local .env file', 500)
+        await self._rebuild_services()
+        return self._ok(model=name, configured=bool(key))
+
+    async def model_connect(self, request):
+        '''Add/update an OpenAI-compatible model purely from the dashboard.'''
+        from sirchatalot.config import ModelSpec
+        body = await self._json(request)
+        model_id = str(body.get('model', '')).strip()
+        base_url = str(body.get('base_url', '')).strip()
+        name = str(body.get('name') or 'local').strip()
+        key = str(body.get('api_key') or 'not-needed').strip() or 'not-needed'
+        parsed = urlsplit(base_url)
+        if not model_id or parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            return self._fail('A valid endpoint URL and model name are required')
+        try:
+            spec = ModelSpec.model_validate({
+                'name': name, 'model': model_id, 'base_url': base_url,
+                'api_key': key,
+                'vision': bool(body.get('vision', False)),
+                'tools': bool(body.get('tools', True)),
+                'prompt_price': float(body.get('prompt_price', 0) or 0),
+                'completion_price': float(body.get('completion_price', 0) or 0),
+            })
+        except Exception:
+            return self._fail('Invalid model settings')
+        use_default = body.get('set_default', True) is not False
+        self.cfg.models = [m for m in self.cfg.models if m.name != name] + [spec]
+        if use_default:
+            self.cfg.default_model = name
+            services = self._services()
+            if services is not None:
+                services.registry.default = name
+        overrides = await load_overrides(self.db)
+        custom = [m for m in overrides.get('models', []) if m.get('name') != name]
+        data = spec.model_dump()
+        data['default'] = use_default
+        custom.append(data)
+        overrides['models'] = custom
+        if use_default:
+            overrides['default_model'] = name
+        await save_overrides(self.db, overrides)
+        await self._rebuild_services()
+        return self._ok(model=name, endpoint=base_url, default=self.cfg.default_model)
+
+    async def model_test(self, request):
+        '''Verify an OpenAI-compatible endpoint/model without saving it.'''
+        import aiohttp
+        body = await self._json(request)
+        base_url = str(body.get('base_url', '')).strip().rstrip('/')
+        model_id = str(body.get('model', '')).strip()
+        key = str(body.get('api_key', '')).strip()
+        parsed = urlsplit(base_url)
+        if not model_id or parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            return self._fail('A valid endpoint URL and model name are required')
+        headers = {}
+        if key and key != 'not-needed':
+            headers['Authorization'] = f'Bearer {key}'
+        try:
+            timeout = aiohttp.ClientTimeout(total=10)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(f'{base_url}/models',
+                                       headers=headers) as response:
+                    data = await response.json()
+                    status = response.status
+        except Exception:
+            return self._ok(ok=False, error='Could not reach the endpoint')
+        ids = [m.get('id') for m in (data.get('data') or [])
+               if isinstance(m, dict)]
+        return self._ok(ok=True, http_status=status, models=ids,
+                        found=model_id in ids)
+
+    # ---- behaviour / features / tools ----
+
+    async def behaviour(self, request):
+        profile = await self.db.collection('users').find_one(
+            {'_id': ADMIN_CHAT_USER_ID}) or {}
+        return self._ok(
+            system_message=self.cfg.chat.system_message,
+            chat=self.cfg.chat.model_dump(),
+            styles={k: v.description for k, v in self.cfg.styles.items()},
+            admin_style=profile.get('style_name'),
+        )
+
+    async def behaviour_save(self, request):
+        body = await self._json(request)
+        if 'system_message' in body:
+            message = str(body['system_message']).strip()
+            if not message:
+                return self._fail('System prompt cannot be empty')
+            self.cfg.chat.system_message = message
+        for key in ('summarize_too_long', 'compact_threshold', 'keep_recent_messages',
+                    'moderation', 'image_size', 'end_user_id', 'max_session_length'):
+            if key in body:
+                setattr(self.cfg.chat, key, body[key])
+        chat = self.cfg.chat.model_dump()
+        chat.pop('system_message', None)
+        await self._overrides_update(chat={**chat,
+                                           'system_message': self.cfg.chat.system_message})
+        if 'style' in body:
+            style = body['style'] or None
+            if style and style not in self.cfg.styles:
+                return self._fail('Unknown style')
+            await self.db.set_style(ADMIN_CHAT_USER_ID, style)
+        return self._ok(system_message=self.cfg.chat.system_message)
+
+    async def features(self, request):
+        return self._ok(features={
+            'rag': self.cfg.files is not None,
+            'memory': self.cfg.memory is not None,
+            'web': self.cfg.web is not None,
+            'image': self.cfg.image_generation is not None,
+            'audio': self.cfg.audio is not None,
+        })
+
+    async def features_save(self, request):
+        body = await self._json(request)
+        mapping = {
+            'rag': 'files', 'files': 'files', 'memory': 'memory',
+            'web': 'web', 'image': 'image_generation', 'audio': 'audio',
+        }
+        flags = {}
+        for key, attr in mapping.items():
+            if key not in body:
+                continue
+            enabled = bool(body[key])
+            original = getattr(self._base_cfg, attr)
+            setattr(self.cfg, attr, original if enabled else None)
+            flags[attr] = enabled
+        await self._overrides_update(features=flags)
+        await self._rebuild_services()
+        return await self.features(request)
+
+    async def tools(self, request):
+        from sirchatalot.tools import ToolContext, registry as tool_registry
+        services = self._services()
+        chat = services.chat if services else None
+        probe = ToolContext(
+            user_id=ADMIN_CHAT_USER_ID,
+            image_engine=chat.image_engine if chat else None,
+            web_search=chat.web_search if chat else None,
+            url_opener=chat.url_opener if chat else None,
+            files_rag=chat.files_rag if chat else None,
+            memory=chat.memory if chat else None,
+        )
+        disabled = await self.db.get_disabled_tools(ADMIN_CHAT_USER_ID)
+        groups = tool_registry.groups(probe)
+        return self._ok(
+            tools=[{'name': g, 'enabled': g not in disabled,
+                    'mcp': g in {s.name for s in self.cfg.mcp_servers}}
+                   for g in groups],
+            mcp_servers=[{'name': s.name,
+                          'transport': 'stdio' if s.command else 'http'}
+                         for s in self.cfg.mcp_servers],
+        )
+
+    async def tools_save(self, request):
+        body = await self._json(request)
+        name = str(body.get('name', ''))
+        if not name:
+            return self._fail('Tool name is required')
+        disabled = await self.db.get_disabled_tools(ADMIN_CHAT_USER_ID)
+        enabled = bool(body.get('enabled', name not in disabled))
+        if enabled:
+            disabled.discard(name)
+        else:
+            disabled.add(name)
+        await self.db.set_disabled_tools(ADMIN_CHAT_USER_ID, disabled)
+        return self._ok(name=name, enabled=enabled)
+
+    # ---- RAG ----
+
+    async def rag(self, request):
+        from sirchatalot.app import embeddings_fingerprint
+        rag_service = self._services().files_rag if self._services() else None
+        files = []
+        for doc in await self.db.list_rag_documents():
+            if doc.get('owner') == 'chatlogs':
+                continue
+            files.append({
+                'owner': doc.get('owner'), 'filename': doc.get('filename'),
+                'chunks': doc.get('chunk_count'),
+                'source': doc.get('source'),
+                'has_original': await self.db.get_document_id(
+                    doc.get('owner'), doc.get('filename')) is not None,
+            })
+        return self._ok(
+            files=files,
+            config=(self.cfg.files.model_dump() if self.cfg.files else None),
+            vector_index=(rag_service.index_name if rag_service else None),
+            vector_mode=(rag_service.vector_search_mode if rag_service else None),
+            vector_working=(rag_service._vector_search_working
+                            if rag_service else None),
+            chunks=await self.db.count_chunks(),
+            fingerprint=embeddings_fingerprint(self.cfg) if self.cfg.files else None,
+            stored_fingerprint=await self.db.get_meta('embeddings_fingerprint'),
+        )
+
+    async def rag_upload(self, request):
+        body = await self._json(request)
+        if 'data' not in body or not body.get('filename'):
+            return self._fail('filename and data are required')
+        owner = str(body.get('owner') or ADMIN_CHAT_USER_ID)
+        if owner != COMMON_USER and not owner.isdigit():
+            return self._fail('Invalid owner')
+        try:
+            info = await self._ingest(owner, str(body['filename']),
+                                      self._decode_data(str(body['data'])),
+                                      body.get('content_type'))
+        except RuntimeError as exc:
+            return self._fail(str(exc))
+        return self._ok(**info)
+
+    async def rag_delete(self, request):
+        body = await self._json(request)
+        owner = str(body.get('owner') or ADMIN_CHAT_USER_ID)
+        filename = str(body.get('filename', ''))
+        if not filename or (owner != COMMON_USER and not owner.isdigit()):
+            return self._fail('Invalid owner or filename')
+        services = self._services()
+        if services is None or services.files_rag is None:
+            return self._fail('RAG is not enabled')
+        await services.files_rag.remove_file(owner, filename)
+        await self.db.delete_file(owner, filename)
+        return self._ok(deleted=True)
+
+    async def rag_search(self, request):
+        body = await self._json(request)
+        query = str(body.get('query', '')).strip()
+        if not query:
+            return self._fail('Query is required')
+        services = self._services()
+        if services is None or services.files_rag is None:
+            return self._fail('RAG is not enabled')
+        hits = await services.files_rag.semantic_search(
+            query, user_id=body.get('owner') or ADMIN_CHAT_USER_ID,
+            n_results=int(body.get('top_k') or 0) or None,
+            max_distance=body.get('max_distance'))
+        return self._ok(hits=[{'text': h.document, 'filename': h.filename,
+                               'distance': h.distance} for h in (hits or [])])
+
+    async def rag_reindex(self, request):
+        from sirchatalot.app import _document_text, embeddings_fingerprint
+        services = self._services()
+        if services is None or services.files_rag is None:
+            return self._fail('RAG is not enabled')
+        ok = failed = missing = 0
+        for owner in await self.db.list_file_owners():
+            if owner == 'chatlogs':
+                continue
+            for entry in await self.db.list_files(owner):
+                filename = entry['filename']
+                text = await _document_text(services, owner, filename,
+                                            './data/files')
+                if not text:
+                    missing += 1
+                    continue
+                if await services.files_rag.process_text(
+                        text, user_id=owner, filename=filename):
+                    ok += 1
+                else:
+                    failed += 1
+        if self.cfg.files:
+            await self.db.set_meta('embeddings_fingerprint',
+                                   embeddings_fingerprint(self.cfg))
+        return self._ok(reindexed=ok, failed=failed, missing=missing)
+
+    async def rag_config(self, request):
+        if self.cfg.files is None:
+            return self._fail('RAG is not enabled')
+        if request.method == 'GET':
+            return self._ok(config=self.cfg.files.model_dump())
+        body = await self._json(request)
+        data = self.cfg.files.model_dump()
+        for key in ('chunk_size', 'overlap_percent', 'max_distance',
+                    'search_results', 'max_file_size_mb'):
+            if key in body:
+                data[key] = body[key]
+        try:
+            updated = self.cfg.files.model_validate(data)
+        except Exception:
+            return self._fail('Invalid RAG settings')
+        self.cfg.files = updated
+        services = self._services()
+        if services and services.files_rag:
+            services.files_rag.cfg = updated
+        overrides = await load_overrides(self.db)
+        overrides['files'] = {k: data[k] for k in (
+            'chunk_size', 'overlap_percent', 'max_distance', 'search_results')}
+        await save_overrides(self.db, overrides)
+        return self._ok(config=updated.model_dump())
+
+    # ---- memory / rate limits / access ----
+
+    async def memory(self, request):
+        services = self._services()
+        if services is None or services.chat.memory is None:
+            return self._fail('Memory is not enabled')
+        uid = request.query.get('user_id', str(ADMIN_CHAT_USER_ID))
+        if not uid.isdigit():
+            return self._fail('Invalid user id')
+        uid = int(uid)
+        if request.method == 'GET':
+            return self._ok(memories=await services.chat.memory.list(uid))
+        body = await self._json(request)
+        content = str(body.get('content', '')).strip()
+        if not content:
+            return self._fail('Memory content is required')
+        return self._ok(saved=await services.chat.memory.save(uid, content),
+                        memories=await services.chat.memory.list(uid))
+
+    async def memory_delete(self, request):
+        services = self._services()
+        if services is None or services.chat.memory is None:
+            return self._fail('Memory is not enabled')
+        uid = request.query.get('user_id', str(ADMIN_CHAT_USER_ID))
+        body = await self._json(request)
+        if body.get('all'):
+            return self._ok(deleted=await services.chat.memory.clear(int(uid)))
+        return self._ok(deleted=await services.chat.memory.delete(
+            int(uid), int(body.get('id', 0))))
+
+    async def rate_limits(self, request):
+        if self.cfg.rate_limit is None:
+            return self._ok(enabled=False)
+        if request.method == 'GET':
+            return self._ok(enabled=True, **self.cfg.rate_limit.model_dump())
+        body = await self._json(request)
+        data = self.cfg.rate_limit.model_dump()
+        for key in ('window_seconds', 'general_limit'):
+            if key in body:
+                data[key] = body[key]
+        if 'user_overrides' in body:
+            data['user_overrides'] = {
+                int(k): int(v) for k, v in body['user_overrides'].items()}
+        from sirchatalot.config import RateLimitConfig
+        try:
+            self.cfg.rate_limit = RateLimitConfig.model_validate(data)
+        except Exception:
+            return self._fail('Invalid rate limit settings')
+        await self._overrides_update(rate_limit=self.cfg.rate_limit.model_dump())
+        return self._ok(enabled=True, **self.cfg.rate_limit.model_dump())
+
+    async def access(self, request):
+        if request.method == 'GET':
+            return self._ok(
+                whitelist=sorted(await self.db.get_id_set('whitelist')),
+                banlist=sorted(await self.db.get_id_set('banlist')),
+                access_codes=self.cfg.telegram.access_codes,
+                banlist_enabled=self.cfg.telegram.banlist_enabled,
+            )
+        body = await self._json(request)
+        kind = body.get('kind')
+        if kind not in ('whitelist', 'banlist'):
+            return self._fail('Invalid list')
+        uid = str(body.get('user_id', '')).strip()
+        if not uid.isdigit():
+            return self._fail('A numeric Telegram user id is required')
+        if body.get('remove'):
+            ids = await self.db.get_id_set(kind)
+            ids.discard(uid)
+            await self.db.set_id_set(kind, ids)
+        else:
+            await self.db.add_to_id_set(kind, uid)
+        return self._ok(kind=kind,
+                        ids=sorted(await self.db.get_id_set(kind)))
+
+    # ---- persona / behaviour / learning / personal chat ----
+
+    async def _persona_payload(self) -> dict:
+        store = self._persona_store()
+        return {
+            'persona': await store.get_persona(),
+            'behaviour': await store.get_behaviour(),
+            'learning': await store.get_learning(),
+            'personal': await store.get_personal(),
+            'defaults': {
+                'persona': DEFAULT_PERSONA,
+                'behaviour': DEFAULT_BEHAVIOUR,
+                'learning': DEFAULT_LEARNING,
+                'personal': DEFAULT_PERSONAL,
+            },
+        }
+
+    async def persona(self, request):
+        store = self._persona_store()
+        if request.method == 'GET':
+            return self._ok(**await self._persona_payload())
+        body = await self._json(request)
+        if isinstance(body.get('persona'), dict):
+            await store.save_persona(body['persona'])
+        if isinstance(body.get('behaviour'), dict):
+            await store.save_behaviour(body['behaviour'])
+        if isinstance(body.get('learning'), dict):
+            await store.save_learning(body['learning'])
+        if isinstance(body.get('personal'), dict):
+            await store.save_personal(body['personal'])
+        return self._ok(**await self._persona_payload())
+
+    # ---- groups ----
+
+    async def groups(self, request):
+        store = self._group_store()
+        if request.method == 'GET':
+            records = []
+            for record in await store.list_groups():
+                chat_id = str(record.get('chat_id') or record.get('_id'))
+                effective = await store.effective_settings(chat_id)
+                records.append({
+                    'chat_id': chat_id,
+                    'title': record.get('title') or '',
+                    'status': record.get('status') or 'active',
+                    'owner_ids': record.get('owner_ids') or [],
+                    'business': record.get('business') or {},
+                    'settings': effective,
+                    'created_at': _json_safe(record.get('created_at')),
+                })
+            return self._ok(groups=records,
+                            defaults=await store.global_settings(),
+                            owners=await store.global_owners(),
+                            keys=list(DEFAULT_GROUP_SETTINGS))
+        body = await self._json(request)
+        return await self._apply_group_body(body)
+
+    async def _apply_group_body(self, body: dict):
+        store = self._group_store()
+        if body.get('global'):
+            saved = await store.save_global_settings(body.get('settings') or body)
+            return self._ok(global_defaults=saved)
+        chat_id = str(body.get('chat_id') or '').strip()
+        if not chat_id:
+            return self._fail('chat_id is required')
+        action = str(body.get('action') or '').strip()
+        if action == 'verify':
+            ok = await store.verify(chat_id)
+            return self._ok(verified=ok)
+        if action == 'register':
+            record = await store.register(
+                chat_id, title=str(body.get('title') or ''),
+                owner_id=int(body['owner_id']) if body.get('owner_id') else None,
+                verified=bool(body.get('verified')))
+            return self._ok(group=record)
+        if action in ('owner_add', 'owner_remove'):
+            owner = int(body.get('owner_id') or 0)
+            if not owner:
+                return self._fail('owner_id is required')
+            owners = (await store.add_owner(chat_id, owner) if action == 'owner_add'
+                      else await store.remove_owner(chat_id, owner))
+            return self._ok(owner_ids=owners)
+        await store.ensure_group(chat_id, body.get('title'))
+        if isinstance(body.get('settings'), dict):
+            await store.update_settings(chat_id, body['settings'])
+        if isinstance(body.get('business'), dict):
+            await store.update_business(chat_id, body['business'])
+        record = await store.get_group(chat_id) or {}
+        return self._ok(group=record,
+                        settings=await store.effective_settings(chat_id))
+
+    async def group_detail(self, request):
+        chat_id = request.match_info['chat_id']
+        store = self._group_store()
+        if request.method == 'GET':
+            record = await store.get_group(chat_id)
+            if not record:
+                return self._fail('Group not found', 404)
+            return self._ok(group=record,
+                            settings=await store.effective_settings(chat_id),
+                            defaults=await store.global_settings())
+        body = await self._json(request)
+        body['chat_id'] = chat_id
+        return await self._apply_group_body(body)
+
+    # ---- command center ----
+
+    async def commands(self, request):
+        center = self._command_center()
+        if request.method == 'GET':
+            from sirchatalot.app import bot_commands
+            return self._ok(
+                commands=await center.all_view(),
+                menu=await center.menu(),
+                history=await self.db.list_audit(limit=100),
+                invitations=await self.db.list_invitations(),
+                legacy=[{'name': n, 'description': d}
+                        for n, d in bot_commands(self.cfg)
+                        if n not in COMMAND_SPECS],
+            )
+        body = await self._json(request)
+        name = str(body.get('name') or '')
+        if not name:
+            return self._fail('Command name is required')
+        try:
+            updated = await center.update_settings(name, body)
+        except KeyError:
+            return self._fail('Unknown command')
+        await self._refresh_menu()
+        return self._ok(command=updated)
+
+    async def command_update(self, request):
+        name = request.match_info['name']
+        center = self._command_center()
+        if request.method == 'GET':
+            try:
+                return self._ok(command=await center.get_settings(name))
+            except KeyError:
+                return self._fail('Unknown command', 404)
+        body = await self._json(request)
+        try:
+            if body.get('reset'):
+                updated = await center.reset_settings(name)
+            else:
+                updated = await center.update_settings(name, body)
+        except KeyError:
+            return self._fail('Unknown command', 404)
+        await self._refresh_menu()
+        return self._ok(command=updated)
+
+    async def command_run(self, request):
+        name = request.match_info['name']
+        body = await self._json(request)
+        center = self._command_center()
+        actor = body.get('actor_id')
+        if actor in (None, ''):
+            actor = self.cfg.telegram.admin_id
+        if actor in (None, ''):
+            actor = ADMIN_CHAT_USER_ID
+        try:
+            actor = int(actor)
+        except (TypeError, ValueError):
+            return self._fail('actor_id must be numeric')
+        raw_args = body.get('args')
+        if isinstance(raw_args, str):
+            args = raw_args.split()
+        elif isinstance(raw_args, list):
+            args = [str(a) for a in raw_args]
+        else:
+            args = []
+        text = str(body.get('text') or ' '.join(args)).strip()
+        chat_id = body.get('chat_id')
+        try:
+            chat_id = int(chat_id) if chat_id not in (None, '') else None
+        except (TypeError, ValueError):
+            chat_id = None
+        chat_type = str(body.get('chat_type') or
+                        ('group' if body.get('group') else 'private'))
+        ctx = CommandContext(
+            actor_id=actor,
+            actor_name=str(body.get('actor_name') or 'Dashboard'),
+            username=str(body.get('username') or ''),
+            chat_id=chat_id,
+            chat_type=chat_type,
+            args=args,
+            text=text,
+            is_group_admin=bool(body.get('is_group_admin')),
+            confirmed=bool(body.get('confirmed')),
+            origin='dashboard',
+            bot=getattr(self.application, 'bot', None),
+            reply_to_user_id=(int(body['reply_to_user_id'])
+                              if body.get('reply_to_user_id') else None),
+        )
+        result = await center.execute(name, ctx)
+        if result.needs_confirmation and body.get('confirm'):
+            ctx.confirmed = True
+            result = await center.execute(name, ctx)
+        return self._ok(ok=result.ok, text=result.text,
+                        needs_confirmation=result.needs_confirmation,
+                        executed=result.executed, data=result.data,
+                        command=result.command)
+
+    async def command_history(self, request):
+        limit = request.query.get('limit', '100')
+        try:
+            limit = max(1, min(int(limit), 500))
+        except ValueError:
+            limit = 100
+        return self._ok(history=await self.db.list_audit(
+            limit=limit, name=request.query.get('command') or None))
+
+    async def invitations(self, request):
+        if request.method == 'GET':
+            return self._ok(invitations=await self.db.list_invitations())
+        return self._fail('Use the /assign command to create invitations')
+
+    # ---- broadcasts / scheduled messages (dashboard features) ----
+
+    async def broadcasts(self, request):
+        if request.method == 'GET':
+            return self._ok(history=await self.db.list_broadcasts())
+        body = await self._json(request)
+        actor = body.get('actor_id')
+        if actor in (None, ''):
+            actor = self.cfg.telegram.admin_id
+        if actor in (None, ''):
+            actor = ADMIN_CHAT_USER_ID
+        try:
+            actor = int(actor)
+        except (TypeError, ValueError):
+            return self._fail('actor_id must be numeric')
+        result = await self._broadcast_service().send(
+            actor_id=actor, kind=str(body.get('kind') or 'text'),
+            text=str(body.get('text') or ''), group_ids=body.get('group_ids'),
+            user_ids=body.get('user_ids'), all_users=bool(body.get('all_users')),
+            media=body.get('media'))
+        if not result.get('ok') and result.get('error'):
+            return self._fail(result['error'])
+        return self._ok(**result)
+
+    async def schedule(self, request):
+        if request.method == 'GET':
+            return self._ok(schedules=await self.db.list_scheduled())
+        body = await self._json(request)
+        text = str(body.get('text') or '').strip()
+        if not text:
+            return self._fail('Message text is required')
+        try:
+            hour = int(body.get('hour'))
+            minute = int(body.get('minute', 0))
+        except (TypeError, ValueError):
+            return self._fail('hour and minute must be numbers')
+        if not 0 <= hour <= 23 or not 0 <= minute <= 59:
+            return self._fail('Invalid hour or minute')
+        entry = {
+            'id': str(body.get('id') or new_schedule_id()),
+            'hour': hour,
+            'minute': minute,
+            'text': text[:4000],
+            'group_ids': [str(x) for x in (body.get('group_ids') or [])],
+            'verified_only': bool(body.get('verified_only', True)),
+            'enabled': body.get('enabled', True) is not False,
+        }
+        await self.db.save_scheduled(entry)
+        return self._ok(schedule=entry)
+
+    async def schedule_delete(self, request):
+        deleted = await self.db.delete_scheduled(request.match_info['id'])
+        return self._ok(deleted=deleted)
+
+    # ---- statistics / logs / files / commands ----
+
+    async def statistics(self, request):
+        totals = {k: 0 for k in ('messages_sent', 'voice_messages_sent',
+                                 'speech2text_seconds', 'prompt_tokens',
+                                 'completion_tokens', 'images_generated',
+                                 'cost_usd')}
+        users = []
+        async for doc in self.db.collection('stats').find({}):
+            uid = str(doc.get('_id'))
+            if uid == str(ADMIN_CHAT_USER_ID):
+                continue
+            for key in totals:
+                totals[key] += float(doc.get(key, 0) or 0)
+            users.append({'id': uid, 'messages': doc.get('messages_sent', 0),
+                          'cost': doc.get('cost_usd', 0)})
+        users.sort(key=lambda u: u['messages'], reverse=True)
+        return self._ok(
+            totals=totals,
+            users=len(await self._user_ids()),
+            documents=await self.db.collection('files').count_documents({}),
+            chunks=await self.db.count_chunks(),
+            memories=await self.db.collection('memories').count_documents({}),
+            conversations=await self.db.collection('chat_history').count_documents({}),
+            rate_events=await self.db.collection('rate_events').count_documents({}),
+            top_users=users[:10],
+        )
+
+    async def logs(self, request):
+        lines = []
+        try:
+            with open(LOG_PATH, encoding='utf-8', errors='replace') as f:
+                lines = f.readlines()[-200:]
+        except OSError:
+            pass
+        moderation = []
+        cursor = self.db.collection('moderation_log').find({}).sort('ts', -1).limit(20)
+        async for doc in cursor:
+            moderation.append({'user_id': doc.get('user_id'),
+                               'flagged': doc.get('flagged'),
+                               'ts': _json_safe(doc.get('ts'))})
+        return self._ok(lines=[line.rstrip() for line in lines],
+                        moderation=moderation)
+
+    async def files(self, request):
+        files = []
+        for doc in await self.db.list_rag_documents():
+            if doc.get('owner') == 'chatlogs':
+                continue
+            file_id = await self.db.get_document_id(doc.get('owner'),
+                                                    doc.get('filename'))
+            files.append({'owner': doc.get('owner'),
+                          'filename': doc.get('filename'),
+                          'chunks': doc.get('chunk_count'),
+                          'stored': file_id is not None})
+        return self._ok(files=files)
+
+    async def web_search(self, request):
+        services = self._services()
+        if services is None or services.web_search is None:
+            return self._fail('Web search is not enabled')
+        body = await self._json(request)
+        query = str(body.get('query', '')).strip()
+        if not query:
+            return self._fail('Query is required')
+        results = await services.web_search.search(query)
+        return self._ok(provider=self.cfg.web.search.provider,
+                        results=results or [])
+
+    async def telegram(self, request):
+        if request.method == 'GET':
+            return self._ok(
+                token_tail=self.cfg.telegram.token[-4:],
+                access_codes=len(self.cfg.telegram.access_codes),
+                admin_id=self.cfg.telegram.admin_id,
+                reply_to_message=self.cfg.telegram.reply_to_message,
+                banlist_enabled=self.cfg.telegram.banlist_enabled,
+                network=self.cfg.telegram.network.model_dump(),
+            )
+        body = await self._json(request)
+        for key in ('reply_to_message', 'banlist_enabled'):
+            if key in body:
+                setattr(self.cfg.telegram, key, bool(body[key]))
+        await self._overrides_update(telegram={
+            'reply_to_message': self.cfg.telegram.reply_to_message,
+            'banlist_enabled': self.cfg.telegram.banlist_enabled})
+        return await self.telegram(request)
+
+    async def system(self, request):
+        port = (os.environ.get('PORT') or os.environ.get('SIRCHATALOT_HEALTH_PORT')
+                or 'unset')
+        return self._ok(
+            port=port,
+            host='0.0.0.0',
+            storage='MongoDB Atlas',
+            config_path=os.environ.get('SIRCHATALOT_CONFIG', './data/config.yaml'),
+            uptime_seconds=int(time.time() - self.started_at),
+            health='ok' if await self.db.ping() else 'degraded',
+            python_min_version='3.10',
+            dashboard_auth=False,   # direct access, no token
+        )
+
+    async def export(self, request):
+        data = {
+            'users': [dict(d) async for d in
+                      self.db.collection('users').find({})],
+            'chat_history': [dict(d) async for d in
+                             self.db.collection('chat_history').find({})],
+            'memories': [dict(d) async for d in
+                         self.db.collection('memories').find({})],
+            'files': [dict(d) async for d in
+                      self.db.collection('files').find({})],
+            'stats': [dict(d) async for d in
+                      self.db.collection('stats').find({})],
+        }
+        return self._ok(data=data)
+
+    async def reload(self, request):
+        await self._rebuild_services()
+        return await self.status(request)
+
+    async def health(self, request):
+        ok = await self.db.ping()
+        return web.json_response({'status': 'ok' if ok else 'unavailable'},
+                                 status=200 if ok else 503)
+
+    async def index(self, request):
+        try:
+            text = Path(self.path).read_text(encoding='utf-8')
+        except OSError:
+            return web.Response(text='dashboard.html not found', status=404)
+        return web.Response(text=text, content_type='text/html',
+                            headers={'Cache-Control': 'no-store'})
+
+    # ---- lifecycle / routing ----
+
+    def _app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_get('/', self.index)
+        app.router.add_get('/dashboard.html', self.index)
+        app.router.add_get('/health', self.health)
+
+        def route(method, path, handler):
+            async def wrapped(request):
+                try:
+                    return await handler(request)
+                except Exception as exc:
+                    logger.error('Dashboard %s %s failed (%s)', method, path,
+                                 type(exc).__name__)
+                    return self._fail('Request failed', 500)
+            app.router.add_route(method, path, wrapped)
+
+        for method, path, handler in [
+            ('GET', '/api/status', self.status),
+            ('GET', '/api/config', self.config),
+            ('GET', '/api/users', self.users),
+            ('GET', '/api/users/{uid}', self.user_detail),
+            ('DELETE', '/api/users/{uid}/history', self.user_delete_history),
+            ('GET', '/api/users/{uid}/memories', self.user_memories),
+            ('POST', '/api/users/{uid}/memories', self.user_memories),
+            ('DELETE', '/api/users/{uid}/memories', self.user_memories),
+            ('POST', '/api/users/{uid}/memories/{mid}', self.user_memories),
+            ('DELETE', '/api/users/{uid}/memories/{mid}', self.user_memories),
+            ('GET', '/api/chat', self.chat),
+            ('POST', '/api/chat', self.chat),
+            ('POST', '/api/chat/upload', self.chat_upload),
+            ('POST', '/api/chat/{action}', self.chat_action),
+            ('DELETE', '/api/chat', self.chat_clear),
+            ('GET', '/api/models', self.models),
+            ('POST', '/api/models/select', self.model_select),
+            ('POST', '/api/models/credentials', self.model_credentials),
+            ('POST', '/api/models/connect', self.model_connect),
+            ('POST', '/api/models/test', self.model_test),
+            ('GET', '/api/behaviour', self.behaviour),
+            ('POST', '/api/behaviour', self.behaviour_save),
+            ('GET', '/api/features', self.features),
+            ('POST', '/api/features', self.features_save),
+            ('GET', '/api/tools', self.tools),
+            ('POST', '/api/tools', self.tools_save),
+            ('GET', '/api/rag', self.rag),
+            ('POST', '/api/rag/upload', self.rag_upload),
+            ('DELETE', '/api/rag/file', self.rag_delete),
+            ('POST', '/api/rag/search', self.rag_search),
+            ('POST', '/api/rag/reindex', self.rag_reindex),
+            ('GET', '/api/rag/config', self.rag_config),
+            ('POST', '/api/rag/config', self.rag_config),
+            ('GET', '/api/memory', self.memory),
+            ('POST', '/api/memory', self.memory),
+            ('DELETE', '/api/memory', self.memory_delete),
+            ('GET', '/api/rate-limits', self.rate_limits),
+            ('POST', '/api/rate-limits', self.rate_limits),
+            ('GET', '/api/access', self.access),
+            ('POST', '/api/access', self.access),
+            ('GET', '/api/statistics', self.statistics),
+            ('GET', '/api/logs', self.logs),
+            ('GET', '/api/files', self.files),
+            ('GET', '/api/persona', self.persona),
+            ('POST', '/api/persona', self.persona),
+            ('GET', '/api/groups', self.groups),
+            ('POST', '/api/groups', self.groups),
+            ('GET', '/api/groups/{chat_id}', self.group_detail),
+            ('POST', '/api/groups/{chat_id}', self.group_detail),
+            ('GET', '/api/commands', self.commands),
+            ('POST', '/api/commands', self.commands),
+            ('GET', '/api/commands/history', self.command_history),
+            ('GET', '/api/commands/{name}', self.command_update),
+            ('POST', '/api/commands/{name}', self.command_update),
+            ('POST', '/api/commands/{name}/run', self.command_run),
+            ('GET', '/api/invitations', self.invitations),
+            ('GET', '/api/broadcasts', self.broadcasts),
+            ('POST', '/api/broadcasts', self.broadcasts),
+            ('GET', '/api/schedule', self.schedule),
+            ('POST', '/api/schedule', self.schedule),
+            ('DELETE', '/api/schedule/{id}', self.schedule_delete),
+            ('POST', '/api/web-search', self.web_search),
+            ('GET', '/api/telegram', self.telegram),
+            ('POST', '/api/telegram', self.telegram),
+            ('GET', '/api/system', self.system),
+            ('GET', '/api/export', self.export),
+            ('POST', '/api/reload', self.reload),
+        ]:
+            route(method, path, handler)
+        return app
+
+    async def start(self) -> None:
+        raw_port = (os.environ.get('PORT')
+                    or os.environ.get('SIRCHATALOT_HEALTH_PORT') or '8080')
+        try:
+            port = int(raw_port)
+        except ValueError:
+            logger.warning('Invalid PORT, dashboard disabled')
+            return
+        self._runner = web.AppRunner(self._app(), access_log=None)
+        try:
+            await self._runner.setup()
+            self._site = web.TCPSite(
+                self._runner, os.environ.get('SIRCHATALOT_HEALTH_HOST', '0.0.0.0'),
+                port)
+            await self._site.start()
+            logger.info('Dashboard + API + /health listening on 0.0.0.0:%s', port)
+        except OSError:
+            logger.warning('Could not bind dashboard port %s', port)
+            await self.stop()
+
+    async def stop(self) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+        self._runner = None
+        self._site = None

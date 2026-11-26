@@ -139,7 +139,7 @@ audio:
   # api_key: "sk-or-..."
 
 web:
-  # provider: google (api_key + cse_id) | searxng (url) | tavily (api_key) | brave (api_key)
+  # provider: google (api_key + cse_id) | searxng (url) | tavily (api_key) | brave (api_key) | duckduckgo (keyless)
   search:
     provider: searxng
     url: http://localhost:8080

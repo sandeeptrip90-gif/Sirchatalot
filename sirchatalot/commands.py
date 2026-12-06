@@ -155,6 +155,31 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode('utf-8')).hexdigest()
 
 
+SECRET_KEYS = ('token', 'token_hash', 'api_key', 'key', 'password', 'secret')
+REDACTED = '***'
+
+
+def _redact_audit(name: str, args: list, text: str, data) -> tuple[list, str]:
+    '''Never persist raw one-time tokens / secrets in the audit log.'''
+    scrub: list[str] = []
+    if isinstance(data, dict):
+        for key in SECRET_KEYS:
+            value = data.get(key)
+            if isinstance(value, str) and value:
+                scrub.append(value)
+    out_args = list(args)
+    if name == 'accept' and out_args:
+        # the invitation token is the first argument; it must not be logged
+        token = str(out_args[0])
+        if token:
+            scrub.append(token)
+        out_args[0] = REDACTED
+    for secret in scrub:
+        text = text.replace(secret, REDACTED)
+    out_args = [REDACTED if str(a) in scrub else a for a in out_args]
+    return out_args, text
+
+
 def _iso(value) -> str:
     return value.isoformat() if isinstance(value, datetime) else str(value or '')
 
@@ -353,6 +378,8 @@ class CommandCenter:
     async def _audit(self, ctx: CommandContext, name: str, settings: dict,
                      result: CommandResult) -> None:
         try:
+            args, text = _redact_audit(name, list(ctx.args),
+                                       result.text or '', result.data)
             await self.db.add_audit({
                 'command': name,
                 'actor_id': ctx.actor_id,
@@ -361,10 +388,10 @@ class CommandCenter:
                 'chat_id': ctx.chat_id,
                 'chat_type': ctx.chat_type,
                 'origin': ctx.origin,
-                'args': list(ctx.args),
+                'args': args,
                 'ok': result.ok,
                 'needs_confirmation': result.needs_confirmation,
-                'text': (result.text or '')[:1000],
+                'text': text[:1000],
             })
         except Exception:
             logger.debug('Could not write command audit', exc_info=True)
@@ -535,9 +562,13 @@ class CommandCenter:
         if not query:
             return CommandResult(False, 'Usage: /search <query>')
         services = self._services()
-        if services is None or services.web_search is None:
-            return CommandResult(False, 'Web search is not enabled.')
-        results = await services.web_search.search(query)
+        web_search = services.web_search if services is not None else None
+        if web_search is None:
+            # keyless free web search even when no paid provider is configured
+            from sirchatalot.config import WebSearchConfig
+            from sirchatalot.tools.web import make_search_engine
+            web_search = make_search_engine(WebSearchConfig(provider='duckduckgo'))
+        results = await web_search.search(query)
         if not results:
             return CommandResult(True, f'No results for: {query}')
         lines = [f'Results for: {query}']

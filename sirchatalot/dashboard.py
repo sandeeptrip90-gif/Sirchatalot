@@ -12,12 +12,15 @@ to a trusted network / private service; `/health` stays public by design.
 
 import base64
 import binascii
+import asyncio
 import json
+from io import BytesIO
+import mimetypes
 import os
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from aiohttp import web
 
@@ -131,9 +134,24 @@ async def apply_overrides(cfg, db: Database) -> None:
     if overrides.get('default_model') in {m.name for m in cfg.models}:
         cfg.default_model = overrides['default_model']
     telegram = overrides.get('telegram') or {}
-    for key in ('reply_to_message', 'banlist_enabled'):
+    if isinstance(telegram.get('token'), str) and telegram['token'].strip():
+        cfg.telegram.token = telegram['token'].strip()
+    for key in ('reply_to_message', 'banlist_enabled', 'access_codes', 'admin_id'):
         if key in telegram:
             setattr(cfg.telegram, key, telegram[key])
+    if 'admin_ids' in telegram and isinstance(telegram['admin_ids'], list):
+        cfg.telegram.admin_ids = [int(item) for item in telegram['admin_ids']]
+        if cfg.telegram.admin_ids:
+            cfg.telegram.admin_id = cfg.telegram.admin_ids[0]
+    elif cfg.telegram.admin_id is not None and not cfg.telegram.admin_ids:
+        cfg.telegram.admin_ids = [cfg.telegram.admin_id]
+    if 'network' in telegram and isinstance(telegram['network'], dict):
+        try:
+            from sirchatalot.config import TelegramNetworkConfig
+            cfg.telegram.network = TelegramNetworkConfig.model_validate(
+                {**cfg.telegram.network.model_dump(), **telegram['network']})
+        except Exception:
+            logger.warning('Could not restore telegram network settings')
     # Feature toggles are applied to the config object, so build_services()
     # naturally creates only the enabled services.
     features = overrides.get('features') or {}
@@ -144,10 +162,11 @@ async def apply_overrides(cfg, db: Database) -> None:
 
 class DashboardServer:
     def __init__(self, db: Database, cfg, application, *,
-                 path: str | None = None):
+                 path: str | None = None, setup_event=None):
         self.db = db
         self.cfg = cfg
         self.application = application
+        self.setup_event = setup_event
         self.path = path or os.environ.get(
             'SIRCHATALOT_DASHBOARD_PATH', str(DEFAULT_DASHBOARD_PATH))
         self.started_at = time.time()
@@ -319,6 +338,7 @@ class DashboardServer:
 
     async def config(self, request):
         from sirchatalot.app import bot_commands
+        from sirchatalot.config import WebSearchConfig
         return self._ok(
             default_model=self.cfg.default_model,
             fallback_chain=self.cfg.fallback_chain,
@@ -337,7 +357,10 @@ class DashboardServer:
             memory=(self.cfg.memory.model_dump() if self.cfg.memory else None),
             rate_limit=(self.cfg.rate_limit.model_dump() if self.cfg.rate_limit
                         else None),
-            web=(self.cfg.web.model_dump() if self.cfg.web else None),
+            web=(self.cfg.web.model_dump() if self.cfg.web else {
+                'search': WebSearchConfig(provider='bing-rss').model_dump(),
+                'url_open': None,
+            }),
             telegram={
                 'token_tail': self.cfg.telegram.token[-4:] if self.cfg.telegram.token else '',
                 'access_codes': len(self.cfg.telegram.access_codes),
@@ -393,6 +416,68 @@ class DashboardServer:
             messages=[{'role': m.get('role'), 'text': _message_text(m),
                        'tool_calls': bool(m.get('tool_calls'))} for m in history],
         )
+
+    async def user_file(self, request):
+        uid = request.match_info['uid']
+        filename = request.match_info['filename']
+        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+            return self._fail('Invalid user id')
+        files = await self.db.list_files(uid)
+        if not any(item.get('filename') == filename for item in files):
+            return self._fail('File not found', 404)
+        data = await self.db.get_document(uid, filename)
+        if data is None:
+            return self._fail('File content not found', 404)
+        return web.Response(
+            body=data,
+            content_type=mimetypes.guess_type(filename)[0] or 'application/octet-stream',
+            headers={
+                'Content-Disposition': f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+                'X-Content-Type-Options': 'nosniff',
+            },
+        )
+
+    async def user_message(self, request):
+        uid = request.match_info['uid']
+        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+            return self._fail('Invalid user id')
+        body = await self._json(request)
+        message = str(body.get('message', '')).strip()
+        attachment = body.get('file')
+        if not message and not isinstance(attachment, dict):
+            return self._fail('Message or file is required')
+        if len(message) > 4096:
+            return self._fail('Message exceeds Telegram’s 4096 character limit')
+        history = await self.db.get_history(int(uid)) or []
+        if isinstance(attachment, dict):
+            filename = str(attachment.get('filename') or 'attachment')[:255]
+            try:
+                data = self._decode_data(str(attachment.get('data') or ''))
+            except RuntimeError as exc:
+                return self._fail(str(exc))
+            if not data:
+                return self._fail('The selected file is empty')
+            stream = BytesIO(data)
+            stream.name = filename
+            mime = str(attachment.get('content_type') or
+                       mimetypes.guess_type(filename)[0] or '')
+            bot = self.application.bot
+            if mime.startswith('image/'):
+                await bot.send_photo(chat_id=int(uid), photo=stream, caption=message or None)
+            elif mime.startswith('video/'):
+                await bot.send_video(chat_id=int(uid), video=stream, caption=message or None)
+            elif mime.startswith('audio/'):
+                await bot.send_audio(chat_id=int(uid), audio=stream, caption=message or None)
+            else:
+                await bot.send_document(chat_id=int(uid), document=stream, caption=message or None)
+            record = message or f'Sent {filename}'
+        else:
+            await self.application.bot.send_message(chat_id=int(uid), text=message)
+            record = message
+        history.append({'role': 'assistant', 'content': record})
+        await self.db.save_history(int(uid), history)
+        await self.db.add_stats(int(uid), messages_sent=1)
+        return self._ok(sent=True, filename=filename if isinstance(attachment, dict) else None)
 
     async def user_delete_history(self, request):
         uid = request.match_info['uid']
@@ -486,10 +571,32 @@ class DashboardServer:
         filename = str(body.get('filename', ''))
         if not filename or 'data' not in body:
             return self._fail('filename and data are required')
+        services = self._services()
+        if services is None or services.chat is None:
+            return self._fail('Chat services are not ready', 503)
         try:
-            info = await self._ingest(ADMIN_CHAT_USER_ID, filename,
-                                      self._decode_data(str(body['data'])),
-                                      body.get('content_type'))
+            raw = self._decode_data(str(body['data']))
+            content_type = str(body.get('content_type') or
+                               mimetypes.guess_type(filename)[0] or '')
+            if content_type.startswith('image/'):
+                spec = await services.registry.spec_for_user(ADMIN_CHAT_USER_ID)
+                if not spec.vision:
+                    return self._fail(f'Current model ({spec.name}) does not support images')
+                from sirchatalot.tg.utils import resize_image_b64
+                image = await resize_image_b64(raw, self.cfg.chat.image_size)
+                if not image or not await services.chat.add_image(ADMIN_CHAT_USER_ID, image):
+                    return self._fail('Could not attach this image to chat')
+                return self._ok(filename=filename, attached=True, kind='image')
+            text = await services.files_proc.convert_bytes_to_text(raw, filename)
+            if not text:
+                return self._fail('Unsupported or unreadable document. Try PDF, DOCX, PPTX, TXT, MD, or CSV.')
+            outcome = await services.chat.process_text(
+                ADMIN_CHAT_USER_ID,
+                f'Please review the attached document “{filename}” and help me with it.\n\n{text[:100000]}')
+            if outcome is None:
+                return self._fail('The model could not process this document', 502)
+            return self._ok(filename=filename, attached=True, kind='document',
+                            text=outcome.text)
         except RuntimeError as exc:
             return self._fail(str(exc))
         return self._ok(**info)
@@ -1256,34 +1363,134 @@ class DashboardServer:
 
     async def web_search(self, request):
         services = self._services()
-        if services is None or services.web_search is None:
-            return self._fail('Web search is not enabled')
+        web_search = services.web_search if services is not None else None
+        if web_search is None:
+            from sirchatalot.tools.web import make_search_engine
+            from sirchatalot.config import WebSearchConfig
+            web_search = make_search_engine(WebSearchConfig(provider='bing-rss'),
+                                            proxy=self.cfg.proxies.search)
         body = await self._json(request)
         query = str(body.get('query', '')).strip()
         if not query:
             return self._fail('Query is required')
-        results = await services.web_search.search(query)
-        return self._ok(provider=self.cfg.web.search.provider,
+        results = await web_search.search(query)
+        provider = getattr(getattr(web_search, 'cfg', None), 'provider', None)
+        if not provider:
+            provider = type(web_search).__name__
+        return self._ok(provider=provider,
                         results=results or [])
 
     async def telegram(self, request):
         if request.method == 'GET':
-            return self._ok(
-                token_tail=self.cfg.telegram.token[-4:],
-                access_codes=len(self.cfg.telegram.access_codes),
-                admin_id=self.cfg.telegram.admin_id,
-                reply_to_message=self.cfg.telegram.reply_to_message,
-                banlist_enabled=self.cfg.telegram.banlist_enabled,
-                network=self.cfg.telegram.network.model_dump(),
-            )
+            return self._telegram_ok()
         body = await self._json(request)
+        token_saved = False
+        token_update = None
+        for key in ('token', 'bot_token'):
+            if key in body:
+                raw_token = str(body[key] or '').strip()
+                if raw_token:
+                    token_update = raw_token
+        token_saved = bool(token_update)
         for key in ('reply_to_message', 'banlist_enabled'):
             if key in body:
                 setattr(self.cfg.telegram, key, bool(body[key]))
-        await self._overrides_update(telegram={
-            'reply_to_message': self.cfg.telegram.reply_to_message,
-            'banlist_enabled': self.cfg.telegram.banlist_enabled})
-        return await self.telegram(request)
+        if 'access_codes' in body:
+            raw = body['access_codes']
+            if isinstance(raw, str):
+                raw = raw.replace('\r', '\n').replace(',', '\n').split('\n')
+            if not isinstance(raw, list):
+                return self._fail('access_codes must be a list of strings')
+            codes = []
+            for item in raw:
+                for part in str(item).replace('\r', '\n').replace(',', '\n').split('\n'):
+                    part = part.strip()
+                    if part and part not in codes:
+                        codes.append(part)
+            self.cfg.telegram.access_codes = codes
+        if 'admin_id' in body:
+            raw_admin = body['admin_id']
+            if raw_admin in (None, '', 'null'):
+                self.cfg.telegram.admin_id = None
+            else:
+                try:
+                    self.cfg.telegram.admin_id = int(raw_admin)
+                except (TypeError, ValueError):
+                    return self._fail('admin_id must be an integer or empty')
+        if 'admin_ids' in body:
+            raw_admins = body['admin_ids']
+            if not isinstance(raw_admins, list):
+                return self._fail('admin_ids must be a list of integers')
+            try:
+                admin_ids = list(dict.fromkeys(int(value) for value in raw_admins))
+            except (TypeError, ValueError):
+                return self._fail('admin_ids must contain only integers')
+            if any(value <= 0 for value in admin_ids):
+                return self._fail('admin_ids must contain positive Telegram user IDs')
+            self.cfg.telegram.admin_ids = admin_ids
+            self.cfg.telegram.admin_id = admin_ids[0] if admin_ids else None
+        if 'network' in body and isinstance(body['network'], dict):
+            from sirchatalot.config import TelegramNetworkConfig
+            try:
+                self.cfg.telegram.network = TelegramNetworkConfig.model_validate(
+                    {**self.cfg.telegram.network.model_dump(), **body['network']})
+            except Exception:
+                return self._fail('Invalid telegram network settings')
+        # Persist Telegram settings in MongoDB; never return the token in API responses.
+        data = await load_overrides(self.db)
+        tg = dict(data.get('telegram') or {})
+        tg['reply_to_message'] = self.cfg.telegram.reply_to_message
+        tg['banlist_enabled'] = self.cfg.telegram.banlist_enabled
+        tg['access_codes'] = list(self.cfg.telegram.access_codes)
+        tg['admin_id'] = self.cfg.telegram.admin_id
+        tg['admin_ids'] = list(self.cfg.telegram.admin_ids)
+        tg['network'] = self.cfg.telegram.network.model_dump()
+        if token_update:
+            tg['token'] = token_update
+        await self._overrides_update(telegram=tg)
+        if token_update:
+            self.cfg.telegram.token = token_update
+        if 'admin_id' in body or 'admin_ids' in body:
+            notifier = self.application.bot_data.get('error_notifier')
+            if notifier is not None:
+                notifier.admin_ids = list(self.cfg.telegram.admin_ids)
+                notifier.admin_id = self.cfg.telegram.admin_id
+        restart_scheduled = False
+        if token_update:
+            if self.setup_event is not None:
+                asyncio.get_running_loop().call_later(.5, self.setup_event.set)
+                restart_scheduled = True
+            watchdog = self.application.bot_data.get('watchdog')
+            if watchdog is not None:
+                watchdog.restart_requested = True
+                self.application.create_task(self._restart_after_token_update())
+                restart_scheduled = True
+        return self._telegram_ok(token_saved=token_saved,
+                                 restart_scheduled=restart_scheduled)
+
+    async def _restart_after_token_update(self) -> None:
+        '''Restart polling after the save response can reach the dashboard.'''
+        await asyncio.sleep(0.5)
+        try:
+            self.application.stop_running()
+        except RuntimeError:
+            logger.warning('Telegram token saved; restart the process to apply it')
+
+    def _telegram_ok(self, **extra):
+        payload = dict(
+            token_configured=bool(self.cfg.telegram.token),
+            access_codes=len(self.cfg.telegram.access_codes),
+            access_code_list=list(self.cfg.telegram.access_codes),
+            admin_id=self.cfg.telegram.admin_id,
+            admin_ids=list(self.cfg.telegram.admin_ids or
+                           ([self.cfg.telegram.admin_id]
+                            if self.cfg.telegram.admin_id is not None else [])),
+            reply_to_message=self.cfg.telegram.reply_to_message,
+            banlist_enabled=self.cfg.telegram.banlist_enabled,
+            network=self.cfg.telegram.network.model_dump(),
+        )
+        payload.update(extra)
+        return self._ok(**payload)
 
     async def system(self, request):
         port = (os.environ.get('PORT') or os.environ.get('SIRCHATALOT_HEALTH_PORT')
@@ -1354,6 +1561,8 @@ class DashboardServer:
             ('GET', '/api/config', self.config),
             ('GET', '/api/users', self.users),
             ('GET', '/api/users/{uid}', self.user_detail),
+            ('GET', '/api/users/{uid}/files/{filename}', self.user_file),
+            ('POST', '/api/users/{uid}/message', self.user_message),
             ('DELETE', '/api/users/{uid}/history', self.user_delete_history),
             ('GET', '/api/users/{uid}/memories', self.user_memories),
             ('POST', '/api/users/{uid}/memories', self.user_memories),
@@ -1423,7 +1632,7 @@ class DashboardServer:
 
     async def start(self) -> None:
         raw_port = (os.environ.get('PORT')
-                    or os.environ.get('SIRCHATALOT_HEALTH_PORT') or '8080')
+                    or os.environ.get('SIRCHATALOT_HEALTH_PORT') or '8090')
         try:
             port = int(raw_port)
         except ValueError:

@@ -9,7 +9,7 @@ services:
       MONGODB_COLLECTION_PREFIX: ${MONGODB_COLLECTION_PREFIX:-sirchatalot_}
       MONGODB_VECTOR_SEARCH: ${MONGODB_VECTOR_SEARCH:-auto}
       MONGODB_VECTOR_INDEX: ${MONGODB_VECTOR_INDEX:-sirchatalot_vector_index}
-      SIRCHATALOT_HEALTH_PORT: ${SIRCHATALOT_HEALTH_PORT:-8080}
+      SIRCHATALOT_HEALTH_PORT: ${SIRCHATALOT_HEALTH_PORT:-8090}
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs

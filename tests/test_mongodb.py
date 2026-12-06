@@ -70,6 +70,33 @@ async def test_async_client_close_is_awaited():
     assert client.close_count == 1
 
 
+async def test_async_client_is_created_once_and_reused(monkeypatch):
+    import sirchatalot.db as db_module
+
+    client = FakeMongoClient()
+    created = []
+
+    def make_client(*args, **kwargs):
+        created.append((args, kwargs))
+        return client
+
+    monkeypatch.setenv('MONGODB_URI', 'mongodb://example.invalid/')
+    monkeypatch.setenv('MONGODB_DATABASE', 'sirchatalot_connection_test')
+    monkeypatch.setenv('MONGODB_SERVER_SELECTION_TIMEOUT_MS', '4321')
+    monkeypatch.setattr(db_module, 'AsyncMongoClient', make_client)
+    db = Database(bucket_factory=lambda d, bucket_name: FakeGridFSBucket(
+        d, bucket_name=bucket_name))
+    await db.connect()
+    first_client = db._client
+    await db.connect()
+    assert len(created) == 1
+    assert db._client is first_client is client
+    assert created[0][0] == ('mongodb://example.invalid/',)
+    assert created[0][1]['serverSelectionTimeoutMS'] == 4321
+    assert db._mongo_db.name == 'sirchatalot_connection_test'
+    await db.close()
+
+
 async def test_connection_failure_and_recovery(mongo):
     db, client = mongo
     client.ping_ok = False
@@ -143,6 +170,24 @@ async def test_user_profile_roundtrip(mongo):
     assert await db.get_user_identity(8) == (None, None)
     await db.set_selected_model(8, 'primary')
     assert await db.get_selected_model(7) is None
+
+
+async def test_failed_writes_propagate_instead_of_reporting_success(mongo):
+    db, _ = mongo
+    from pymongo.errors import OperationFailure
+
+    async def fail_write(*args, **kwargs):
+        raise OperationFailure('simulated write failure')
+
+    db.collection('users').update_one = fail_write
+    with pytest.raises(OperationFailure):
+        await db.set_style(7, 'Knight')
+
+    # This path used to default to (True, 0), allowing a user through when the
+    # rate event could not be persisted.
+    db.collection('rate_events').insert_one = fail_write
+    with pytest.raises(OperationFailure):
+        await db.rate_check_and_record(7, 3600, 3)
 
 
 async def test_id_sets_are_persistent(mongo):

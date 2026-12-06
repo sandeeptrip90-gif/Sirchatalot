@@ -60,7 +60,7 @@ body.users-hidden .users{width:0;opacity:0;margin-right:-12px;visibility:hidden;
 .seg button.on{background:rgba(255,255,255,.12);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.25)}
 .tab{display:flex;flex-direction:column;flex:1;min-height:0}
 .searchrow{display:flex;gap:8px;padding:10px 18px 8px}
-#userList,#commandList{flex:1;overflow:auto;padding:4px 12px 16px}
+#userList{flex:1;overflow:auto;padding:4px 12px 16px}
 .user{display:flex;align-items:center;gap:12px;padding:10px;border-radius:18px;cursor:pointer;border:1px solid transparent;transition:background .2s}
 .user:hover{background:rgba(255,255,255,.05)}
 .user.sel{background:rgba(123,140,255,.15);border-color:rgba(123,140,255,.28)}
@@ -103,6 +103,10 @@ body:has(#chipBot.on) .dot{background:var(--ok);box-shadow:0 0 0 4px rgba(95,227
 .msg.you{align-self:flex-end;border-radius:22px 22px 8px 22px;background:linear-gradient(150deg,#8494ff,#5f70f2);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 12px 28px -12px rgba(85,104,239,.7);color:#fff}
 .msg .who{font-size:12px;font-weight:600;color:var(--acc);margin-bottom:3px}
 .msg.you .who{color:rgba(255,255,255,.75);text-align:right}
+.msg.loading-skeleton{min-width:220px;opacity:.82}
+.skeleton-line{height:10px;margin:8px 0;border-radius:8px;background:linear-gradient(90deg,rgba(255,255,255,.07),rgba(255,255,255,.2),rgba(255,255,255,.07));background-size:200% 100%;animation:skeleton-shimmer 1.25s ease-in-out infinite}
+.skeleton-line:nth-child(2){width:72%}.skeleton-line:nth-child(3){width:46%}
+@keyframes skeleton-shimmer{to{background-position:-200% 0}}
 .msg pre{background:rgba(0,0,0,.35);border-radius:14px;padding:12px;overflow:auto;font-size:12.5px;margin:8px 0}
 .msg code{background:rgba(0,0,0,.3);border-radius:6px;padding:1px 5px;font-size:12.5px}
 .msg a{color:#b9c2ff}.msg ul,.msg ol{padding-left:20px;margin:6px 0}
@@ -122,7 +126,7 @@ body:not(.drawer-open) .drawer{width:0;opacity:0;margin-left:-12px;visibility:hi
 .drawer>*{min-width:410px}
 .dh{display:flex;align-items:center;justify-content:space-between;padding:20px 20px 8px 26px}
 .dh h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.4px}
-#settingsContent{flex:1;overflow:auto;padding:10px 22px 26px}
+#settingsContent{flex:1;min-height:0;overflow:auto;padding:10px 22px 26px;overscroll-behavior:contain}
 #settingsContent h3{margin:6px 0 10px;font-size:13px;font-weight:600;color:var(--m);letter-spacing:.1px}
 
 /* controls */
@@ -163,6 +167,16 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast.bad{color:#ffb4b4;box-shadow:inset 0 0 0 1px rgba(255,122,122,.35),var(--sh)}
 #scrim{position:fixed;inset:0;z-index:20;background:rgba(5,7,12,.5);backdrop-filter:blur(3px);opacity:0;pointer-events:none;transition:opacity .3s}
+.shared-media-overlay{position:fixed;inset:0;z-index:75;display:grid;place-items:center;padding:20px;background:rgba(5,7,12,.72);backdrop-filter:blur(10px)}
+.shared-media-overlay[hidden]{display:none}
+.shared-media-dialog{width:min(680px,94vw);max-height:min(78vh,760px);overflow:auto;padding:22px;border-radius:26px;background:linear-gradient(150deg,rgba(49,56,78,.98),rgba(20,24,36,.98));border:var(--hair);box-shadow:var(--sh)}
+.shared-media-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:16px}
+.shared-media-head h2{margin:0;font-size:20px}.shared-media-head p{margin:4px 0 0;color:var(--m);font-size:13px}
+.shared-media-item{display:flex;align-items:center;gap:12px;padding:12px;margin:8px 0;border-radius:16px;background:rgba(255,255,255,.055)}
+.shared-media-item .file-name{flex:1;min-width:0;overflow-wrap:anywhere}.shared-media-item a{color:#b9c2ff}
+.shared-media-trigger{align-self:flex-start;padding:9px 13px;border-radius:12px;background:rgba(255,255,255,.07);color:var(--t);font-weight:650;text-align:left}
+.shared-media-trigger:hover{background:rgba(255,255,255,.12)}
+.tg-admin-row{display:flex;align-items:center;gap:10px}.tg-admin-row label{flex:0 0 92px}.tg-admin-row input{flex:1;min-width:0;width:100%}
 
 @media(max-width:1180px){
  .users,.drawer{position:fixed;top:12px;bottom:12px;z-index:30;margin:0!important;transition:transform .5s var(--ease),opacity .3s,visibility 0s}
@@ -194,12 +208,10 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
 
   <section class="users glass" id="usersCol">
     <div class="ph"><h2>People</h2><span id="userCount" class="count">(—)</span><span class="live" title="Live"></span></div>
-    <div class="seg"><button class="on" data-tab="people">Users</button><button data-tab="cmds">Commands</button></div>
     <div class="tab" id="tabPeople">
       <div class="searchrow"><input id="userSearch" placeholder="Search user…"><button class="iconbtn" data-action="users-refresh" title="Refresh"><svg class="i" viewBox="0 0 24 24"><use href="#i-refresh"/></svg></button></div>
       <div id="userList"><div class="empty">Loading users…</div></div>
     </div>
-    <div class="tab hidden" id="tabCmds"><div id="commandList"><div class="empty">Loading…</div></div></div>
   </section>
 
   <main class="chat glass" id="chatCol">
@@ -207,7 +219,7 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
     <div class="ch">
       <button class="iconbtn" data-toggle="rail" title="Menu"><svg class="i" viewBox="0 0 24 24"><use href="#i-menu"/></svg></button>
       <button class="iconbtn" data-toggle="users" title="People &amp; commands"><svg class="i" viewBox="0 0 24 24"><use href="#i-users"/></svg></button>
-      <div class="t"><h1>Chat with SirChatalot</h1><p>Administrator test chat — isolated from Telegram conversations.</p></div>
+      <div class="t"><h1 id="chatTitle">Chat with SirChatalot</h1><p id="chatSubtitle">Administrator test chat — isolated from Telegram conversations.</p></div>
       <div class="pw"><button class="pill" data-pop="statusPop"><i class="dot"></i><span>Status</span></button>
         <div class="pop glass" id="statusPop">
           <div class="chip" id="chipBot">Bot Online</div><div class="chip" id="chipUsers">Users: —</div><div class="chip" id="chipDocs">Docs: —</div><div class="chip" id="chipModel">Model: —</div><div class="chip" id="chipStorage">Storage: MongoDB</div>
@@ -240,6 +252,12 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
 </div>
 <div id="scrim" data-toggle="none"></div>
 <div id="toast"></div>
+<div id="sharedMediaOverlay" class="shared-media-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="sharedMediaTitle" data-action="shared-media-backdrop">
+  <div class="shared-media-dialog">
+    <div class="shared-media-head"><div><h2 id="sharedMediaTitle">Shared files &amp; media</h2><p id="sharedMediaOwner"></p></div><button type="button" class="iconbtn" data-action="shared-media-close" aria-label="Close shared files">×</button></div>
+    <div id="sharedMediaList"></div>
+  </div>
+</div>
 
 <script>
 "use strict";
@@ -247,6 +265,8 @@ const $ = (s)=>document.querySelector(s);
 const $$ = (s)=>Array.from(document.querySelectorAll(s));
 let section = 'overview';
 let selectedUser = null;
+let currentConversationFiles = null;
+let telegramAdminIds = [];
 let uploadMode = 'rag';
 let cache = {status:{}, config:{}};
 
@@ -275,10 +295,12 @@ const del  = (path, body)=>api(path,{method:'DELETE',body: body?JSON.stringify(b
 function md(src){
   let s=esc(src||'');
   const blocks=[];
+  const links=[];
   s=s.replace(/```([\s\S]*?)```/g,(m,code)=>{blocks.push('<pre>'+code.trim()+'</pre>');return '\u0000'+(blocks.length-1)+'\u0000';});
   s=s.replace(/`([^`]+)`/g,'<code>$1</code>');
   s=s.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
-  s=s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
+  s=s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,(m,label,url)=>{links.push(`<a href="${url}" target="_blank" rel="noopener">${label}</a>`);return '\u0001'+(links.length-1)+'\u0001';});
+  s=s.replace(/https?:\/\/[^\s<>]+/g,raw=>{const url=raw.replace(/[),.!?;:]+$/,'');const tail=raw.slice(url.length);return `<a href="${url}" target="_blank" rel="noopener">${url}</a>${tail}`;});
   const lines=s.split('\n'); let out=[], list=null;
   for(const line of lines){
     const t=line.trim();
@@ -289,7 +311,7 @@ function md(src){
     if(!t){ out.push('<br>'); } else out.push('<div>'+t+'</div>');
   }
   if(list)out.push('</'+list+'>');
-  return out.join('').replace(/\u0000(\d+)\u0000/g,(m,i)=>blocks[+i]);
+  return out.join('').replace(/\u0000(\d+)\u0000/g,(m,i)=>blocks[+i]).replace(/\u0001(\d+)\u0001/g,(m,i)=>links[+i]);
 }
 
 /* ---------- header / status ---------- */
@@ -309,23 +331,26 @@ async function refreshUsers(){
   try{
     const d=await api('/api/users'+(q?'?search='+encodeURIComponent(q):''));
     $('#userCount').textContent='('+d.users.length+')';
-    $('#userList').innerHTML = d.users.length ? d.users.map(u=>`
+    const direct=`<div class="user ${selectedUser===null?'sel':''}" data-user="0">
+      <div class="avatar" style="background:linear-gradient(135deg,#8b9bff,#5b6cf0)">AI</div>
+      <div style="min-width:0"><div class="name">Talk to me<span class="online"></span></div><div class="meta">Chat with SirChatalot · admin test session</div></div>
+      <div class="meta">Direct chat</div>
+    </div>`;
+    $('#userList').innerHTML = direct+(d.users.length ? d.users.map(u=>`
       <div class="user ${selectedUser===u.id?'sel':''}" data-user="${esc(u.id)}">
         <div class="avatar" style="background:${['linear-gradient(135deg,#8b9bff,#5b6cf0)','linear-gradient(135deg,#5eead4,#2f9e9a)','linear-gradient(135deg,#fbbf8a,#e2776a)','linear-gradient(135deg,#c4a7ff,#7f5be0)','linear-gradient(135deg,#a8d8ff,#5b8fd6)'][Number(u.id)%5]}">${esc((u.name||'?').slice(0,2).toUpperCase())}</div>
         <div style="min-width:0"><div class="name">${esc(u.name)}<span class="online"></span></div><div class="meta">${esc(u.username||'id '+u.id)} · ${u.messages} msg</div></div>
         <div class="meta">${esc(u.last_activity?String(u.last_activity).slice(5,16):'—')}</div>
-      </div>`).join('') : '<div class="empty">No users found</div>';
+      </div>`).join('') : '<div class="empty">No users found</div>');
   }catch(e){ $('#userList').innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
 }
-async function refreshCommands(){
-  try{
-    const d=await api('/api/commands');
-    $('#commandList').innerHTML=d.commands.map(c=>`<div class="command"><b>/${esc(c.name)}</b> — ${esc(c.description)}</div>`).join('');
-  }catch(e){}
-}
 async function refreshChat(){
+  if(selectedUser){ await showUserConversation(selectedUser); return; }
   try{
     const d=await api('/api/chat');
+    $('#chatTitle').textContent='Chat with SirChatalot';
+    $('#chatSubtitle').textContent='Administrator test chat — isolated from Telegram conversations.';
+    currentConversationFiles=null;
     $('#messages').innerHTML = d.messages.length ? d.messages.map(m=>`
       <div class="msg ${m.role==='user'?'you':''}">
         <div class="who">${m.role==='user'?'You':'SirChatalot'}</div>
@@ -335,19 +360,72 @@ async function refreshChat(){
     $('#chatContext').textContent='admin test session · '+d.messages.length+' messages';
   }catch(e){}
 }
+async function showUserConversation(uid){
+  try{
+    const d=await api('/api/users/'+encodeURIComponent(uid));
+    const u=d.user||{}, name=u.name||('User '+uid), username=String(u.username||'').replace(/^@/,'');
+    $('#chatTitle').textContent=name;
+    $('#chatSubtitle').innerHTML=(/^[A-Za-z0-9_]{1,32}$/.test(username)?`<a href="https://t.me/${encodeURIComponent(username)}" target="_blank" rel="noopener">@${esc(username)}</a> · `:`id ${esc(uid)} · `)+'Telegram conversation';
+    const messages=(d.messages||[]).filter(m=>['user','assistant','tool','function'].includes(m.role));
+    $('#messages').innerHTML=messages.length?messages.map(m=>`
+      <div class="msg ${m.role==='user'?'you':''}">
+        <div class="who">${m.role==='user'?esc(name):(['tool','function'].includes(m.role)?`Tool${m.name?': '+esc(m.name):' result'}`:'SirChatalot')}</div>
+        <div>${md(m.text||(m.tool_calls?'[tool calls]':''))}</div>
+      </div>`).join(''):'<div class="empty">No messages in this conversation yet.</div>';
+    const files=u.files||[];
+    currentConversationFiles={uid:String(uid),name,files};
+    $('#messages').insertAdjacentHTML('beforeend',`<div class="divider"></div><button type="button" class="shared-media-trigger" data-action="shared-media-open">Shared files &amp; media (${files.length})</button>`);
+    $('#messages').scrollTop=$('#messages').scrollHeight;
+    $('#chatContext').textContent=`${name} · Telegram conversation · ${messages.length} messages`;
+  }catch(e){ $('#messages').innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+function openSharedMedia(){
+  if(!currentConversationFiles)return;
+  const {uid,name,files}=currentConversationFiles;
+  $('#sharedMediaOwner').textContent=name;
+  $('#sharedMediaList').innerHTML=files.length?files.map(f=>{
+    const filename=String(f.filename||'File');
+    const ext=filename.split('.').pop().toLowerCase();
+    const kind=/^(png|jpe?g|gif|webp|bmp|svg)$/.test(ext)?'Image':/^(mp4|mov|webm|mkv)$/.test(ext)?'Video':/^(mp3|wav|ogg|m4a|aac|flac)$/.test(ext)?'Audio':'File';
+    const href=`/api/users/${encodeURIComponent(uid)}/files/${encodeURIComponent(filename)}`;
+    return `<div class="shared-media-item"><span class="badge">${kind}</span><div class="file-name"><a href="${href}" download>${esc(filename)}</a>${f.summary?`<div class="hint">${esc(f.summary)}</div>`:''}</div><a class="btn sm" href="${href}" download>Download</a></div>`;
+  }).join(''):'<div class="empty">No shared files or media.</div>';
+  $('#sharedMediaOverlay').hidden=false;
+  $('[data-action="shared-media-close"]').focus();
+}
+function closeSharedMedia(){ $('#sharedMediaOverlay').hidden=true; }
+function appendResponseSkeleton(label){
+  const box=$('#messages'), item=document.createElement('div');
+  item.className='msg loading-skeleton'; item.setAttribute('role','status'); item.setAttribute('aria-label',label+' is responding');
+  item.innerHTML='<div class="who">'+esc(label)+'</div><div class="skeleton-line"></div><div class="skeleton-line"></div><div class="skeleton-line"></div>';
+  box.appendChild(item); box.scrollTop=box.scrollHeight; return item;
+}
 async function sendMessage(){
   const input=$('#messageInput'), text=input.value.trim();
   if(!text) return;
+  if(selectedUser){
+    const skeleton=appendResponseSkeleton('Telegram');
+    try{
+      await post('/api/users/'+encodeURIComponent(selectedUser)+'/message',{message:text});
+      input.value='';
+      skeleton.remove();
+      await showUserConversation(selectedUser);
+      refreshStatus();
+    }catch(e){ skeleton.remove(); toast(e.message,true); }
+    return;
+  }
   input.value='';
   const box=$('#messages');
   box.insertAdjacentHTML('beforeend','<div class="msg you"><div class="who">You</div><div>'+md(text)+'</div></div>');
   box.scrollTop=box.scrollHeight;
+  const skeleton=appendResponseSkeleton('SirChatalot');
   try{
     const d=await post('/api/chat',{message:text});
+    skeleton.remove();
     box.insertAdjacentHTML('beforeend','<div class="msg"><div class="who">SirChatalot</div><div>'+md(d.text)+'</div></div>');
     box.scrollTop=box.scrollHeight;
     refreshStatus();
-  }catch(e){ toast(e.message,true); await refreshChat(); }
+  }catch(e){ skeleton.remove(); toast(e.message,true); await refreshChat(); }
 }
 
 /* ---------- settings sections ---------- */
@@ -355,7 +433,7 @@ function setPanel(title, html){
   $('#settingsTitle').textContent=title;
   $('#settingsContent').innerHTML=html;
 }
-const field=(label,inner,hint)=>`<div class="field"><label>${esc(label)}</label>${inner}${hint?'<div class="hint">'+esc(hint)+'</div>':''}</div>`;
+const field=(label,inner,hint)=>{ const m=String(inner).match(/\bid="([^"]+)"/); const forAttr=m?` for="${m[1]}"`:''; return `<div class="field"><label${forAttr}>${esc(label)}</label>${inner}${hint?'<div class="hint">'+esc(hint)+'</div>':''}</div>`; };
 const kv=(k,v)=>`<div class="kv"><b>${esc(k)}</b><span>${esc(v)}</span></div>`;
 function memoryRows(memories, filter, uid){
   const q=String(filter||'').trim().toLowerCase();
@@ -461,26 +539,38 @@ async function showRag(){
 /* ---- persona / behaviour / learning / personal chat ---- */
 const PERSONA_TABS=[['persona','Persona'],['behaviour','Behaviour'],['learning','Learning'],['personal','Personal Chat'],['runtime','Runtime']];
 let personaTab='persona';
+let personaPaneRenderId=0;
 const linesOf = (v)=>String(v||'').split('\n').map(x=>x.trim()).filter(Boolean);
 const joinLines = (v)=>Array.isArray(v)?v.join('\n'):'';
 const boolRows = (prefix, src, keys)=>keys.map(k=>`<label class="row"><input type="checkbox" id="${prefix}${k}" ${src&&src[k]?'checked':''}> ${esc(k.replaceAll('_',' '))}</label>`).join('');
 async function showBehaviour(){
-  setPanel('Bot Behaviour',`<div class="seg" style="margin:0 0 12px;flex-wrap:wrap">${PERSONA_TABS.map(([k,l])=>`<button class="${personaTab===k?'on':''}" data-action="persona-tab" data-ptab="${k}">${l}</button>`).join('')}</div><div id="personaPane"><div class="empty">Loading…</div></div>`);
+  setPanel('Bot Behaviour',`<div class="seg" style="margin:0 0 12px;flex-wrap:wrap">${PERSONA_TABS.map(([k,l])=>`<button type="button" class="${personaTab===k?'on':''}" data-action="persona-tab" data-ptab="${k}" aria-selected="${personaTab===k}">${l}</button>`).join('')}</div><div id="personaPane"><div class="empty">Loading…</div></div>`);
   await renderPersonaPane();
+}
+function selectPersonaTab(tab){
+  personaTab=tab;
+  $$('#settingsContent [data-action="persona-tab"]').forEach(button=>{
+    const selected=button.dataset.ptab===tab;
+    button.classList.toggle('on',selected);
+    button.setAttribute('aria-selected',String(selected));
+  });
 }
 async function renderPersonaPane(){
   const pane=$('#personaPane'); if(!pane) return;
+  const renderId=++personaPaneRenderId, selectedTab=personaTab;
+  const isCurrent=()=>renderId===personaPaneRenderId&&personaTab===selectedTab&&pane.isConnected;
   try{
-    if(personaTab==='runtime'){ await renderRuntimeBehaviour(pane); return; }
-    const d=await api('/api/persona'); cache.persona=d;
-    pane.innerHTML = personaTab==='persona' ? personaForm(d)
-      : personaTab==='behaviour' ? behaviourForm(d)
-      : personaTab==='learning' ? learningForm(d) : personalForm(d);
-  }catch(e){ pane.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+    if(selectedTab==='runtime'){ await renderRuntimeBehaviour(pane,isCurrent); return; }
+    const d=await api('/api/persona'); if(!isCurrent()) return; cache.persona=d;
+    pane.innerHTML = selectedTab==='persona' ? personaForm(d)
+      : selectedTab==='behaviour' ? behaviourForm(d)
+      : selectedTab==='learning' ? learningForm(d) : personalForm(d);
+  }catch(e){ if(isCurrent()) pane.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
 }
 function personaForm(d){
-  const p=d.persona, c=p.company||{}, sp=p.system_prompts||{};
+  const p=d.persona, c=p.company||{}, sp=p.system_prompts||{}, pm=p.prewritten_messages||{};
   return `${field('Bot name',`<input id="pName" value="${esc(p.name||'')}">`)}
+    ${field('Age',`<input id="pAge" type="number" min="0" value="${esc(p.age??'')}">`,'Stored only; the backend does not currently use this value in replies.')}
     ${field('Language',`<input id="pLang" value="${esc(p.language||'')}">`)}
     ${field('Master prompt (safe base)',`<textarea id="pMaster" rows="5">${esc(p.master_prompt||'')}</textarea>`,'Editable. Never add guarantees or invented company facts.')}
     <h3>Organisation (optional)</h3>
@@ -488,12 +578,19 @@ function personaForm(d){
     ${field('About / role',`<input id="pCompanyRole" value="${esc(c.role||'')}">`)}
     ${field('Join link',`<input id="pCompanyJoin" value="${esc(c.join_link||'')}">`)}
     ${field('Platform link',`<input id="pCompanyPlatform" value="${esc(c.platform_link||'')}">`)}
+    ${field('End goal',`<textarea id="pCompanyGoal" rows="2">${esc(c.end_goal||'')}</textarea>`,'Stored only; the backend does not currently use this value in replies.')}
     ${field('Notes',`<textarea id="pCompanyNotes" rows="2">${esc(c.notes||'')}</textarea>`)}
     ${field('Facts (one per line)',`<textarea id="pCompanyFacts" rows="3">${esc(joinLines(c.facts))}</textarea>`)}
     <h3>Scope prompts</h3>
     ${field('Private chat',`<textarea id="pPrivate" rows="2">${esc(sp.private||'')}</textarea>`)}
     ${field('Group chat',`<textarea id="pGroup" rows="2">${esc(sp.group||'')}</textarea>`)}
-    <button class="btn red wide" data-action="persona-save" data-part="persona">SAVE PERSONA</button>`;
+    ${field('Keyword responses (JSON object)',`<textarea id="pKeywords" rows="5">${esc(JSON.stringify(p.keyword_responses||{},null,2))}</textarea>`,'Example: {"price":"Please check the current catalog."}. These replies are checked against incoming text.')}
+    ${field('Fallback reply',`<textarea id="pFallback" rows="2">${esc(p.fallback||'')}</textarea>`,'Stored only; the backend does not currently use this value in replies.')}
+    <h3>Prewritten messages</h3>
+    ${field('Welcome messages (one per line)',`<textarea id="pWelcome" rows="3">${esc(joinLines(pm.welcome))}</textarea>`,'Supports {name} and {bot}.')}
+    ${field('Left messages (one per line)',`<textarea id="pLeft" rows="2">${esc(joinLines(pm.left))}</textarea>`,'Supports {name} and {bot}.')}
+    ${field('Private chat welcome (one per line)',`<textarea id="pDmWelcome" rows="3">${esc(joinLines(pm.dm_welcome))}</textarea>`,'Supports {name} and {bot}; used when no Personal Chat welcome is set.')}
+    <button type="button" class="btn red wide" data-action="persona-save" data-part="persona">SAVE PERSONA</button>`;
 }
 function behaviourForm(d){
   const b=d.behaviour, q=b.quality||{};
@@ -502,56 +599,74 @@ function behaviourForm(d){
     ${boolRows('b_',b,['ignore_bots','ignore_stickers','ignore_link_only','ignore_acknowledgements','ignore_endings'])}
     ${field('Acknowledgements (one per line)',`<textarea id="bAck" rows="3">${esc(joinLines(b.acknowledgements))}</textarea>`)}
     ${field('Endings (one per line)',`<textarea id="bEnd" rows="2">${esc(joinLines(b.endings))}</textarea>`)}
+    ${field('Quality max emojis',`<input id="bQualityEmojis" type="number" min="0" value="${esc(q.max_emojis??b.max_emojis)}">`)}
+    <label class="row"><input type="checkbox" id="bStripTables" ${q.strip_markdown_tables!==false?'checked':''}> Strip Markdown tables</label>
     ${field('Quality max characters',`<input id="bChars" type="number" min="0" value="${esc(q.max_characters||0)}">`)}
     <label class="row"><input type="checkbox" id="bQuality" ${q.enabled!==false?'checked':''}> Quality filter</label>
-    <button class="btn red wide" data-action="persona-save" data-part="behaviour">SAVE BEHAVIOUR</button>`;
+    <button type="button" class="btn red wide" data-action="persona-save" data-part="behaviour">SAVE BEHAVIOUR</button>`;
 }
 function learningForm(d){
   const l=d.learning||{}, lessons=l.lessons||[];
   return `${field('Add a lesson',`<input id="lNew" placeholder="Always answer in Hinglish">`)}
-    <button class="btn wide" data-action="lesson-add">ADD LESSON</button>
-    <div class="divider"></div><h3>Lessons</h3><div id="lessonList">${lessons.length?lessons.map((x,i)=>`<div class="list-item"><span>${esc(x.text)}</span><button class="btn sm red" data-action="lesson-del" data-idx="${i}">✕</button></div>`).join(''):'<div class="empty">No lessons yet</div>'}</div>
+    <button type="button" class="btn wide" data-action="lesson-add">ADD LESSON</button>
+    <div class="divider"></div><h3>Lessons</h3><div id="lessonList">${lessons.length?lessons.map((x,i)=>`<div class="list-item"><span>${esc(x.text)}</span><button type="button" class="btn sm red" data-action="lesson-del" data-idx="${i}" aria-label="Delete lesson">✕</button></div>`).join(''):'<div class="empty">No lessons yet</div>'}</div>
     <div class="divider"></div>${field('Link policy',`<select id="lPolicy"><option value="allow" ${l.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${l.link_policy==='block'?'selected':''}>Block</option></select>`)}
     ${field('Allowed links (one per line)',`<textarea id="lAllowed" rows="3">${esc(joinLines(l.allowed_links))}</textarea>`)}
     ${field('Blocked links (one per line)',`<textarea id="lBlocked" rows="3">${esc(joinLines(l.blocked_links))}</textarea>`)}
-    <button class="btn red wide" data-action="persona-save" data-part="learning">SAVE LEARNING</button>`;
+    <button type="button" class="btn red wide" data-action="persona-save" data-part="learning">SAVE LEARNING</button>`;
 }
 function personalForm(d){
   const p=d.personal||{};
   return `${field('First DM welcome',`<textarea id="pcWelcome" rows="3">${esc(p.first_dm_welcome||'')}</textarea>`)}
     ${boolRows('pc_',p,['use_hinglish','natural_hinglish','learning_from_corrections','personalised_replies','isolated_private_memory','no_group_join_pressure'])}
     ${field('Full-memory note',`<textarea id="pcFull" rows="2">${esc(p.full_memory_note||'')}</textarea>`)}
-    <button class="btn red wide" data-action="persona-save" data-part="personal">SAVE PERSONAL CHAT</button>`;
+    <button type="button" class="btn red wide" data-action="persona-save" data-part="personal">SAVE PERSONAL CHAT</button>`;
 }
-async function renderRuntimeBehaviour(pane){
+async function renderRuntimeBehaviour(pane,isCurrent=()=>true){
   const d=await api('/api/behaviour');
+  if(!isCurrent()) return;
   pane.innerHTML=`${field('Persona / System Prompt',`<textarea id="sysPrompt" rows="5">${esc(d.system_message)}</textarea>`)}
-    <button class="btn red wide" data-action="behaviour-save">SAVE PERSONALITY</button>
+    <button type="button" class="btn red wide" data-action="behaviour-save">SAVE PERSONALITY</button>
     ${field('Response style', `<select id="styleSel"><option value="">Default</option>${Object.keys(d.styles).map(k=>`<option value="${esc(k)}" ${k===d.admin_style?'selected':''}>${esc(k)} — ${esc(d.styles[k])}</option>`).join('')}</select>`)}
     <div class="divider"></div><h3>Conversation</h3>
     <label class="row"><input type="checkbox" id="behSummary" ${d.chat.summarize_too_long?'checked':''}> Smart history compaction</label>
     <label class="row"><input type="checkbox" id="behModeration" ${d.chat.moderation?'checked':''}> Moderation</label>
     ${field('Keep recent messages',`<input id="behKeep" type="number" min="2" value="${esc(d.chat.keep_recent_messages)}">`)}
+    ${field('Compaction threshold',`<input id="behCompact" type="number" min="0.1" max="1" step="0.05" value="${esc(d.chat.compact_threshold)}">`)}
     ${field('Image size',`<input id="behImage" type="number" min="1" value="${esc(d.chat.image_size)}">`)}
-    <button class="btn wide" data-action="behaviour-save">SAVE BEHAVIOUR</button>
+    ${field('End user ID',`<input id="behEndUser" value="${esc(d.chat.end_user_id||'')}">`)}
+    ${field('Maximum session length',`<input id="behSessionLength" type="number" min="1" value="${esc(d.chat.max_session_length??'')}">`,'Leave blank for no maximum.')}
+    <button type="button" class="btn red wide" data-action="behaviour-save">SAVE RUNTIME SETTINGS</button>
     <div class="divider"></div><h3>Feature toggles</h3><div id="featureToggles">Loading…</div>`;
   const f=await api('/api/features');
+  if(!isCurrent()) return;
   $('#featureToggles').innerHTML=Object.entries(f.features).map(([k,v])=>`<label class="row"><input type="checkbox" data-feature="${k}" ${v?'checked':''}> ${esc(k)}</label>`).join('');
 }
 async function savePersonaPart(part){
   const d=cache.persona||await api('/api/persona');
   if(part==='persona'){
-    const p=d.persona, c=p.company||{}, sp=p.system_prompts||{};
-    await post('/api/persona',{persona:{...p,name:$('#pName').value.trim(),language:$('#pLang').value.trim(),master_prompt:$('#pMaster').value,
+    const p=d.persona, c=p.company||{}, sp=p.system_prompts||{}, pm=p.prewritten_messages||{};
+    const masterPrompt=$('#pMaster').value.trim();
+    if(!masterPrompt){ toast('Master prompt cannot be blank',true); return; }
+    let keywordResponses;
+    try{ keywordResponses=JSON.parse($('#pKeywords').value||'{}'); }
+    catch(e){ toast('Keyword responses must be valid JSON',true); return; }
+    if(!keywordResponses||typeof keywordResponses!=='object'||Array.isArray(keywordResponses)){
+      toast('Keyword responses must be a JSON object',true); return;
+    }
+    const ageRaw=$('#pAge').value.trim();
+    await post('/api/persona',{persona:{...p,name:$('#pName').value.trim(),age:ageRaw===''?null:Number(ageRaw),language:$('#pLang').value.trim(),master_prompt:masterPrompt,
       company:{...c,name:$('#pCompanyName').value.trim(),role:$('#pCompanyRole').value.trim(),join_link:$('#pCompanyJoin').value.trim(),
-        platform_link:$('#pCompanyPlatform').value.trim(),notes:$('#pCompanyNotes').value,facts:linesOf($('#pCompanyFacts').value)},
-      system_prompts:{...sp,private:$('#pPrivate').value,group:$('#pGroup').value}}});
+        platform_link:$('#pCompanyPlatform').value.trim(),end_goal:$('#pCompanyGoal').value,notes:$('#pCompanyNotes').value,facts:linesOf($('#pCompanyFacts').value)},
+      system_prompts:{...sp,private:$('#pPrivate').value,group:$('#pGroup').value},keyword_responses:keywordResponses,
+      fallback:$('#pFallback').value,prewritten_messages:{...pm,welcome:linesOf($('#pWelcome').value),left:linesOf($('#pLeft').value),dm_welcome:linesOf($('#pDmWelcome').value)}}});
   }else if(part==='behaviour'){
     await post('/api/persona',{behaviour:{...d.behaviour,reply_mode:$('#bMode').value,max_emojis:Number($('#bEmojis').value),
       ignore_bots:$('#b_ignore_bots').checked,ignore_stickers:$('#b_ignore_stickers').checked,ignore_link_only:$('#b_ignore_link_only').checked,
       ignore_acknowledgements:$('#b_ignore_acknowledgements').checked,ignore_endings:$('#b_ignore_endings').checked,
       acknowledgements:linesOf($('#bAck').value),endings:linesOf($('#bEnd').value),
-      quality:{...(d.behaviour.quality||{}),enabled:$('#bQuality').checked,max_characters:Number($('#bChars').value)}}});
+      quality:{...(d.behaviour.quality||{}),enabled:$('#bQuality').checked,max_emojis:Number($('#bQualityEmojis').value),
+        strip_markdown_tables:$('#bStripTables').checked,max_characters:Number($('#bChars').value)}}});
   }else if(part==='learning'){
     await post('/api/persona',{learning:{...d.learning,link_policy:$('#lPolicy').value,
       allowed_links:linesOf($('#lAllowed').value),blocked_links:linesOf($('#lBlocked').value)}});
@@ -579,7 +694,7 @@ async function showTools(){
   }catch(e){}
 }
 async function showWeb(){
-  setPanel('Web Search',`<h3>DuckDuckGo / configured provider</h3><div id="webInfo">Loading…</div>
+  setPanel('Web Search',`<h3>Configured provider</h3><div id="webInfo">Loading…</div>
     ${field('Test query','<input id="webQuery" placeholder="Search the web...">')}
     <button class="btn red wide" data-action="web-search">SEARCH</button><div id="webResults"></div>`);
   try{ const d=await api('/api/config');
@@ -603,17 +718,51 @@ async function showAudio(){
   }catch(e){}
 }
 async function showTelegram(){
-  setPanel('Telegram Configuration',`<h3>Bot connection</h3><div id="tgInfo">Loading…</div><div class="divider"></div>
+  setPanel('Telegram Configuration',`<h3>Bot connection</h3><div id="tgInfo">Loading…</div>
+    ${field('Bot token','<input id="tgToken" type="password" autocomplete="new-password" placeholder="Paste a new bot token">','The token is stored through the existing dashboard settings API and is never displayed after saving.')}
+    <button type="button" class="btn wide" data-action="telegram-token-save">SAVE BOT TOKEN</button>
+    <div class="divider"></div><h3>Administrators</h3><div id="tgAdminList"></div>
+    ${field('Add admin Telegram user ID','<input id="tgAdminNew" type="number" min="1" step="1" placeholder="123456789">')}
+    <button type="button" class="btn wide" data-action="telegram-admin-add">ADD ADMIN</button>
+    <div class="divider"></div>
     <label class="row"><input type="checkbox" id="tgReply"> Reply to the user's message</label>
     <label class="row"><input type="checkbox" id="tgBan"> Enable banlist</label>
-    <button class="btn red wide" data-action="telegram-save">SAVE</button>
+    <div class="divider"></div><h3>Access codes</h3>
+    ${field('Access codes (one per line)', '<textarea id="tgAccessCodes" rows="4" placeholder="One code per line"></textarea>', 'Users can use these codes to request access to the bot.')}
+    <div class="divider"></div><h3>Network settings</h3>
+    <div class="hint">Timeouts and connection pool settings for Telegram Bot API requests and polling.</div>
+    ${field('Connect timeout (seconds)', '<input id="tgConnectTimeout" type="number" min="0.1" step="0.1">')}
+    ${field('Read timeout (seconds)', '<input id="tgReadTimeout" type="number" min="0.1" step="0.1">')}
+    ${field('Write timeout (seconds)', '<input id="tgWriteTimeout" type="number" min="0.1" step="0.1">')}
+    ${field('Pool timeout (seconds)', '<input id="tgPoolTimeout" type="number" min="0.1" step="0.1">')}
+    ${field('Connection pool size', '<input id="tgConnectionPool" type="number" min="1" step="1">')}
+    ${field('Get updates pool size', '<input id="tgUpdatesPool" type="number" min="1" step="1">')}
+    ${field('Poll interval (seconds)', '<input id="tgPollInterval" type="number" min="0" step="0.1">')}
+    ${field('Poll timeout (seconds)', '<input id="tgPollTimeout" type="number" min="0.1" step="0.1">')}
+    ${field('Heartbeat interval (seconds)', '<input id="tgHeartbeat" type="number" min="0.1" step="0.1">')}
+    ${field('Watchdog timeout (seconds; 0 disables)', '<input id="tgWatchdog" type="number" min="0" step="0.1">')}
+    <button type="button" class="btn red wide" data-action="telegram-save">SAVE TELEGRAM SETTINGS</button>
     <div class="divider"></div><h3>Commands</h3><div id="tgCommands">Loading…</div>`);
   try{ const d=await api('/api/telegram');
-    $('#tgInfo').innerHTML=kv('Token','••••'+d.token_tail)+kv('Admin id',d.admin_id||'—')+kv('Access codes',d.access_codes)+kv('Poll timeout',d.network.poll_timeout)+kv('Heartbeat',d.network.heartbeat_seconds+'s');
+    telegramAdminIds=(Array.isArray(d.admin_ids)?d.admin_ids:(d.admin_id?[d.admin_id]:[])).map(x=>String(x));
+    $('#tgInfo').innerHTML=kv('Bot token',d.token_configured?'Saved':'Not configured')+kv('Administrators',telegramAdminIds.length)+kv('Access codes',d.access_codes)+kv('Poll timeout',d.network.poll_timeout)+kv('Heartbeat',d.network.heartbeat_seconds+'s');
+    renderTelegramAdmins();
     $('#tgReply').checked=d.reply_to_message; $('#tgBan').checked=d.banlist_enabled;
+    $('#tgAccessCodes').value=(d.access_code_list||[]).join('\n');
+    const n=d.network||{};
+    $('#tgConnectTimeout').value=n.connect_timeout??''; $('#tgReadTimeout').value=n.read_timeout??'';
+    $('#tgWriteTimeout').value=n.write_timeout??''; $('#tgPoolTimeout').value=n.pool_timeout??'';
+    $('#tgConnectionPool').value=n.connection_pool_size??''; $('#tgUpdatesPool').value=n.get_updates_pool_size??'';
+    $('#tgPollInterval').value=n.poll_interval??''; $('#tgPollTimeout').value=n.poll_timeout??'';
+    $('#tgHeartbeat').value=n.heartbeat_seconds??''; $('#tgWatchdog').value=n.watchdog_seconds??'';
     const c=await api('/api/commands');
     $('#tgCommands').innerHTML=c.commands.map(x=>`<div class="command"><b>/${esc(x.name)}</b> — ${esc(x.description)}</div>`).join('');
   }catch(e){}
+}
+function renderTelegramAdmins(){
+  const list=$('#tgAdminList');
+  if(!list)return;
+  list.innerHTML=telegramAdminIds.length?telegramAdminIds.map((id,i)=>`<div class="list-item tg-admin-row"><label for="tgAdminId${i}">Admin ${i+1} ID</label><input id="tgAdminId${i}" type="number" min="1" step="1" data-admin-index="${i}" value="${esc(id)}"><button type="button" class="btn sm red" data-action="telegram-admin-remove" data-index="${i}" aria-label="Remove admin ${i+1}">Remove</button></div>`).join(''):'<div class="empty">No admin IDs configured</div>';
 }
 async function showRate(){
   setPanel('Rate Limits',`<h3>Per-user sliding window</h3><div id="rateInfo">Loading…</div>
@@ -878,10 +1027,21 @@ async function loadSection(name){ section=name; $$('.nav-item').forEach(n=>n.cla
 document.addEventListener('click', async (ev)=>{
   if(ev.target.closest('input,textarea,select,label')) return;
   const nav=ev.target.closest('.nav-item'); if(nav){ document.body.classList.add('drawer-open'); if(innerWidth<=820) document.body.classList.remove('rail-open'); await loadSection(nav.dataset.section); return; }
-  const user=ev.target.closest('[data-user]'); if(user){ selectedUser=user.dataset.user; refreshUsers(); document.body.classList.add('drawer-open'); if(innerWidth<=1180) document.body.classList.add('users-hidden'); await loadSection('users'); return; }
+  const user=ev.target.closest('[data-user]'); if(user){
+    const uid=user.dataset.user;
+    selectedUser=uid==='0'?null:uid;
+    document.body.classList.remove('drawer-open');
+    if(innerWidth<=1180) document.body.classList.add('users-hidden');
+    closeSharedMedia();
+    refreshUsers();
+    if(selectedUser) await showUserConversation(selectedUser); else await refreshChat();
+    return;
+  }
   const act=ev.target.closest('[data-action]'); if(!act) return;
   const a=act.dataset.action;
   try{
+    if(a==='shared-media-open'){ openSharedMedia(); return; }
+    if(a==='shared-media-close'||(a==='shared-media-backdrop'&&ev.target===act)){ closeSharedMedia(); return; }
     if(a==='reload'){ await post('/api/reload'); toast('Services reloaded'); refreshAll(); return; }
     if(a==='users-refresh'){ await refreshUsers(); return; }
     if(a==='send'){ await sendMessage(); return; }
@@ -925,9 +1085,11 @@ document.addEventListener('click', async (ev)=>{
     if(a==='behaviour-save'){
       const payload={system_message:$('#sysPrompt').value,style:$('#styleSel').value,
         summarize_too_long:$('#behSummary').checked,moderation:$('#behModeration').checked,
-        keep_recent_messages:Number($('#behKeep').value),image_size:Number($('#behImage').value)};
-      await post('/api/behaviour',payload); personaTab='runtime'; toast('Behaviour saved'); await loadSection('behaviour'); return; }
-    if(a==='persona-tab'){ personaTab=act.dataset.ptab; await renderPersonaPane(); return; }
+        keep_recent_messages:Number($('#behKeep').value),compact_threshold:Number($('#behCompact').value),
+        image_size:Number($('#behImage').value),end_user_id:$('#behEndUser').value.trim()||null,
+        max_session_length:$('#behSessionLength').value.trim()===''?null:Number($('#behSessionLength').value)};
+      await post('/api/behaviour',payload); personaTab='runtime'; toast('Runtime settings saved'); await loadSection('behaviour'); return; }
+    if(a==='persona-tab'){ selectPersonaTab(act.dataset.ptab); await renderPersonaPane(); return; }
     if(a==='persona-save'){ await savePersonaPart(act.dataset.part); return; }
     if(a==='lesson-add'){ const text=$('#lNew').value.trim(); if(!text) return;
       const d=cache.persona||await api('/api/persona');
@@ -969,7 +1131,51 @@ document.addEventListener('click', async (ev)=>{
     if(a==='web-search'){ const q=$('#webQuery').value.trim(); if(!q) return;
       const d=await post('/api/web-search',{query:q});
       $('#webResults').innerHTML=d.results.length?d.results.map(r=>`<div class="list-item" style="display:block"><a href="${esc(r.link)}" target="_blank" rel="noopener"><b>${esc(r.title)}</b></a><div class="hint">${esc(r.snippet)}</div></div>`).join(''):'<div class="empty">No results</div>'; return; }
-    if(a==='telegram-save'){ await post('/api/telegram',{reply_to_message:$('#tgReply').checked,banlist_enabled:$('#tgBan').checked}); toast('Telegram settings saved'); return; }
+    if(a==='telegram-admin-add'){
+      const raw=$('#tgAdminNew').value.trim(), id=Number(raw);
+      if(!/^\d+$/.test(raw)||!Number.isSafeInteger(id)||id<=0){ toast('Enter a valid positive Telegram user ID',true); return; }
+      const current=Array.from(document.querySelectorAll('[data-admin-index]'),input=>input.value.trim());
+      if(current.some(value=>!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=0)){ toast('Correct the invalid administrator ID before adding another',true); return; }
+      telegramAdminIds=[...new Set([...current,String(id)])];
+      $('#tgAdminNew').value=''; renderTelegramAdmins(); return;
+    }
+    if(a==='telegram-admin-remove'){
+      telegramAdminIds=Array.from(document.querySelectorAll('[data-admin-index]'),input=>input.value.trim());
+      telegramAdminIds.splice(Number(act.dataset.index),1); renderTelegramAdmins(); return;
+    }
+    if(a==='telegram-save'){
+      const ids=Array.from(document.querySelectorAll('[data-admin-index]'),input=>input.value.trim());
+      if(ids.some(value=>!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=0)){ toast('Enter valid positive Telegram user IDs for every administrator',true); return; }
+      telegramAdminIds=[...new Set(ids)];
+      const network={connect_timeout:Number($('#tgConnectTimeout').value),read_timeout:Number($('#tgReadTimeout').value),
+        write_timeout:Number($('#tgWriteTimeout').value),pool_timeout:Number($('#tgPoolTimeout').value),
+        connection_pool_size:Number($('#tgConnectionPool').value),get_updates_pool_size:Number($('#tgUpdatesPool').value),
+        poll_interval:Number($('#tgPollInterval').value),poll_timeout:Number($('#tgPollTimeout').value),
+        heartbeat_seconds:Number($('#tgHeartbeat').value),watchdog_seconds:Number($('#tgWatchdog').value)};
+      const positive=['connect_timeout','read_timeout','write_timeout','pool_timeout','poll_timeout','heartbeat_seconds'];
+      if(Object.values(network).some(value=>!Number.isFinite(value))||positive.some(key=>network[key]<=0)||
+          !Number.isInteger(network.connection_pool_size)||network.connection_pool_size<1||
+          !Number.isInteger(network.get_updates_pool_size)||network.get_updates_pool_size<1||
+          network.poll_interval<0||network.watchdog_seconds<0||
+          (network.watchdog_seconds>0&&network.watchdog_seconds<network.heartbeat_seconds)){
+        toast('Check network settings: timeouts must be positive, pool sizes whole numbers, and watchdog 0 or at least the heartbeat interval',true); return;
+      }
+      const body={reply_to_message:$('#tgReply').checked,banlist_enabled:$('#tgBan').checked,admin_ids:telegramAdminIds.map(Number),
+        access_codes:linesOf($('#tgAccessCodes').value),network};
+      const token=$('#tgToken').value.trim(); if(token) body.token=token;
+      const saved=await post('/api/telegram',body);
+      $('#tgToken').value='';
+      $('#tgInfo').innerHTML=kv('Bot token',saved.token_configured?'Saved':'Not configured')+kv('Administrators',telegramAdminIds.length)+kv('Access codes',saved.access_codes)+kv('Poll timeout',saved.network.poll_timeout)+kv('Heartbeat',saved.network.heartbeat_seconds+'s');
+      toast(saved.restart_scheduled?'Token saved; bot is restarting':'Telegram settings saved'); return;
+    }
+    if(a==='telegram-token-save'){
+      const token=$('#tgToken').value.trim();
+      if(!token){ toast('Enter a bot token before saving',true); return; }
+      const saved=await post('/api/telegram',{token});
+      $('#tgToken').value='';
+      $('#tgInfo').innerHTML=kv('Bot token',saved.token_configured?'Saved':'Not configured')+kv('Administrators',telegramAdminIds.length)+kv('Access codes',saved.access_codes)+kv('Poll timeout',saved.network.poll_timeout)+kv('Heartbeat',saved.network.heartbeat_seconds+'s');
+      toast(saved.restart_scheduled?'Bot token saved; starting Telegram bot':'Bot token saved'); return;
+    }
     if(a==='rate-save'){ await post('/api/rate-limits',{window_seconds:Number($('#rateWindow').value),general_limit:Number($('#rateLimit').value)}); toast('Limits saved'); await loadSection('rate'); return; }
     if(a==='access-add'){ const id=$('#accessId').value.trim(); if(!id) return;
       await post('/api/access',{kind:act.dataset.kind,user_id:id}); $('#accessId').value=''; toast('Access list updated'); await loadSection('access'); return; }
@@ -993,19 +1199,28 @@ document.addEventListener('change', async (ev)=>{
       let bytes=new Uint8Array(buf), binary=''; for(let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
       const data='data:'+(file.type||'application/octet-stream')+';base64,'+btoa(binary);
       const result=uploadMode==='chat'
-        ? await post('/api/chat/upload',{filename:file.name,data,content_type:file.type})
+        ? (selectedUser
+          ? await post('/api/users/'+encodeURIComponent(selectedUser)+'/message',{
+              message:$('#messageInput').value.trim(),file:{filename:file.name,data,content_type:file.type}})
+          : await post('/api/chat/upload',{filename:file.name,data,content_type:file.type}))
         : await post('/api/rag/upload',{filename:file.name,data,owner:'0',content_type:file.type});
-      toast((uploadMode==='chat'?'Attached ':'Indexed ')+result.filename);
+      if(uploadMode==='chat'&&selectedUser){
+        $('#messageInput').value='';
+        toast('Sent '+result.filename+' to Telegram user');
+        await showUserConversation(selectedUser);
+      }else toast(uploadMode==='chat'
+        ? (result.kind==='image'?'Image attached. Send a message to ask about it.':'Document sent to chat: '+result.filename)
+        : 'Indexed '+result.filename);
       await loadSection(section); await refreshStatus(); await refreshChat();
       t.value='';
-    }
-  }catch(e){ toast(e.message,true); }
+  }
+  }catch(e){ if(t.id==='fileInput')t.value=''; toast(e.message,true); }
 });
 $('#userSearch').addEventListener('input',()=>refreshUsers());
 async function applyChatToggles(){
   try{
     const d=await api('/api/tools');
-    const ragGroups=d.tools.filter(t=>/rag|search|read_file/i.test(t.name)).map(t=>t.name);
+    const ragGroups=d.tools.filter(t=>['semantic_search','read_file'].includes(t.name)).map(t=>t.name);
     const toolsOn=$('#chatTools').checked, ragOn=$('#chatRag').checked;
     for(const t of d.tools){
       const want=toolsOn && (!ragGroups.includes(t.name)||ragOn);
@@ -1015,12 +1230,32 @@ async function applyChatToggles(){
     toast('Chat tool access updated');
   }catch(e){ toast(e.message,true); }
 }
+async function loadChatToggles(){
+  try{
+    const d=await api('/api/tools');
+    const ragNames=['semantic_search','read_file'];
+    const rag=d.tools.filter(t=>ragNames.includes(t.name));
+    const other=d.tools.filter(t=>!ragNames.includes(t.name));
+    $('#chatRag').checked=rag.length>0&&rag.every(t=>t.enabled);
+    $('#chatTools').checked=other.length>0&&other.some(t=>t.enabled);
+  }catch(e){ toast(e.message,true); }
+}
 $('#chatRag').addEventListener('change',applyChatToggles);
 $('#chatTools').addEventListener('change',applyChatToggles);
 
-function refreshAll(){ refreshStatus(); refreshUsers(); refreshCommands(); refreshChat(); loadSection(section); }
+function refreshAll(){ refreshStatus(); refreshUsers(); refreshChat(); loadSection(section); }
 (async function init(){
-  refreshAll();
+  loadChatToggles();
+  try{
+    const telegram=await api('/api/telegram');
+    if(!telegram.token_configured){
+      $('#messages').innerHTML='<div class="empty">Setup mode is active. Open Telegram Configuration to save the bot token; the bot will start automatically afterwards.</div>';
+      $('#chatTitle').textContent='Telegram setup';
+      $('#chatSubtitle').textContent='The bot is waiting for its token.';
+      $('#chatContext').textContent='Setup mode';
+      await loadSection('telegram');
+    }else refreshAll();
+  }catch(e){ refreshAll(); }
   setInterval(refreshStatus,30000);
   setInterval(refreshUsers,60000);
 })();
@@ -1039,12 +1274,9 @@ document.addEventListener('click',e=>{
     closePops(); return; }
   const p=e.target.closest('[data-pop]');
   if(p){ const el=document.getElementById(p.dataset.pop), was=el.classList.contains('open'); closePops(); if(!was) el.classList.add('open'); return; }
-  const tab=e.target.closest('[data-tab]');
-  if(tab){ $$('[data-tab]').forEach(b=>b.classList.toggle('on',b===tab));
-    $('#tabPeople').classList.toggle('hidden',tab.dataset.tab!=='people'); $('#tabCmds').classList.toggle('hidden',tab.dataset.tab!=='cmds'); return; }
   if(!e.target.closest('.pop')||e.target.closest('.pop [data-action]')) closePops();
 });
-document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closePops(); } });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closePops(); if(!$('#sharedMediaOverlay').hidden) closeSharedMedia(); } });
 })();
 </script>
 </body>

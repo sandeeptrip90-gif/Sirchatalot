@@ -52,10 +52,17 @@ class SearchEngine:
         try:
             async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
                 data = await self._fetch(session, query)
-            return self._parse(data)[:self.cfg.results]
+            results = self._parse(data)[:self.cfg.results]
+            if results:
+                return results
         except Exception as e:
             logger.error(f'Web search failed ({self.cfg.provider}): {e}')
-            return None
+        # free keyless fallback so web search keeps working without paid API keys
+        if self.cfg.provider != 'duckduckgo' and not getattr(self, '_no_fallback', False):
+            logger.warning('Falling back to keyless DuckDuckGo web search')
+            return await DuckDuckGoSearch(_duckduckgo_config(self.cfg),
+                                          proxy=self.proxy).search(query)
+        return None
 
     async def _fetch(self, session, query: str) -> dict:
         raise NotImplementedError
@@ -120,8 +127,38 @@ class BraveSearch(SearchEngine):
                 for r in (data.get('web') or {}).get('results', [])]
 
 
+class BingRssSearch(SearchEngine):
+    '''Keyless free web search via Bing's RSS output.'''
+
+    _no_fallback = True
+
+    async def _fetch(self, session, query):
+        async with session.get('https://www.bing.com/search',
+                               params={'q': query, 'format': 'rss'},
+                               headers=BROWSER_HEADERS, proxy=self.proxy) as response:
+            return await read_capped(response)
+
+    def _parse(self, data) -> list[dict]:
+        import xml.etree.ElementTree as ET
+        try:
+            raw = data if isinstance(data, bytes) else str(data).encode('utf-8')
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            return []
+        results = []
+        for item in root.findall('.//item')[:self.cfg.results]:
+            title = (item.findtext('title') or '').strip()
+            link = (item.findtext('link') or '').strip()
+            snippet = (item.findtext('description') or '').strip()
+            if title or link:
+                results.append({'title': title, 'link': link, 'snippet': snippet})
+        return results
+
+
 class DuckDuckGoSearch(SearchEngine):
-    '''Keyless search via DuckDuckGo's HTML endpoint (no API credentials).'''
+    '''Keyless search via DuckDuckGo's HTML endpoints, with Bing RSS fallback.'''
+
+    _no_fallback = True
 
     async def search(self, query: str) -> list[dict] | None:
         try:
@@ -131,10 +168,22 @@ class DuckDuckGoSearch(SearchEngine):
                         params={'q': query}, headers=BROWSER_HEADERS,
                         proxy=self.proxy) as response:
                     raw = await read_capped(response)
-            return self._parse(raw)[:self.cfg.results]
+                results = self._parse(raw)[:self.cfg.results]
+                if results:
+                    return results
+                async with session.get(
+                        'https://lite.duckduckgo.com/lite/',
+                        params={'q': query}, headers=BROWSER_HEADERS,
+                        proxy=self.proxy) as response:
+                    raw = await read_capped(response)
+                results = self._parse(raw)[:self.cfg.results]
+                if results:
+                    return results
         except Exception as e:
             logger.error('Web search failed (duckduckgo): %s', e)
-            return None
+        # keyless Bing RSS fallback; DuckDuckGo sometimes returns empty/challenge pages
+        bing_cfg = self.cfg.model_copy(update={'provider': 'bing-rss'})
+        return await BingRssSearch(bing_cfg, proxy=self.proxy).search(query)
 
     def _parse(self, raw: bytes) -> list[dict]:
         soup = BeautifulSoup(raw, 'html.parser')
@@ -151,6 +200,11 @@ class DuckDuckGoSearch(SearchEngine):
                             'link': url,
                             'snippet': snippet.get_text(' ', strip=True)
                             if snippet else ''})
+        if results:
+            return results
+        # Do not treat navigation/form links from challenge or empty-result
+        # pages as search hits. If DDG's result markup is absent, return empty
+        # so search() can try its Bing RSS fallback.
         return results
 
 
@@ -160,7 +214,12 @@ SEARCH_PROVIDERS = {
     'tavily': TavilySearch,
     'brave': BraveSearch,
     'duckduckgo': DuckDuckGoSearch,
+    'bing-rss': BingRssSearch,
 }
+
+
+def _duckduckgo_config(cfg: WebSearchConfig) -> WebSearchConfig:
+    return cfg.model_copy(update={'provider': 'duckduckgo'})
 
 
 def make_search_engine(cfg: WebSearchConfig, proxy: str | None = None) -> SearchEngine:

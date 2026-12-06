@@ -20,7 +20,8 @@ from telegram.ext import (
 )
 
 from sirchatalot.chat_manager import ChatManager
-from sirchatalot.config import AppConfig, ConfigError, TelegramNetworkConfig, load_config
+from sirchatalot.config import (AppConfig, ConfigError, TelegramNetworkConfig,
+                                WebSearchConfig, load_config)
 from sirchatalot.dashboard import DashboardServer, apply_overrides
 from sirchatalot.db import COMMON_USER, Database
 from sirchatalot.health import HEARTBEAT_PATH, write_heartbeat
@@ -70,12 +71,14 @@ def build_services(cfg: AppConfig, db: Database) -> Services:
         from sirchatalot.media.audio import AudioEngine
         audio_engine = AudioEngine(cfg.audio, proxy=cfg.proxies.llm)
 
-    web_search = None
+    from sirchatalot.tools.web import UrlOpener, make_search_engine
+    # Keep keyless web search available in chat even when optional URL-opening
+    # configuration is absent. DuckDuckGo has a Bing RSS fallback.
+    search_cfg = (cfg.web.search if cfg.web and cfg.web.search
+                  else WebSearchConfig(provider='bing-rss'))
+    web_search = make_search_engine(search_cfg, proxy=cfg.proxies.search)
     url_opener = None
     if cfg.web is not None:
-        from sirchatalot.tools.web import UrlOpener, make_search_engine
-        if cfg.web.search is not None:
-            web_search = make_search_engine(cfg.web.search, proxy=cfg.proxies.search)
         if cfg.web.url_open is not None and cfg.web.url_open.enabled:
             url_opener = UrlOpener(cfg.web.url_open, proxy=cfg.proxies.jina)
 
@@ -227,8 +230,12 @@ class ErrorNotifier:
 
     THROTTLE_SECONDS = 300
 
-    def __init__(self, admin_id: int | None):
+    def __init__(self, admin_id: int | None = None,
+                 admin_ids: list[int] | None = None):
         self.admin_id = admin_id
+        self.admin_ids = list(dict.fromkeys(
+            admin_ids if admin_ids is not None else
+            ([admin_id] if admin_id is not None else [])))
         self._last_sent: dict[str, float] = {}
 
     def _should_notify(self, key: str) -> bool:
@@ -250,7 +257,7 @@ class ErrorNotifier:
                                          'The administrator has been notified.')
             except Exception:
                 pass
-        if self.admin_id is None:
+        if not self.admin_ids:
             return
         key = safe_error_text(error)
         if not self._should_notify(key):
@@ -259,10 +266,11 @@ class ErrorNotifier:
         text = (f'⚠️ SirChatalot error\n'
                 f'User: {user.id if user else "?"}\n'
                 f'{key}')
-        try:
-            await context.bot.send_message(chat_id=self.admin_id, text=text)
-        except Exception:
-            logger.exception('Could not notify admin about an error')
+        for admin_id in self.admin_ids:
+            try:
+                await context.bot.send_message(chat_id=admin_id, text=text)
+            except Exception:
+                logger.exception('Could not notify an administrator about an error')
 
 
 class ConnectionWatchdog:
@@ -490,7 +498,10 @@ def build_application(cfg: AppConfig, db: Database,
     application = builder.build()
     dashboard_server = DashboardServer(db, cfg, application)
     register_handlers(application)
-    application.add_error_handler(ErrorNotifier(cfg.telegram.admin_id))
+    error_notifier = ErrorNotifier(cfg.telegram.admin_id, cfg.telegram.admin_ids)
+    application.bot_data['error_notifier'] = error_notifier
+    application.bot_data['watchdog'] = watchdog
+    application.add_error_handler(error_notifier)
     return application
 
 
@@ -533,6 +544,42 @@ def run() -> None:
         if current_loop is None or current_loop.is_closed():
             asyncio.set_event_loop(asyncio.new_event_loop())
         watchdog._task = None
+        try:
+            # Load saved Telegram credentials/settings before PTB initializes its Bot.
+            current_loop = asyncio.get_event_loop()
+            current_loop.run_until_complete(db.connect())
+            current_loop.run_until_complete(apply_overrides(cfg, db))
+        except Exception:
+            logger.exception('Could not load saved startup settings from MongoDB')
+            try:
+                current_loop.run_until_complete(db.close())
+            except Exception:
+                pass
+            delay = RESTART_DELAYS[min(attempt, len(RESTART_DELAYS) - 1)]
+            attempt += 1
+            time.sleep(delay)
+            continue
+        if not cfg.telegram.token or cfg.telegram.token.startswith('${'):
+            print('Telegram token is missing. Open the dashboard to configure it.', file=sys.stderr)
+            async def setup_dashboard():
+                event = asyncio.Event()
+                class SetupApplication:
+                    bot_data = {}
+                dashboard = DashboardServer(db, cfg, SetupApplication(), setup_event=event)
+                await dashboard.start()
+                print('Token setup mode: open http://127.0.0.1:' +
+                      str(os.environ.get('PORT') or os.environ.get('SIRCHATALOT_HEALTH_PORT') or '8090'))
+                try:
+                    await event.wait()
+                finally:
+                    await dashboard.stop()
+                    await db.close()
+            try:
+                current_loop.run_until_complete(setup_dashboard())
+            except KeyboardInterrupt:
+                raise
+            attempt = 0
+            continue
         try:
             application = build_application(cfg, db, watchdog)
         except Exception:

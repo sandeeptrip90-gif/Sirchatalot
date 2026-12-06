@@ -60,7 +60,8 @@ def test_specs_have_roles_scope_and_usage():
 async def test_persona_defaults_are_safe_and_persist(db):
     persona = PersonaStore(db)
     data = await persona.get_persona()
-    assert data['name']
+    assert data['name'] == ''
+    assert data['master_prompt'] == ''
     text = (data['master_prompt'] + ' ' + str(data['company'])).casefold()
     for forbidden in ('guaranteed return', 'risk-free', 'double your money'):
         assert forbidden not in text
@@ -76,6 +77,7 @@ async def test_persona_defaults_are_safe_and_persist(db):
 
 async def test_persona_prompt_includes_company_and_lessons(db):
     persona = PersonaStore(db)
+    await persona.save_personal({'full_memory_note': 'Remember configured user preferences.'})
     await persona.save_persona({
         'name': 'Nova',
         'company': {'name': 'Acme', 'facts': ['Support is 24x7']},
@@ -86,7 +88,37 @@ async def test_persona_prompt_includes_company_and_lessons(db):
     assert 'Acme' in block
     assert 'Support is 24x7' in block
     assert 'Always greet politely' in block
-    assert 'trusted full-memory' in block.casefold()
+    assert 'Remember configured user preferences.' in block
+
+
+async def test_empty_database_has_no_baked_in_persona_or_identity(db):
+    persona = PersonaStore(db)
+    data = await persona.get_persona()
+    assert data['name'] == ''
+    assert data['language'] == ''
+    assert data['master_prompt'] == ''
+    assert data['prewritten_messages'] == {'welcome': [], 'left': [], 'dm_welcome': []}
+    block = await persona.prompt_block()
+    assert 'SirChatalot' not in block
+    assert 'Sir Chat-a-lot' not in block
+    assert 'helpful, honest AI assistant' not in block
+
+
+async def test_persona_partial_nested_saves_preserve_other_values(db):
+    persona = PersonaStore(db)
+    await persona.save_persona({'company': {'name': 'Acme', 'role': 'Support'}})
+    await persona.save_persona({'company': {'notes': 'Open weekdays'}})
+    await persona.save_persona({'keyword_responses': {'price': 'Check the catalog.'}})
+    await persona.save_behaviour({'quality': {'max_characters': 900}})
+    data = await persona.get_persona()
+    behaviour = await persona.get_behaviour()
+    assert data['company']['name'] == 'Acme'
+    assert data['company']['role'] == 'Support'
+    assert data['company']['notes'] == 'Open weekdays'
+    assert behaviour['quality']['max_characters'] == 900
+    assert behaviour['quality']['max_emojis'] == 1
+    await persona.save_persona({'keyword_responses': {}})
+    assert (await persona.get_persona())['keyword_responses'] == {}
 
 
 async def test_behaviour_quality_limits_emojis(db):
@@ -94,6 +126,16 @@ async def test_behaviour_quality_limits_emojis(db):
     await persona.save_behaviour({'max_emojis': 1})
     out = await persona.apply_quality('Hi 😀😀😀 there')
     assert out.count('😀') == 1
+
+
+async def test_prompt_and_quality_use_one_effective_emoji_limit(db):
+    persona = PersonaStore(db)
+    await persona.save_behaviour({'max_emojis': 3,
+                                  'quality': {'max_emojis': 1, 'enabled': True}})
+    prompt = await persona.prompt_block()
+    assert prompt.count('Keep emojis to at most') == 1
+    assert 'Keep emojis to at most 1.' in prompt
+    assert (await persona.apply_quality('😀😀😀')).count('😀') == 1
 
 
 async def test_lesson_actions_add_list_replace_forget(db):
@@ -394,7 +436,8 @@ async def test_dashboard_persona_roundtrip(api):
     assert response.status == 200
     data = await response.json()
     assert data['ok']
-    assert data['persona']['name']
+    assert data['persona']['name'] == ''
+    assert data['persona']['master_prompt'] == ''
     assert 'behaviour' in data and 'learning' in data and 'personal' in data
 
     response = await api.post('/api/persona', json={'persona': {'name': 'Nova'}})

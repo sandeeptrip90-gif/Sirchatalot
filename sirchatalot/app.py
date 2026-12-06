@@ -22,7 +22,8 @@ from telegram.ext import (
 from sirchatalot.chat_manager import ChatManager
 from sirchatalot.config import (AppConfig, ConfigError, TelegramNetworkConfig,
                                 WebSearchConfig, load_config)
-from sirchatalot.dashboard import DashboardServer, apply_overrides
+from sirchatalot.dashboard import (DashboardServer, apply_overrides,
+                                  load_overrides, save_overrides)
 from sirchatalot.db import COMMON_USER, Database
 from sirchatalot.health import HEARTBEAT_PATH, write_heartbeat
 from sirchatalot.logging_setup import get_logger, setup_logging
@@ -446,6 +447,17 @@ def build_application(cfg: AppConfig, db: Database,
         await db.connect()
         # persisted dashboard settings must be applied before services exist
         await apply_overrides(cfg, db)
+        # Persona, identity and styles are configured in MongoDB via the
+        # dashboard. Never import a static identity or style prompt from YAML.
+        legacy = await load_overrides(db)
+        legacy_chat = legacy.get('chat')
+        if isinstance(legacy_chat, dict) and 'system_message' in legacy_chat:
+            legacy_chat.pop('system_message', None)
+            if legacy_chat:
+                legacy['chat'] = legacy_chat
+            else:
+                legacy.pop('chat', None)
+            await save_overrides(db, legacy)
         services = build_services(cfg, db)
         application.bot_data['services'] = services
         await dashboard_server.start()

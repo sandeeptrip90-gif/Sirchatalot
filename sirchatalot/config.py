@@ -86,10 +86,9 @@ class ModelSpec(StrictModel):
 
 
 class ChatConfig(StrictModel):
-    system_message: str = (
-        'You are a helpful assistant named Sir Chat-a-lot, '
-        'who answers in a style of a knight in the middle ages.'
-    )
+    # Accepted for old config files, but ignored at runtime. Persona and styles
+    # are authored in the dashboard and stored in MongoDB.
+    system_message: str = ''
     # smart history compaction: when the history exceeds compact_threshold of the
     # model's max_history_tokens, older messages are folded into a rolling summary
     # and only the last keep_recent_messages stay verbatim. false = plain trimming.

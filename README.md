@@ -240,7 +240,7 @@ selected silently revert to `default_model`.
 
 ```yaml
 chat:
-  system_message: "You are a helpful assistant..."
+  # Persona and response style are managed in the dashboard and stored in MongoDB.
   summarize_too_long: true    # true = rolling-summary compaction, false = plain trimming
   compact_threshold: 0.75     # compact when history exceeds this fraction of
                               # the model's max_history_tokens
@@ -260,14 +260,9 @@ so long-lived facts survive. Tool call/result pairs are never split.
 
 ### styles
 
-Bot personalities for `/style` (switching clears the current session):
-
-```yaml
-styles:
-  Alice:
-    description: Alice is empathetic and friendly
-    system_message: You are an empathetic and friendly woman named Alice...
-```
+Response styles for `/style` are created and edited in Bot Behaviour → Runtime
+and stored in MongoDB. Legacy YAML prompt and style values are ignored at runtime;
+configure active identity and response style in the dashboard.
 
 ### memory (optional)
 

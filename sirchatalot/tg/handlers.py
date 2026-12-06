@@ -361,7 +361,7 @@ async def tools_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 @is_authorized
 async def style_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = get_services(context)
-    styles = services.cfg.styles
+    styles = (await services.persona.get_persona()).get('styles') or {}
     if not styles:
         await update.effective_message.reply_text('No styles are configured.')
         return
@@ -372,7 +372,8 @@ async def style_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
            'Your current chat session will be deleted.\n\n'
            'Styles description:\n')
     for name, style in styles.items():
-        msg += f'* {name}: {style.description}\n'
+        description = style.get('description', '') if isinstance(style, dict) else ''
+        msg += f'* {name}: {description}\n'
     await update.effective_message.reply_text(msg, reply_markup=InlineKeyboardMarkup(keyboard))
 
 

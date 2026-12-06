@@ -48,12 +48,6 @@ class ChatManager:
 
     # ---- system message ----
 
-    async def _base_system_message(self, user_id: int) -> str:
-        style_name = await self.db.get_style(user_id)
-        if style_name and style_name in self.cfg.styles:
-            return self.cfg.styles[style_name].system_message
-        return self.cfg.chat.system_message
-
     async def _context_block(self, user_id: int) -> str:
         from datetime import datetime
         now = datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')
@@ -66,15 +60,25 @@ class ChatManager:
             lines.append(f'# You are talking to: {who}')
         return '\n'.join(lines)
 
+    async def _isolated_private_memory(self, scope: str | None) -> bool:
+        if scope != 'group' or self.persona is None:
+            return False
+        personal = await self.persona.get_personal()
+        return bool(personal.get('isolated_private_memory', True))
+
     async def _build_system_message(self, user_id: int, spec, *,
                                     scope: str = 'private',
                                     group: dict | None = None) -> str:
-        text = await self._base_system_message(user_id)
-        text += await self._context_block(user_id)
         if self.persona is not None:
             full_memory = await self.db.is_full_memory(user_id)
-            text += await self.persona.prompt_block(
-                scope=scope, group=group, full_memory=full_memory)
+            text = await self.persona.prompt_block(
+                scope=scope, group=group, full_memory=full_memory,
+                style_name=await self.db.get_style(user_id))
+        else:
+            # Without dashboard-backed persona settings, add no configured
+            # identity or personality from legacy YAML fields.
+            text = ''
+        text += await self._context_block(user_id)
         if spec.vision:
             text += '\n# You have vision capabilities enabled'
         if spec.tools:
@@ -83,7 +87,7 @@ class ChatManager:
             files_block = await self._files_block(user_id)
             if files_block:
                 text += files_block
-        if self.memory is not None:
+        if self.memory is not None and not await self._isolated_private_memory(scope):
             text += await self.memory.prompt_block(user_id)
         return text
 
@@ -277,7 +281,8 @@ class ChatManager:
             user_id=user_id, user_message=text,
             image_engine=self.image_engine, web_search=self.web_search,
             url_opener=self.url_opener, files_rag=self.files_rag,
-            memory=self.memory,
+            memory=(None if await self._isolated_private_memory(scope)
+                    else self.memory),
             summary=self.summarize_text,
             url_summarize=bool(self.cfg.web and self.cfg.web.url_open
                                and self.cfg.web.url_open.summarize),
@@ -458,8 +463,13 @@ class ChatManager:
             logger.exception('Could not dump chat for user %s', user_id)
 
     async def set_style(self, user_id: int, style_name: str | None) -> bool:
-        if style_name is not None and style_name not in self.cfg.styles:
-            return False
+        if style_name is not None:
+            if self.persona is not None:
+                styles = (await self.persona.get_persona()).get('styles') or {}
+            else:
+                styles = {}
+            if style_name not in styles:
+                return False
         await self.db.set_style(user_id, style_name)
         await self.delete_chat(user_id)
         return True

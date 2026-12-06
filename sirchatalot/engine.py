@@ -132,8 +132,8 @@ class LLMEngine:
                       instruction: str | None = None) -> tuple[str, Usage]:
         result = await self.complete(
             [{'role': 'system',
-              'content': instruction or 'You are very good at summarizing text. '
-                         'Answer to the user message with the summary only.'},
+              'content': instruction or 'Summarize the supplied text and return '
+                         'only the summary.'},
              {'role': 'user', 'content': str(text)}],
             max_tokens=size,
         )

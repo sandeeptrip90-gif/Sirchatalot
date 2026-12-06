@@ -537,7 +537,7 @@ async function showRag(){
   }catch(e){}
 }
 /* ---- persona / behaviour / learning / personal chat ---- */
-const PERSONA_TABS=[['persona','Persona'],['behaviour','Behaviour'],['learning','Learning'],['personal','Personal Chat'],['runtime','Runtime']];
+const PERSONA_TABS=[['persona','Persona'],['behaviour','Behaviour'],['learning','Learning'],['personal','Personal Chat'],['prompt','Prompt Setup'],['runtime','Runtime']];
 let personaTab='persona';
 let personaPaneRenderId=0;
 const linesOf = (v)=>String(v||'').split('\n').map(x=>x.trim()).filter(Boolean);
@@ -564,28 +564,37 @@ async function renderPersonaPane(){
     const d=await api('/api/persona'); if(!isCurrent()) return; cache.persona=d;
     pane.innerHTML = selectedTab==='persona' ? personaForm(d)
       : selectedTab==='behaviour' ? behaviourForm(d)
-      : selectedTab==='learning' ? learningForm(d) : personalForm(d);
+      : selectedTab==='learning' ? learningForm(d) : selectedTab==='personal' ? personalForm(d) : promptConfigForm();
   }catch(e){ if(isCurrent()) pane.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+function promptConfigForm(){
+  return `<div class="hint">Describe the identity, personality, response style, company facts, learning rules, or preferences you want changed. Unmentioned settings will stay as they are.</div>
+    ${field('Complete bot instructions', '<textarea id="promptConfigInput" rows="10" placeholder="Describe the bot you want…"></textarea>')}
+    <button type="button" class="btn wide" data-action="prompt-config-generate">GENERATE PREVIEW</button>
+    <div id="promptConfigReview" class="hidden"><div class="divider"></div><h3>Review generated changes</h3>
+      <div class="hint">Edit this JSON if needed. Only included fields will be applied.</div>
+      ${field('Settings preview (editable JSON)', '<textarea id="promptConfigPreview" rows="14" spellcheck="false"></textarea>')}
+      <button type="button" class="btn red wide" data-action="prompt-config-apply">APPLY APPROVED CHANGES</button></div>`;
 }
 function personaForm(d){
   const p=d.persona, c=p.company||{}, sp=p.system_prompts||{}, pm=p.prewritten_messages||{};
   return `${field('Bot name',`<input id="pName" value="${esc(p.name||'')}">`)}
-    ${field('Age',`<input id="pAge" type="number" min="0" value="${esc(p.age??'')}">`,'Stored only; the backend does not currently use this value in replies.')}
+    ${field('Age',`<input id="pAge" type="number" min="0" value="${esc(p.age??'')}">`,'Included as identity context when relevant.')}
     ${field('Language',`<input id="pLang" value="${esc(p.language||'')}">`)}
-    ${field('Master prompt (safe base)',`<textarea id="pMaster" rows="5">${esc(p.master_prompt||'')}</textarea>`,'Editable. Never add guarantees or invented company facts.')}
+    ${field('Base persona instructions (optional)',`<textarea id="pMaster" rows="5">${esc(p.master_prompt||'')}</textarea>`,'Optional. Identity and response rules are assembled from the saved dashboard settings below.')}
     <h3>Organisation (optional)</h3>
     ${field('Name',`<input id="pCompanyName" value="${esc(c.name||'')}">`)}
     ${field('About / role',`<input id="pCompanyRole" value="${esc(c.role||'')}">`)}
     ${field('Join link',`<input id="pCompanyJoin" value="${esc(c.join_link||'')}">`)}
     ${field('Platform link',`<input id="pCompanyPlatform" value="${esc(c.platform_link||'')}">`)}
-    ${field('End goal',`<textarea id="pCompanyGoal" rows="2">${esc(c.end_goal||'')}</textarea>`,'Stored only; the backend does not currently use this value in replies.')}
+    ${field('End goal',`<textarea id="pCompanyGoal" rows="2">${esc(c.end_goal||'')}</textarea>`,'Included with configured company information in the system prompt.')}
     ${field('Notes',`<textarea id="pCompanyNotes" rows="2">${esc(c.notes||'')}</textarea>`)}
     ${field('Facts (one per line)',`<textarea id="pCompanyFacts" rows="3">${esc(joinLines(c.facts))}</textarea>`)}
     <h3>Scope prompts</h3>
     ${field('Private chat',`<textarea id="pPrivate" rows="2">${esc(sp.private||'')}</textarea>`)}
     ${field('Group chat',`<textarea id="pGroup" rows="2">${esc(sp.group||'')}</textarea>`)}
     ${field('Keyword responses (JSON object)',`<textarea id="pKeywords" rows="5">${esc(JSON.stringify(p.keyword_responses||{},null,2))}</textarea>`,'Example: {"price":"Please check the current catalog."}. These replies are checked against incoming text.')}
-    ${field('Fallback reply',`<textarea id="pFallback" rows="2">${esc(p.fallback||'')}</textarea>`,'Stored only; the backend does not currently use this value in replies.')}
+    ${field('Fallback guidance',`<textarea id="pFallback" rows="2">${esc(p.fallback||'')}</textarea>`,'Used when configured facts or reliable knowledge do not answer the question.')}
     <h3>Prewritten messages</h3>
     ${field('Welcome messages (one per line)',`<textarea id="pWelcome" rows="3">${esc(joinLines(pm.welcome))}</textarea>`,'Supports {name} and {bot}.')}
     ${field('Left messages (one per line)',`<textarea id="pLeft" rows="2">${esc(joinLines(pm.left))}</textarea>`,'Supports {name} and {bot}.')}
@@ -625,9 +634,18 @@ function personalForm(d){
 async function renderRuntimeBehaviour(pane,isCurrent=()=>true){
   const d=await api('/api/behaviour');
   if(!isCurrent()) return;
+  const styles=d.styles||{};
   pane.innerHTML=`${field('Persona / System Prompt',`<textarea id="sysPrompt" rows="5">${esc(d.system_message)}</textarea>`)}
     <button type="button" class="btn red wide" data-action="behaviour-save">SAVE PERSONALITY</button>
-    ${field('Response style', `<select id="styleSel"><option value="">Default</option>${Object.keys(d.styles).map(k=>`<option value="${esc(k)}" ${k===d.admin_style?'selected':''}>${esc(k)} — ${esc(d.styles[k])}</option>`).join('')}</select>`)}
+    ${field('Response style', `<select id="styleSel"><option value="">Default</option>${Object.entries(styles).map(([k,v])=>`<option value="${esc(k)}" ${k===d.admin_style?'selected':''}>${esc(k)} — ${esc(typeof v==='object'?(v.description||''):v)}</option>`).join('')}</select>`)}
+    <div class="divider"></div><h3>Response style definitions</h3>
+    <div class="hint">Edit the saved descriptions and system instructions, or add a style. Renaming a style carries existing user selections to its new name.</div>
+    <div id="styleDefinitionList">${Object.entries(styles).map(([name,style])=>responseStyleRow(name,style)).join('')||'<div class="empty">No response styles</div>'}</div>
+    ${field('New style name','<input id="styleNewName" placeholder="Friendly">')}
+    ${field('New style description','<input id="styleNewDescription" placeholder="Warm and concise">')}
+    ${field('New style instructions','<textarea id="styleNewPrompt" rows="3" placeholder="Use a warm, concise tone."></textarea>')}
+    <button type="button" class="btn wide" data-action="style-definition-add">ADD RESPONSE STYLE</button>
+    <button type="button" class="btn red wide" data-action="style-definitions-save">SAVE RESPONSE STYLES</button>
     <div class="divider"></div><h3>Conversation</h3>
     <label class="row"><input type="checkbox" id="behSummary" ${d.chat.summarize_too_long?'checked':''}> Smart history compaction</label>
     <label class="row"><input type="checkbox" id="behModeration" ${d.chat.moderation?'checked':''}> Moderation</label>
@@ -642,12 +660,20 @@ async function renderRuntimeBehaviour(pane,isCurrent=()=>true){
   if(!isCurrent()) return;
   $('#featureToggles').innerHTML=Object.entries(f.features).map(([k,v])=>`<label class="row"><input type="checkbox" data-feature="${k}" ${v?'checked':''}> ${esc(k)}</label>`).join('');
 }
+let styleRowCounter=0;
+function responseStyleRow(name,style={}){
+  const index=styleRowCounter++, original=String(name||''), data=style&&typeof style==='object'?style:{};
+  return `<div class="list-item" data-style-row data-style-original="${esc(original)}" style="display:block">
+    <div class="row"><b>${esc(original||'New style')}</b><button type="button" class="btn sm red" data-action="style-definition-remove" aria-label="Remove response style">Remove</button></div>
+    ${field('Style name',`<input id="styleName${index}" data-style-name-input value="${esc(original)}">`)}
+    ${field('Description',`<input id="styleDescription${index}" data-style-description value="${esc(data.description||'')}">`)}
+    ${field('System instructions',`<textarea id="stylePrompt${index}" data-style-prompt rows="3">${esc(data.system_message||'')}</textarea>`)}</div>`;
+}
 async function savePersonaPart(part){
   const d=cache.persona||await api('/api/persona');
   if(part==='persona'){
     const p=d.persona, c=p.company||{}, sp=p.system_prompts||{}, pm=p.prewritten_messages||{};
     const masterPrompt=$('#pMaster').value.trim();
-    if(!masterPrompt){ toast('Master prompt cannot be blank',true); return; }
     let keywordResponses;
     try{ keywordResponses=JSON.parse($('#pKeywords').value||'{}'); }
     catch(e){ toast('Keyword responses must be valid JSON',true); return; }
@@ -1089,8 +1115,94 @@ document.addEventListener('click', async (ev)=>{
         image_size:Number($('#behImage').value),end_user_id:$('#behEndUser').value.trim()||null,
         max_session_length:$('#behSessionLength').value.trim()===''?null:Number($('#behSessionLength').value)};
       await post('/api/behaviour',payload); personaTab='runtime'; toast('Runtime settings saved'); await loadSection('behaviour'); return; }
+    if(a==='style-definition-add'){
+      const name=$('#styleNewName').value.trim();
+      if(!name){ toast('Enter a response style name',true); return; }
+      const duplicate=$$('#styleDefinitionList [data-style-name-input]')
+        .some(input=>input.value.trim().toLocaleLowerCase()===name.toLocaleLowerCase());
+      if(duplicate){ toast('That response style already exists',true); return; }
+      $('#styleDefinitionList .empty')?.remove();
+      $('#styleDefinitionList').insertAdjacentHTML('beforeend',responseStyleRow(name,{
+        description:$('#styleNewDescription').value.trim(),
+        system_message:$('#styleNewPrompt').value.trim()
+      }));
+      $('#styleDefinitionList [data-style-row]:last-child').dataset.styleOriginal='';
+      $('#styleNewName').value=''; $('#styleNewDescription').value=''; $('#styleNewPrompt').value='';
+      return;
+    }
+    if(a==='style-definition-remove'){
+      act.closest('[data-style-row]')?.remove(); return;
+    }
+    if(a==='style-definitions-save'){
+      const current=await api('/api/persona');
+      const existing=current.persona.styles||{}, rows=$$('#styleDefinitionList [data-style-row]');
+      const patch={}, renames={}, represented=new Set(), names=new Set();
+      for(const row of rows){
+        const original=row.dataset.styleOriginal||'';
+        const name=row.querySelector('[data-style-name-input]').value.trim();
+        const normalized=name.toLocaleLowerCase();
+        if(!name){ toast('Every response style needs a name',true); return; }
+        if(names.has(normalized)){ toast('Response style names must be unique',true); return; }
+        names.add(normalized);
+        if(!original&&Object.prototype.hasOwnProperty.call(existing,name)){
+          toast('That style already exists; edit its row instead',true); return;
+        }
+        if(original&&name!==original&&Object.prototype.hasOwnProperty.call(existing,name)){
+          toast('Choose a name that is not already used by another style',true); return;
+        }
+        if(original) represented.add(original);
+        patch[name]={
+          description:row.querySelector('[data-style-description]').value.trim(),
+          system_message:row.querySelector('[data-style-prompt]').value.trim()
+        };
+        if(original&&name!==original){ patch[original]=null; renames[original]=name; }
+      }
+      for(const oldName of Object.keys(existing)) if(!represented.has(oldName)) patch[oldName]=null;
+      const payload={persona:{styles:patch}};
+      if(Object.keys(renames).length) payload.style_renames=renames;
+      await post('/api/persona',payload);
+      cache.persona=null; toast('Response styles saved'); await renderPersonaPane(); return;
+    }
     if(a==='persona-tab'){ selectPersonaTab(act.dataset.ptab); await renderPersonaPane(); return; }
     if(a==='persona-save'){ await savePersonaPart(act.dataset.part); return; }
+    if(a==='prompt-config-generate'){
+      const prompt=$('#promptConfigInput').value.trim();
+      if(!prompt){ toast('Paste bot instructions first',true); return; }
+      act.disabled=true; act.textContent='GENERATING…';
+      try{
+        const result=await post('/api/persona/prompt-preview',{prompt});
+        const changes=result.patch||{};
+        if(!Object.keys(changes).length){ toast('No supported settings were detected',true); return; }
+        $('#promptConfigPreview').value=JSON.stringify(changes,null,2);
+        $('#promptConfigReview').classList.remove('hidden');
+        toast('Review the detected changes before applying');
+      }finally{ act.disabled=false; act.textContent='GENERATE PREVIEW'; }
+      return;
+    }
+    if(a==='prompt-config-apply'){
+      let patch;
+      try{ patch=JSON.parse($('#promptConfigPreview').value); }
+      catch(e){ toast('Preview must be valid JSON',true); return; }
+      const sections=['persona','behaviour','learning','personal','runtime'];
+      if(!patch||typeof patch!=='object'||Array.isArray(patch)||!Object.keys(patch).length||
+          Object.keys(patch).some(key=>!sections.includes(key)||!patch[key]||typeof patch[key]!=='object'||Array.isArray(patch[key]))){
+        toast('Preview must contain supported settings sections',true); return;
+      }
+      const payload={};
+      for(const section of sections){
+        if(section==='runtime') continue;
+        if(patch[section]) payload[section]=patch[section];
+      }
+      act.disabled=true; act.textContent='SAVING…';
+      try{
+        if(patch.runtime) await post('/api/behaviour',patch.runtime);
+        if(Object.keys(payload).length) await post('/api/persona',payload);
+        cache.persona=null; $('#promptConfigPreview').value='';
+        $('#promptConfigReview').classList.add('hidden');
+        toast('Approved settings saved'); await renderPersonaPane();
+      }finally{ act.disabled=false; act.textContent='APPLY APPROVED CHANGES'; }
+      return;
+    }
     if(a==='lesson-add'){ const text=$('#lNew').value.trim(); if(!text) return;
       const d=cache.persona||await api('/api/persona');
       await post('/api/persona',{learning:{...d.learning,lessons:[...(d.learning.lessons||[]),{text}]}});

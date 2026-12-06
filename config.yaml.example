@@ -57,9 +57,7 @@ default_model: gpt-4o-mini
 fallback_chain: [claude-sonnet]
 
 chat:
-  system_message: >-
-    You are a helpful assistant named Sir Chat-a-lot,
-    who answers in a style of a knight in the middle ages.
+  # Persona and response style are edited in the dashboard and stored in MongoDB.
   # Smart history compaction: when the history exceeds compact_threshold of the
   # model's max_history_tokens, older messages are folded into a rolling summary;
   # the last keep_recent_messages stay verbatim. summarize_too_long: false = plain trim.
@@ -87,17 +85,6 @@ mcp_servers: []
 #  - name: remote-search
 #    url: https://example.com/mcp
 #    headers: {Authorization: "Bearer xxx"}
-
-# Bot personalities for the /style command.
-styles:
-  Alice:
-    description: Alice is empathetic and friendly
-    system_message: >-
-      You are an empathetic and friendly woman named Alice, who answers helpful, funny and a bit flirty.
-  Bob:
-    description: Bob is brutal and honest
-    system_message: >-
-      You are a brutal and honest man named Bob, who answers directly and without any sugarcoating.
 
 rate_limit:
   window_seconds: 3600

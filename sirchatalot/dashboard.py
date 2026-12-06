@@ -17,6 +17,7 @@ import json
 from io import BytesIO
 import mimetypes
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -99,8 +100,6 @@ async def apply_overrides(cfg, db: Database) -> None:
     '''Apply persisted dashboard settings before services are built at startup.'''
     overrides = await load_overrides(db)
     chat = overrides.get('chat') or {}
-    if chat.get('system_message'):
-        cfg.chat.system_message = chat['system_message']
     for key in ('summarize_too_long', 'compact_threshold', 'keep_recent_messages',
                 'moderation', 'image_size', 'end_user_id', 'max_session_length'):
         if key in chat:
@@ -339,11 +338,12 @@ class DashboardServer:
     async def config(self, request):
         from sirchatalot.app import bot_commands
         from sirchatalot.config import WebSearchConfig
+        persona = await self._persona_store().get_persona()
         return self._ok(
             default_model=self.cfg.default_model,
             fallback_chain=self.cfg.fallback_chain,
             chat={
-                'system_message': self.cfg.chat.system_message,
+                'system_message': persona.get('master_prompt') or '',
                 'summarize_too_long': self.cfg.chat.summarize_too_long,
                 'compact_threshold': self.cfg.chat.compact_threshold,
                 'keep_recent_messages': self.cfg.chat.keep_recent_messages,
@@ -352,7 +352,7 @@ class DashboardServer:
                 'end_user_id': self.cfg.chat.end_user_id,
                 'max_session_length': self.cfg.chat.max_session_length,
             },
-            styles={k: v.description for k, v in self.cfg.styles.items()},
+            styles=persona.get('styles') or {},
             files=(self.cfg.files.model_dump() if self.cfg.files else None),
             memory=(self.cfg.memory.model_dump() if self.cfg.memory else None),
             rate_limit=(self.cfg.rate_limit.model_dump() if self.cfg.rate_limit
@@ -744,10 +744,15 @@ class DashboardServer:
     async def behaviour(self, request):
         profile = await self.db.collection('users').find_one(
             {'_id': ADMIN_CHAT_USER_ID}) or {}
+        persona = await self._persona_store().get_persona()
+        chat = self.cfg.chat.model_dump()
+        # This legacy YAML field is accepted for config compatibility only;
+        # the dashboard must never display it as an active persona prompt.
+        chat.pop('system_message', None)
         return self._ok(
-            system_message=self.cfg.chat.system_message,
-            chat=self.cfg.chat.model_dump(),
-            styles={k: v.description for k, v in self.cfg.styles.items()},
+            system_message=persona.get('master_prompt') or '',
+            chat=chat,
+            styles=persona.get('styles') or {},
             admin_style=profile.get('style_name'),
         )
 
@@ -755,23 +760,22 @@ class DashboardServer:
         body = await self._json(request)
         if 'system_message' in body:
             message = str(body['system_message']).strip()
-            if not message:
-                return self._fail('System prompt cannot be empty')
-            self.cfg.chat.system_message = message
+            await self._persona_store().save_persona({'master_prompt': message})
         for key in ('summarize_too_long', 'compact_threshold', 'keep_recent_messages',
                     'moderation', 'image_size', 'end_user_id', 'max_session_length'):
             if key in body:
                 setattr(self.cfg.chat, key, body[key])
         chat = self.cfg.chat.model_dump()
         chat.pop('system_message', None)
-        await self._overrides_update(chat={**chat,
-                                           'system_message': self.cfg.chat.system_message})
+        await self._overrides_update(chat=chat)
         if 'style' in body:
             style = body['style'] or None
-            if style and style not in self.cfg.styles:
+            persona = await self._persona_store().get_persona()
+            if style and style not in (persona.get('styles') or {}):
                 return self._fail('Unknown style')
             await self.db.set_style(ADMIN_CHAT_USER_ID, style)
-        return self._ok(system_message=self.cfg.chat.system_message)
+        persona = await self._persona_store().get_persona()
+        return self._ok(system_message=persona.get('master_prompt') or '')
 
     async def features(self, request):
         return self._ok(features={
@@ -1057,7 +1061,30 @@ class DashboardServer:
             return self._ok(**await self._persona_payload())
         body = await self._json(request)
         if isinstance(body.get('persona'), dict):
+            store = self._persona_store()
+            old_styles = (await store.get_persona()).get('styles') or {}
+            style_patch = body['persona'].get('styles')
+            removed_styles = ([name for name, style in style_patch.items()
+                               if style is None]
+                              if isinstance(style_patch, dict) else [])
+            style_renames = body.get('style_renames')
+            if not isinstance(style_renames, dict):
+                style_renames = {}
+            if any(not isinstance(old, str) or not isinstance(new, str)
+                   or old not in removed_styles or old not in old_styles
+                   or not isinstance(style_patch, dict) or new not in style_patch
+                   or style_patch.get(new) is None
+                   for old, new in style_renames.items()):
+                return self._fail('Invalid response style rename')
             await store.save_persona(body['persona'])
+            users = self.db.collection('users')
+            for old_name in removed_styles:
+                cursor = users.find({'style_name': old_name}, {'_id': 1})
+                replacement = style_renames.get(old_name)
+                async for user in cursor:
+                    await users.update_one(
+                        {'_id': user['_id']},
+                        {'$set': {'style_name': replacement}})
         if isinstance(body.get('behaviour'), dict):
             await store.save_behaviour(body['behaviour'])
         if isinstance(body.get('learning'), dict):
@@ -1065,6 +1092,122 @@ class DashboardServer:
         if isinstance(body.get('personal'), dict):
             await store.save_personal(body['personal'])
         return self._ok(**await self._persona_payload())
+
+    async def persona_prompt_preview(self, request):
+        body = await self._json(request)
+        prompt = str(body.get('prompt') or '').strip()
+        if not prompt:
+            return self._fail('Paste a prompt to generate settings')
+        services = self._services()
+        if services is None or services.registry is None:
+            return self._fail('Model services are not ready', 503)
+        configured_styles = (await self._persona_store().get_persona()).get('styles') or {}
+        schema = ('Return only a JSON object named patch. Include only explicitly stated settings. '
+                  'Put general personality instructions in master_prompt only when they are not represented by another returned field; never repeat the same instruction in both places. '
+                  'Allowed top-level keys: persona, behaviour, learning, personal, runtime. '
+                  'persona fields: name, age, language, master_prompt, company{name,role,join_link,platform_link,end_goal,notes,facts}, system_prompts{private,group}, keyword_responses (object of text replies), fallback, styles (object keyed by style name with description and system_message; use null only to remove a specifically named style), prewritten_messages{welcome,left,dm_welcome}. '
+                  'behaviour fields: reply_mode,max_emojis,ignore_bots,ignore_stickers,ignore_link_only,ignore_acknowledgements,ignore_endings,acknowledgements,endings,quality{enabled,max_emojis,strip_markdown_tables,max_characters}. '
+                  'learning fields: lessons (array of {text}), allowed_links, blocked_links, link_policy. '
+                  'personal fields: first_dm_welcome,use_hinglish,natural_hinglish,learning_from_corrections,personalised_replies,isolated_private_memory,no_group_join_pressure,full_memory_note. '
+                  'runtime fields: style, only choose an existing style name from this list: '
+                  + json.dumps(list(configured_styles)) + '. '
+                  'Omit every unspecified field. Use correct JSON types; facts, acknowledgements, endings, links and messages are arrays of strings.')
+        try:
+            result, _ = await services.registry.complete(ADMIN_CHAT_USER_ID, [
+                {'role': 'system', 'content': schema},
+                {'role': 'user', 'content': prompt},
+            ], primary=await services.registry.engine_for_user(ADMIN_CHAT_USER_ID))
+            raw = result.message.get('content') or ''
+            if isinstance(raw, list):
+                raw = ''.join(str(part.get('text') or '') if isinstance(part, dict) else str(part)
+                              for part in raw)
+            raw = str(raw).strip()
+            if raw.startswith('```'):
+                raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw, flags=re.IGNORECASE).strip()
+            try:
+                patch = json.loads(raw)
+            except json.JSONDecodeError:
+                start, end = raw.find('{'), raw.rfind('}')
+                if start < 0 or end <= start:
+                    raise
+                patch = json.loads(raw[start:end + 1])
+            if not isinstance(patch, dict):
+                raise ValueError('Expected JSON object')
+            patch = patch.get('patch', patch)
+            defaults = {'persona': DEFAULT_PERSONA, 'behaviour': DEFAULT_BEHAVIOUR,
+                        'learning': DEFAULT_LEARNING, 'personal': DEFAULT_PERSONAL,
+                        'runtime': {'style': ''}}
+
+            def validate(value, default, path):
+                if path == 'runtime.style' and value is None:
+                    return None
+                if isinstance(default, dict):
+                    if not isinstance(value, dict):
+                        raise ValueError(f'{path} must be an object')
+                    if path.endswith('.keyword_responses'):
+                        if not all(isinstance(key, str) and isinstance(item, str)
+                                   for key, item in value.items()):
+                            raise ValueError(f'{path} must map text to text')
+                        return value
+                    if path.endswith('.styles'):
+                        clean_styles = {}
+                        for name, style in value.items():
+                            if not isinstance(name, str) or not name.strip():
+                                raise ValueError(f'{path} has an invalid style name')
+                            if style is None:
+                                clean_styles[name] = None
+                                continue
+                            if not isinstance(style, dict) or set(style) - {'description', 'system_message'}:
+                                raise ValueError(f'{path}.{name} has invalid fields')
+                            if not all(isinstance(text, str)
+                                       for text in style.values()):
+                                raise ValueError(f'{path}.{name} values must be text')
+                            clean_styles[name] = style
+                        return clean_styles
+                    unknown = set(value) - set(default)
+                    if unknown:
+                        raise ValueError(f'{path} contains unsupported fields')
+                    return {key: validate(item, default[key], f'{path}.{key}')
+                            for key, item in value.items()}
+                if isinstance(default, list):
+                    if not isinstance(value, list):
+                        raise ValueError(f'{path} must be an array')
+                    if default:
+                        sample = default[0]
+                        return [validate(item, sample, path) for item in value]
+                    if path.endswith('.lessons'):
+                        return [validate(item, {'text': ''}, path) for item in value]
+                    if not all(isinstance(item, str) for item in value):
+                        raise ValueError(f'{path} must contain strings')
+                    return value
+                if default is None:
+                    if value is not None and not isinstance(value, (str, int, float)):
+                        raise ValueError(f'{path} has an invalid value')
+                elif isinstance(default, bool):
+                    if not isinstance(value, bool):
+                        raise ValueError(f'{path} must be true or false')
+                elif isinstance(default, int):
+                    if isinstance(value, bool) or not isinstance(value, int):
+                        raise ValueError(f'{path} must be an integer')
+                elif isinstance(default, str) and not isinstance(value, str):
+                    raise ValueError(f'{path} must be text')
+                return value
+
+            if not isinstance(patch, dict) or not patch:
+                raise ValueError('Expected a non-empty settings patch')
+            clean = {}
+            for section, values in patch.items():
+                if section not in defaults or not isinstance(values, dict):
+                    raise ValueError('Unsupported settings section')
+                clean[section] = validate(values, defaults[section], section)
+            if 'runtime' in clean:
+                style = clean['runtime'].get('style')
+                if style not in configured_styles and style not in (None, ''):
+                    raise ValueError('Unknown response style')
+            return self._ok(patch=clean)
+        except Exception as exc:
+            logger.warning('Persona prompt preview failed: %s', exc)
+            return self._fail('Could not generate valid settings; try a clearer prompt', 502)
 
     # ---- groups ----
 
@@ -1604,6 +1747,7 @@ class DashboardServer:
             ('GET', '/api/files', self.files),
             ('GET', '/api/persona', self.persona),
             ('POST', '/api/persona', self.persona),
+            ('POST', '/api/persona/prompt-preview', self.persona_prompt_preview),
             ('GET', '/api/groups', self.groups),
             ('POST', '/api/groups', self.groups),
             ('GET', '/api/groups/{chat_id}', self.group_detail),

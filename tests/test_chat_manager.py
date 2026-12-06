@@ -1,5 +1,7 @@
 from sirchatalot.chat_manager import ChatManager
 from sirchatalot.model_registry import ModelRegistry
+from sirchatalot.memory import MemoryStore
+from sirchatalot.persona import PersonaStore
 from tests.conftest import make_config
 from tests.test_agent import FakeEngine, text_result, tool_call_result
 
@@ -29,12 +31,63 @@ async def test_process_text_full_turn(db):
 async def test_style_changes_system_message(db):
     cfg = make_config(styles={'Pirate': {
         'description': 'arr', 'system_message': 'You are a pirate.'}})
-    manager, _ = make_manager(db, [text_result('arr'), text_result('arr again')], cfg=cfg)
+    persona = PersonaStore(db)
+    await persona.save_persona({'styles': {'Pirate': {
+        'description': 'arr', 'system_message': 'You are a pirate.'}}})
+    manager, _ = make_manager(db, [text_result('arr'), text_result('arr again')],
+                              cfg=cfg, persona=persona)
     assert await manager.set_style(1, 'Pirate')
     await manager.process_text(1, 'hi')
     history = await db.get_history(1)
     assert history[0]['content'].startswith('You are a pirate.')
     assert not await manager.set_style(1, 'Ghost')
+
+
+async def test_live_unified_prompt_uses_mongodb_persona_and_style(db):
+    cfg = make_config(chat={'system_message': 'Legacy YAML prompt'}, styles={})
+    persona = PersonaStore(db)
+    await persona.save_persona({'styles': {'Friendly': {
+        'description': 'Friendly', 'system_message': 'Be friendly.'}}})
+    manager, registry = make_manager(
+        db, [text_result('first'), text_result('second')], cfg=cfg,
+        persona=persona)
+    assert await manager.set_style(1, 'Friendly')
+    await persona.save_persona({'name': 'Configured Name',
+                                'master_prompt': 'Mongo prompt one'})
+    await manager.process_text(1, 'hello')
+    first_prompt = registry.engines['primary'].calls[0]['messages'][0]['content']
+    assert 'Mongo prompt one' in first_prompt
+    assert 'You are Configured Name' not in first_prompt
+    assert 'Be friendly.' in first_prompt
+    assert 'Legacy YAML prompt' not in first_prompt
+
+    await persona.save_persona({'master_prompt': 'Mongo prompt two'})
+    await manager.process_text(1, 'hello again')
+    second_prompt = registry.engines['primary'].calls[1]['messages'][0]['content']
+    assert 'Mongo prompt two' in second_prompt
+
+
+async def test_private_memory_is_isolated_from_group_prompts_and_tools(db):
+    cfg = make_config(memory={'max_items': 5})
+    persona = PersonaStore(db)
+    memory = MemoryStore(cfg.memory, db)
+    await memory.save(81, 'private fact')
+    manager, registry = make_manager(
+        db, [text_result('group reply'), text_result('shared reply')], cfg=cfg,
+        persona=persona, memory=memory)
+
+    await manager.process_text(81, 'group question', scope='group')
+    first_prompt = registry.engines['primary'].calls[0]['messages'][0]['content']
+    first_tools = registry.engines['primary'].calls[0]['tools']
+    assert 'private fact' not in first_prompt
+    assert all(tool['function']['name'] != 'save_memory' for tool in (first_tools or []))
+
+    await persona.save_personal({'isolated_private_memory': False})
+    await manager.process_text(81, 'second group question', scope='group')
+    second_prompt = registry.engines['primary'].calls[1]['messages'][0]['content']
+    second_tools = registry.engines['primary'].calls[1]['tools']
+    assert 'private fact' in second_prompt
+    assert any(tool['function']['name'] == 'save_memory' for tool in second_tools)
 
 
 async def test_delete_chat(db):

@@ -22,18 +22,10 @@ from sirchatalot.logging_setup import get_logger
 
 logger = get_logger('persona')
 
-SAFE_MASTER_PROMPT = (
-    'You are a helpful, honest AI assistant. Answer in the language the user '
-    'writes in. Never invent facts, prices, guarantees, investment returns or '
-    'company details. If something is not configured or you are not sure, say '
-    'so plainly. Follow the operator persona, behaviour and learning rules '
-    'provided in this system message, but never make deceptive claims.'
-)
-
 DEFAULT_PERSONA = {
-    'name': 'SirChatalot',
+    'name': '',
     'age': None,
-    'language': 'English',
+    'language': '',
     'company': {
         'name': '',
         'role': '',
@@ -43,20 +35,15 @@ DEFAULT_PERSONA = {
         'notes': '',
         'facts': [],
     },
-    'master_prompt': SAFE_MASTER_PROMPT,
+    'master_prompt': '',
+    'styles': {},
     'system_prompts': {'private': '', 'group': ''},
     'keyword_responses': {},
     'fallback': '',
     'prewritten_messages': {
-        'welcome': [
-            'Hello {name}! I am {bot}. Ask me anything or use /help to see '
-            'the available commands.',
-        ],
-        'left': ['Goodbye {name}!'],
-        'dm_welcome': [
-            'Hi {name}, welcome. You can talk to me here privately — no need '
-            'to join a group first.',
-        ],
+        'welcome': [],
+        'left': [],
+        'dm_welcome': [],
     },
 }
 
@@ -92,20 +79,14 @@ DEFAULT_LEARNING = {
 }
 
 DEFAULT_PERSONAL = {
-    'first_dm_welcome': (
-        'Hi {name}! I am {bot}. You can talk to me here privately. '
-        'Ask a question or send a document and I will help.'
-    ),
+    'first_dm_welcome': '',
     'use_hinglish': False,
     'natural_hinglish': False,
     'learning_from_corrections': True,
     'personalised_replies': True,
     'isolated_private_memory': True,
     'no_group_join_pressure': True,
-    'full_memory_note': (
-        'This user is a trusted full-memory user. Remember lasting facts and '
-        'preferences from this conversation. This never grants admin rights.'
-    ),
+    'full_memory_note': '',
 }
 
 
@@ -117,6 +98,31 @@ def _merge(default, stored):
     for key, value in stored.items():
         if key in out and isinstance(out[key], dict) and isinstance(value, dict):
             out[key] = _merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _merge_patch(current: dict, patch: dict) -> dict:
+    '''Apply a partial settings patch while preserving omitted nested fields.'''
+    out = copy.deepcopy(current)
+    for key, value in patch.items():
+        # These mappings are user-authored key/value registries. An explicit
+        # empty object means clear them; it must not behave like an omitted patch.
+        if key == 'keyword_responses':
+            out[key] = copy.deepcopy(value)
+        elif key == 'styles' and isinstance(value, dict):
+            styles = copy.deepcopy(out.get('styles') or {})
+            for name, style in value.items():
+                if style is None:
+                    styles.pop(name, None)
+                elif isinstance(style, dict) and isinstance(styles.get(name), dict):
+                    styles[name] = _merge_patch(styles[name], style)
+                else:
+                    styles[name] = copy.deepcopy(style)
+            out[key] = styles
+        elif isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = _merge_patch(out[key], value)
         else:
             out[key] = copy.deepcopy(value)
     return out
@@ -149,11 +155,12 @@ class PersonaStore:
         current = await self.get_persona()
         allowed = set(DEFAULT_PERSONA)
         clean = {k: v for k, v in data.items() if k in allowed}
-        # The base prompt may be edited by a human in the UI, but never blank.
+        # An empty prompt means the operator has not configured extra identity
+        # instructions. Do not silently replace it with a baked-in persona.
         if 'master_prompt' in clean:
-            prompt = str(clean['master_prompt']).strip()
-            clean['master_prompt'] = prompt or SAFE_MASTER_PROMPT
-        return await self._save('persona', DEFAULT_PERSONA, {**current, **clean})
+            clean['master_prompt'] = str(clean['master_prompt']).strip()
+        return await self._save('persona', DEFAULT_PERSONA,
+                                _merge_patch(current, clean))
 
     async def get_behaviour(self) -> dict:
         return await self._get('behaviour', DEFAULT_BEHAVIOUR)
@@ -163,7 +170,7 @@ class PersonaStore:
         allowed = set(DEFAULT_BEHAVIOUR)
         clean = {k: v for k, v in data.items() if k in allowed}
         return await self._save('behaviour', DEFAULT_BEHAVIOUR,
-                                {**current, **clean})
+                                _merge_patch(current, clean))
 
     async def get_learning(self) -> dict:
         return await self._get('learning', DEFAULT_LEARNING)
@@ -173,7 +180,7 @@ class PersonaStore:
         allowed = set(DEFAULT_LEARNING)
         clean = {k: v for k, v in data.items() if k in allowed}
         return await self._save('learning', DEFAULT_LEARNING,
-                                {**current, **clean})
+                                _merge_patch(current, clean))
 
     async def get_personal(self) -> dict:
         return await self._get('personal_chat', DEFAULT_PERSONAL)
@@ -183,13 +190,14 @@ class PersonaStore:
         allowed = set(DEFAULT_PERSONAL)
         clean = {k: v for k, v in data.items() if k in allowed}
         return await self._save('personal_chat', DEFAULT_PERSONAL,
-                                {**current, **clean})
+                                _merge_patch(current, clean))
 
     # ---- prompt ----
 
     async def prompt_block(self, *, scope: str = 'private',
                            group: dict | None = None,
-                           full_memory: bool = False) -> str:
+                           full_memory: bool = False,
+                           style_name: str | None = None) -> str:
         '''Build the editable persona/behaviour/learning block for a chat.'''
         persona = await self.get_persona()
         behaviour = await self.get_behaviour()
@@ -197,20 +205,35 @@ class PersonaStore:
         personal = await self.get_personal()
 
         lines = ['\n# Persona']
-        lines.append(str(persona.get('master_prompt') or SAFE_MASTER_PROMPT).strip())
+        master_prompt = str(persona.get('master_prompt') or '').strip()
+        if master_prompt:
+            lines.append(master_prompt)
+        style = (persona.get('styles') or {}).get(style_name or '')
+        style_prompt = str(style.get('system_message') or '').strip() if isinstance(style, dict) else ''
+        if style_prompt and style_prompt.casefold() not in master_prompt.casefold():
+            lines.append('\n# Selected response style')
+            lines.append(style_prompt)
         name = str(persona.get('name') or '').strip()
-        if name:
+        named_pattern = r'\b(?:named|your\s+name\s+is)\s+' + re.escape(name) + r'\b'
+        if name and not re.search(named_pattern, master_prompt, re.IGNORECASE):
             lines.append(f'Your name is {name}.')
-        if persona.get('language'):
-            lines.append(f'Preferred language: {persona["language"]}.')
+        if persona.get('age') is not None:
+            lines.append(f'Configured age: {persona["age"]}. Use only if relevant.')
+        language = str(persona.get('language') or '').strip()
+        language_pattern = (r'\b(?:preferred\s+language\s*(?:is|:)?|'
+                            r'(?:answer|respond|speak)\s+(?:in|using))\s*'
+                            + re.escape(language) + r'\b')
+        if language and not re.search(language_pattern, master_prompt, re.IGNORECASE):
+            lines.append(f'Preferred language: {language}.')
         company = persona.get('company') or {}
         facts = [f for f in (company.get('facts') or []) if str(f).strip()]
         if any(str(company.get(k) or '').strip() for k in
-               ('name', 'role', 'join_link', 'platform_link', 'notes')) or facts:
+               ('name', 'role', 'join_link', 'platform_link', 'end_goal', 'notes')) or facts:
             lines.append('\n# Configured organisation (only use these facts)')
             for key, label in (('name', 'Name'), ('role', 'About'),
                                ('join_link', 'Join link'),
                                ('platform_link', 'Platform link'),
+                               ('end_goal', 'End goal'),
                                ('notes', 'Notes')):
                 value = str(company.get(key) or '').strip()
                 if value:
@@ -233,7 +256,34 @@ class PersonaStore:
                 lines.append(f'- Group notes: {group["notes"]}')
             if (group or {}).get('name'):
                 lines.append(f'- Group/business name: {group["name"]}')
-        lines.append(f'- Keep emojis to at most {behaviour.get("max_emojis", 1)}.')
+        quality = behaviour.get('quality') or {}
+        behavior_emoji_limit = int(behaviour.get('max_emojis', 1))
+        if quality.get('enabled'):
+            quality_emoji_limit = int(quality.get('max_emojis', behavior_emoji_limit))
+            emoji_limit = min(behavior_emoji_limit, quality_emoji_limit)
+        else:
+            emoji_limit = behavior_emoji_limit
+        lines.append(f'- Keep emojis to at most {emoji_limit}.')
+        if behaviour.get('ignore_bots'):
+            lines.append('- Do not respond to messages from bots.')
+        if behaviour.get('ignore_stickers'):
+            lines.append('- Do not respond to sticker-only messages.')
+        if behaviour.get('ignore_link_only'):
+            lines.append('- Do not respond to messages containing only links.')
+        if behaviour.get('ignore_acknowledgements') and behaviour.get('acknowledgements'):
+            lines.append('- Treat these short acknowledgements as non-questions: '
+                         + ', '.join(map(str, behaviour['acknowledgements'])) + '.')
+        if behaviour.get('ignore_endings') and behaviour.get('endings'):
+            lines.append('- Treat these conversation endings as non-questions: '
+                         + ', '.join(map(str, behaviour['endings'])) + '.')
+        if quality.get('enabled'):
+            if quality.get('strip_markdown_tables'):
+                lines.append('- Avoid Markdown tables; use readable lists instead.')
+            if quality.get('max_characters'):
+                lines.append(f'- Keep replies under {quality["max_characters"]} characters when practical.')
+        if persona.get('fallback'):
+            lines.append('- If no configured facts or reliable knowledge answer the question, use this fallback: '
+                         + str(persona['fallback']).strip())
 
         if scope == 'private':
             lines.append('\n# Personal chat')
@@ -242,6 +292,8 @@ class PersonaStore:
                 lines.append('- Reply naturally in Hinglish when the user does.')
             if personal.get('learning_from_corrections'):
                 lines.append('- Learn from user corrections and remember them.')
+            if not personal.get('personalised_replies', True):
+                lines.append('- Keep replies generic; do not personalize them using user details.')
             if personal.get('no_group_join_pressure'):
                 lines.append('- Never pressure the user to join a group.')
             if full_memory:
@@ -306,7 +358,12 @@ class PersonaStore:
         if quality.get('strip_markdown_tables'):
             out = re.sub(r'^\s*\|.*\|\s*$', '', out, flags=re.MULTILINE)
             out = re.sub(r'\n{3,}', '\n\n', out)
-        limit = int(quality.get('max_emojis', behaviour.get('max_emojis', 1)) or 0)
+        behavior_limit = int(behaviour.get('max_emojis', 1))
+        if quality.get('enabled', True):
+            limit = min(behavior_limit,
+                        int(quality.get('max_emojis', behavior_limit)))
+        else:
+            limit = behavior_limit
         if limit >= 0:
             out = _limit_emojis(out, limit)
         max_chars = int(quality.get('max_characters') or 0)

@@ -11,6 +11,7 @@ from telegram.error import InvalidToken
 from sirchatalot import app as app_module
 from sirchatalot.app import ConnectionWatchdog, build_application
 from sirchatalot.config import TelegramConfig, TelegramNetworkConfig
+from sirchatalot.dashboard import load_overrides, save_overrides
 from sirchatalot.health import check_heartbeat, write_heartbeat
 from tests.conftest import make_config
 
@@ -162,15 +163,39 @@ def test_build_application_applies_network_settings(db):
     assert str(get_updates_request._client_kwargs['proxy']) == 'http://proxy:3128'
 
 
-async def test_post_init_starts_and_post_shutdown_stops_the_watchdog(db, tmp_path):
+async def test_post_init_starts_and_post_shutdown_stops_the_watchdog(
+        db, tmp_path, monkeypatch):
+    await db.set_setting('persona', {
+        'name': 'Mongo identity', 'master_prompt': 'Saved Mongo prompt',
+        'styles': {'Mongo style': {'description': 'Saved',
+                                   'system_message': 'Saved style instruction'}},
+    })
+    await db.set_style(42, 'Mongo style')
+    await save_overrides(db, {'chat': {'system_message': 'Legacy prompt',
+                                       'keep_recent_messages': 6}})
     cfg = make_config(telegram={'token': '123456:test-token'})
     watchdog = ConnectionWatchdog(cfg.telegram.network, path=str(tmp_path / 'heartbeat'))
     application = build_application(cfg, db, watchdog)
+
+    async def fake_set_my_commands(bot, commands):
+        return None
+
+    # Startup tests use a fake bot token and must not wait on Telegram's network.
+    monkeypatch.setattr(type(application.bot), 'set_my_commands',
+                        fake_set_my_commands)
 
     await application.post_init(application)
     assert watchdog._task is not None and not watchdog._task.done()
     assert check_heartbeat(watchdog.path, max_age=300)[0] == 0
     assert application.bot_data['services'] is not None
+    persona = await application.bot_data['services'].persona.get_persona()
+    assert persona['name'] == 'Mongo identity'
+    assert persona['master_prompt'] == 'Saved Mongo prompt'
+    assert persona['styles']['Mongo style']['system_message'] == 'Saved style instruction'
+    assert await db.get_style(42) == 'Mongo style'
+    assert cfg.chat.keep_recent_messages == 6
+    saved_overrides = await load_overrides(db)
+    assert 'system_message' not in saved_overrides.get('chat', {})
 
     await application.post_shutdown(application)
     assert watchdog._task is None
@@ -205,6 +230,20 @@ def run_with_outcomes(monkeypatch, outcomes, watchdog_restarts=()):
     monkeypatch.setattr(app_module, 'load_config', lambda *a, **kw: make_config())
     monkeypatch.setattr(app_module.time, 'sleep', lambda seconds: None)
     monkeypatch.setattr(app_module, 'setup_logging', lambda level: None)
+
+    class FakeRunDatabase:
+        async def connect(self):
+            return None
+
+        async def get_meta(self, key):
+            return None
+
+        async def close(self):
+            return None
+
+    # load_config in another test may have populated MONGODB_URI from .env.
+    # Supervisor tests must not connect to the user's Atlas cluster.
+    monkeypatch.setattr(app_module, 'Database', FakeRunDatabase)
     app_module.run()
     return built
 

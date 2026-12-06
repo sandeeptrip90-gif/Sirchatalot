@@ -100,6 +100,88 @@ async def test_api_is_directly_accessible(client):
     assert data['authenticated'] is True
 
 
+async def test_prompt_preview_returns_only_valid_partial_settings(client, dashboard,
+                                                                  monkeypatch):
+    server, db, _ = dashboard
+    service = server._services()
+    persona = server._persona_store()
+    await persona.save_persona({'company': {'name': 'Existing Co'},
+                                'styles': {'Warm': {'description': 'Warm',
+                                                    'system_message': 'Be warm.'}}})
+    await persona.save_behaviour({'quality': {'max_characters': 1200}})
+
+    class Result:
+        message = {'content': '```json\n{"patch":{"persona":{"company":{"notes":"Weekday support"},"styles":{"Warm":{"system_message":"Use an especially warm tone."}}},"behaviour":{"max_emojis":2},"runtime":{"style":"Warm"}}}\n```'}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Company notes are Weekday support; use two emojis.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch'] == {
+        'persona': {'company': {'notes': 'Weekday support'},
+                    'styles': {'Warm': {'system_message': 'Use an especially warm tone.'}}},
+        'behaviour': {'max_emojis': 2},
+        'runtime': {'style': 'Warm'},
+    }
+
+    status, runtime = await jpost(client, '/api/behaviour', preview['patch']['runtime'],
+                                  headers=headers())
+    assert status == 200
+    assert runtime['system_message'] == (await persona.get_persona())['master_prompt']
+    assert (await db.collection('users').find_one({'_id': ADMIN_CHAT_USER_ID}))['style_name'] == 'Warm'
+
+    status, saved = await jpost(client, '/api/persona',
+                                {k: v for k, v in preview['patch'].items() if k != 'runtime'},
+                                headers=headers())
+    assert status == 200
+    assert saved['persona']['company']['name'] == 'Existing Co'
+    assert saved['persona']['company']['notes'] == 'Weekday support'
+    assert saved['persona']['styles']['Warm']['description'] == 'Warm'
+    assert saved['persona']['styles']['Warm']['system_message'] == 'Use an especially warm tone.'
+    assert saved['behaviour']['max_emojis'] == 2
+    assert saved['behaviour']['quality']['max_characters'] == 1200
+    assert await db.get_setting('persona')
+
+
+async def test_style_definitions_can_be_edited_and_renamed_without_losing_assignments(
+        client, dashboard):
+    server, db, _ = dashboard
+    persona = server._persona_store()
+    await persona.save_persona({'styles': {
+        'Warm': {'description': 'Warm', 'system_message': 'Use warmth.'},
+        'Formal': {'description': 'Formal', 'system_message': 'Be formal.'},
+    }})
+    await db.set_style(27, 'Formal')
+    await db.set_style(ADMIN_CHAT_USER_ID, 'Formal')
+
+    status, saved = await jpost(client, '/api/persona', {
+        'persona': {'styles': {
+            'Warm': {'description': 'Friendly', 'system_message': 'Use warmth.'},
+            'Formal': None,
+            'Professional': {'description': 'Professional',
+                             'system_message': 'Be clear and professional.'},
+        }},
+        'style_renames': {'Formal': 'Professional'},
+    }, headers=headers())
+
+    assert status == 200
+    assert saved['persona']['styles']['Warm']['description'] == 'Friendly'
+    assert saved['persona']['styles']['Warm']['system_message'] == 'Use warmth.'
+    assert 'Formal' not in saved['persona']['styles']
+    assert await db.get_style(27) == 'Professional'
+    assert await db.get_style(ADMIN_CHAT_USER_ID) == 'Professional'
+    _, runtime = await jget(client, '/api/behaviour', headers=headers())
+    assert runtime['styles']['Professional']['system_message'] == 'Be clear and professional.'
+
+
 async def test_status_and_config_are_real(client):
     _, status = await jget(client, '/api/status', headers=headers())
     assert status['bot_online'] is True
@@ -207,7 +289,7 @@ async def test_settings_persist_in_database(client, dashboard):
         'system_message': 'You are a librarian.', 'style': None,
     }, headers=headers())
     assert data['system_message'] == 'You are a librarian.'
-    assert cfg.chat.system_message == 'You are a librarian.'
+    assert (await db.get_setting('persona'))['master_prompt'] == 'You are a librarian.'
 
     await jpost(client, '/api/rate-limits',
                 {'window_seconds': 99, 'general_limit': 3}, headers=headers())
@@ -217,7 +299,7 @@ async def test_settings_persist_in_database(client, dashboard):
         files={'embeddings': {'api_key': 'k', 'model': 'm'}},
         rate_limit={'window_seconds': 3600, 'general_limit': 10})
     await apply_overrides(cfg2, db)
-    assert cfg2.chat.system_message == 'You are a librarian.'
+    assert cfg2.chat.system_message != 'You are a librarian.'
     assert cfg2.rate_limit.window_seconds == 99
 
     _, stats = await jget(client, '/api/statistics', headers=headers())

@@ -65,11 +65,17 @@ The command menu is registered in Telegram automatically at startup.
 
 `python main.py` starts **one process**: the Telegram long-polling bot and an
 aiohttp server on the same port (`PORT` on Render, otherwise
-`SIRCHATALOT_HEALTH_PORT`, default 8080), bound to `0.0.0.0`. It serves:
+`SIRCHATALOT_HEALTH_PORT`, default 8090), bound to `0.0.0.0`. It serves:
 
 - `/` — the single-file Neo-Brutalist dashboard (`dashboard.html`, inline CSS/JS);
 - `/api/*` — JSON endpoints backed by the existing services;
 - `/health` — 200 only when MongoDB answers ping, otherwise 503.
+
+Telegram token and Admin ID can be saved or edited in the dashboard's Telegram
+Configuration panel. The token is persisted with MongoDB dashboard settings,
+never returned by the API, and a token change restarts polling to apply it.
+`MONGODB_URI` remains required to connect to MongoDB; a token already saved in
+MongoDB can be used without `TELEGRAM_TOKEN` in the local environment file.
 
 Open `http://<host>:<port>/` — the dashboard opens directly with **no token or
 login form**. Every `/api/*` route is likewise open, so expose the port only on
@@ -126,7 +132,7 @@ only things that need local disk. Configuration comes from environment variables
 | `MONGODB_VECTOR_SEARCH` | no | `auto` | `auto` = use Atlas Vector Search if available, else cosine fallback; `on` = require it; `off` = always cosine |
 | `MONGODB_VECTOR_INDEX` | no | `sirchatalot_vector_index` | Name of the Atlas Vector Search index on `sirchatalot_rag_chunks` |
 | `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | no | `10000` | Startup connection/ping timeout |
-| `SIRCHATALOT_HEALTH_PORT` / `PORT` | no | `8080` | Port for the HTTP dashboard, `/api/*` and `/health` |
+| `SIRCHATALOT_HEALTH_PORT` / `PORT` | no | `8090` | Port for the HTTP dashboard, `/api/*` and `/health` |
 | `SIRCHATALOT_HEALTH_HOST` | no | `0.0.0.0` | Bind host for that port |
 | Dashboard login | — | none | The control center opens directly; protect the port with your network/proxy |
 

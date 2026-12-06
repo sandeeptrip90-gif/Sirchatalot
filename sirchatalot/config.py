@@ -58,6 +58,7 @@ class TelegramConfig(StrictModel):
     banlist_enabled: bool = False
     reply_to_message: bool = False
     admin_id: int | None = None   # gets error notifications when set
+    admin_ids: list[int] = []
     network: TelegramNetworkConfig = TelegramNetworkConfig()
 
 
@@ -160,7 +161,7 @@ class AudioConfig(StrictModel):
 
 
 class WebSearchConfig(StrictModel):
-    provider: str = 'google'          # google | searxng | tavily | brave | duckduckgo
+    provider: str = 'duckduckgo'      # google | searxng | tavily | brave | duckduckgo | bing-rss
     api_key: str | None = None        # google, tavily, brave
     cse_id: str | None = None         # google
     url: str | None = None            # searxng instance base URL
@@ -169,7 +170,7 @@ class WebSearchConfig(StrictModel):
     @field_validator('provider')
     @classmethod
     def _known_provider(cls, v):
-        if v.lower() not in ('google', 'searxng', 'tavily', 'brave', 'duckduckgo'):
+        if v.lower() not in ('google', 'searxng', 'tavily', 'brave', 'duckduckgo', 'bing-rss'):
             raise ValueError(f'unknown web search provider: {v}')
         return v.lower()
 
@@ -383,6 +384,11 @@ def load_config(path: str | None = None) -> AppConfig:
             loc = '.'.join(str(p) for p in err['loc']) or '<root>'
             lines.append(f'  - {loc}: {err["msg"]}')
         raise ConfigError('\n'.join(lines)) from None
+    # A bot token can be loaded from MongoDB dashboard settings before PTB's
+    # Bot is constructed. Keep an unresolved env placeholder empty so saved
+    # dashboard credentials work without TELEGRAM_TOKEN in the environment.
+    if cfg.telegram.token.strip() == '${TELEGRAM_TOKEN}':
+        cfg.telegram.token = ''
     # The OpenAI client refuses empty API keys. A placeholder lets the bot boot
     # (and the dashboard API key field can replace it at runtime).
     for spec in cfg.models:

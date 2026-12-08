@@ -9,7 +9,7 @@ import tempfile
 
 import aiofiles
 import docx
-import fitz  # PyMuPDF
+import pymupdf as fitz  # PyMuPDF
 import pptx
 
 from sirchatalot.logging_setup import get_logger

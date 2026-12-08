@@ -121,5 +121,35 @@ class ToolRegistry:
 
 registry = ToolRegistry()
 
-# importing the modules registers their tools
-from sirchatalot.tools import image_gen, memory_tool, rag_search, web  # noqa: E402,F401
+_tools_loaded = False
+
+
+def _ensure_tools_loaded() -> None:
+    '''Lazy-load tool modules to avoid side effects at import time.'''
+    global _tools_loaded
+    if not _tools_loaded:
+        # importing the modules registers their tools via @registry.register decorators
+        from sirchatalot.tools import image_gen, memory_tool, rag_search, web  # noqa: F401
+        _tools_loaded = True
+
+
+# Patch the registry methods to ensure tools are loaded first
+_original_enabled_schemas = registry.enabled_schemas
+_original_dispatch = registry.dispatch
+_original_groups = registry.groups
+
+def _enabled_schemas_with_load(ctx: ToolContext) -> list[dict]:
+    _ensure_tools_loaded()
+    return _original_enabled_schemas(ctx)
+
+async def _dispatch_with_load(ctx: ToolContext, name: str, arguments_json: str) -> ToolResult:
+    _ensure_tools_loaded()
+    return await _original_dispatch(ctx, name, arguments_json)
+
+def _groups_with_load(ctx: ToolContext) -> list[str]:
+    _ensure_tools_loaded()
+    return _original_groups(ctx)
+
+registry.enabled_schemas = _enabled_schemas_with_load  # type: ignore[assignment]
+registry.dispatch = _dispatch_with_load  # type: ignore[assignment]
+registry.groups = _groups_with_load  # type: ignore[assignment]

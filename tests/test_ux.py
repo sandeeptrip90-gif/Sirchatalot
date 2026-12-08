@@ -6,6 +6,7 @@ from sirchatalot.config import UrlOpenConfig, WebSearchConfig
 from sirchatalot.tg.utils import SOURCE_CHUNK_LENGTH, split_for_telegram
 from sirchatalot.tools.web import (
     BraveSearch,
+    DuckDuckGoSearch,
     GoogleSearch,
     SearxngSearch,
     TavilySearch,
@@ -110,6 +111,9 @@ def test_search_factory_and_validation():
         WebSearchConfig(provider='brave')
     with pytest.raises(Exception, match='unknown'):
         WebSearchConfig(provider='bing', api_key='k')
+    assert isinstance(make_search_engine(WebSearchConfig(provider='bing-rss')),
+                      DuckDuckGoSearch)
+    assert WebSearchConfig(provider='bing-rss').provider == 'duckduckgo'
 
 
 def test_search_parsers():
@@ -127,6 +131,62 @@ def test_search_parsers():
         {'title': 't', 'url': 'l', 'description': 's'}]}}) == \
         [{'title': 't', 'link': 'l', 'snippet': 's'}]
     assert brave._parse({}) == []
+
+
+async def test_tavily_is_used_as_fallback_when_key_is_configured(monkeypatch):
+    calls = []
+
+    async def ddg_no_results(self, query):
+        calls.append('duckduckgo')
+        return []
+
+    async def tavily_results(self, query):
+        calls.append(('tavily', self.cfg.api_key))
+        return [{'title': 'Gold rates in India',
+                 'link': 'https://example.test/gold',
+                 'snippet': 'Current gold rates across India'}]
+
+    monkeypatch.setenv('TAVILY_API_KEY', 'test-key')
+    monkeypatch.setattr(DuckDuckGoSearch, '_search_once', ddg_no_results)
+    monkeypatch.setattr(TavilySearch, '_search_once', tavily_results)
+    search = make_search_engine(WebSearchConfig(provider='duckduckgo', results=2))
+
+    assert await search.search('gold rate India') == [
+        {'title': 'Gold rates in India', 'link': 'https://example.test/gold',
+         'snippet': 'Current gold rates across India'}]
+    assert 'duckduckgo' in calls
+    assert ('tavily', 'test-key') in calls
+
+
+async def test_tavily_fallback_is_not_attempted_without_key(monkeypatch):
+    tavily_calls = []
+
+    async def ddg_results(self, query):
+        return [{'title': 'Gold rates India', 'link': 'https://example.test/gold',
+                 'snippet': 'Current gold rate information'}]
+
+    async def tavily_results(self, query):
+        tavily_calls.append(query)
+        return []
+
+    monkeypatch.delenv('TAVILY_API_KEY', raising=False)
+    monkeypatch.setattr(DuckDuckGoSearch, '_search_once', ddg_results)
+    monkeypatch.setattr(TavilySearch, '_search_once', tavily_results)
+    search = make_search_engine(WebSearchConfig(provider='duckduckgo', results=2))
+
+    assert await search.search('gold rate India')
+    assert tavily_calls == []
+
+
+def test_search_relevance_rejects_generic_news_for_weather_query():
+    from sirchatalot.tools.web import _relevant_search_results
+
+    irrelevant = [{'title': "Latest news: today's top headlines",
+                   'link': 'https://example.test/news', 'snippet': 'Top stories'}]
+    relevant = [{'title': 'Delhi weather forecast today',
+                 'link': 'https://example.test/weather', 'snippet': 'Weather in Delhi'}]
+    assert _relevant_search_results('latest weather New Delhi today', irrelevant) == []
+    assert _relevant_search_results('latest weather New Delhi today', relevant) == relevant
 
 
 def test_url_open_config_jina_defaults():

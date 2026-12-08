@@ -720,11 +720,22 @@ async function showTools(){
   }catch(e){}
 }
 async function showWeb(){
-  setPanel('Web Search',`<h3>Configured provider</h3><div id="webInfo">Loading…</div>
+  setPanel('Web Search',`<h3>Search engines</h3><div id="webEngines">Loading…</div>
+    <div class="hint">DuckDuckGo works without a key. Tavily requires TAVILY_API_KEY.</div>
+    <div id="tavilyKeyArea"></div>
+    <div class="divider"></div><h3>Search configuration</h3><div id="webInfo">Loading…</div>
     ${field('Test query','<input id="webQuery" placeholder="Search the web...">')}
     <button class="btn red wide" data-action="web-search">SEARCH</button><div id="webResults"></div>`);
   try{ const d=await api('/api/config');
-    $('#webInfo').innerHTML=d.web?kv('Provider',d.web.search.provider)+kv('Results',d.web.search.results)+kv('URL opening',d.web.url_open?'enabled':'disabled'):'<div class="empty">Web features are disabled</div>';
+    const engines=d.search_engines||{duckduckgo:true,tavily:false};
+    $('#webEngines').innerHTML=['duckduckgo','tavily'].map(name=>{
+      const label=name==='duckduckgo'?'DuckDuckGo':'Tavily';
+      const ready=name!=='tavily'||d.tavily_configured;
+      const state=engines[name]&&ready;
+      return `<div class="list-item"><label class="row"><input type="checkbox" data-web-engine="${name}" ${state?'checked':''} ${ready?'':'disabled'}> <span>${label}</span></label><span class="badge ${ready?'':'red'}">${ready?(state?'On':'Off'):'API key required'}</span></div>`;
+    }).join('');
+    $('#tavilyKeyArea').innerHTML=`${field('Tavily API key','<input id="tavilyApiKey" type="password" autocomplete="new-password" placeholder="Paste Tavily API key">')}<button type="button" class="btn wide" data-action="tavily-key-save">SAVE TAVILY KEY</button><div class="hint">${d.tavily_configured?'A key is saved. Paste a new key to replace it.':'No key saved.'}</div>`;
+    $('#webInfo').innerHTML=d.web?kv('Configured provider',d.web.search.provider)+kv('Results',d.web.search.results)+kv('URL opening',d.web.url_open&&d.web.url_open.enabled?'enabled':'disabled'):'<div class="empty">Web search uses the enabled engines above</div>';
   }catch(e){}
 }
 async function showImage(){
@@ -1243,6 +1254,8 @@ document.addEventListener('click', async (ev)=>{
     if(a==='web-search'){ const q=$('#webQuery').value.trim(); if(!q) return;
       const d=await post('/api/web-search',{query:q});
       $('#webResults').innerHTML=d.results.length?d.results.map(r=>`<div class="list-item" style="display:block"><a href="${esc(r.link)}" target="_blank" rel="noopener"><b>${esc(r.title)}</b></a><div class="hint">${esc(r.snippet)}</div></div>`).join(''):'<div class="empty">No results</div>'; return; }
+    if(a==='tavily-key-save'){ const api_key=$('#tavilyApiKey').value.trim(); if(!api_key) return toast('Enter a Tavily API key',true);
+      await post('/api/web-search',{action:'save_tavily_key',api_key}); toast('Tavily API key saved'); await showWeb(); return; }
     if(a==='telegram-admin-add'){
       const raw=$('#tgAdminNew').value.trim(), id=Number(raw);
       if(!/^\d+$/.test(raw)||!Number.isSafeInteger(id)||id<=0){ toast('Enter a valid positive Telegram user ID',true); return; }
@@ -1304,6 +1317,10 @@ document.addEventListener('change', async (ev)=>{
       await post('/api/commands/'+encodeURIComponent(name),{enabled:t.checked});
       toast('Command '+(t.checked?'enabled':'disabled')); cmdSelected=name; await showCommands(); }
     else if(t.matches('[data-tool]')){ await post('/api/tools',{name:t.dataset.tool,enabled:t.checked}); toast('Tool updated'); }
+    else if(t.matches('[data-web-engine]')){
+      const engines=Object.fromEntries($$('[data-web-engine]').map(input=>[input.dataset.webEngine,input.checked]));
+      await post('/api/web-search',{action:'save_engines',engines});
+      toast('Web search engines updated'); await showWeb(); }
     else if(t.id==='memFilter' && selectedUser){ const d=await api('/api/users/'+encodeURIComponent(selectedUser));
       $('#userMemoryList').innerHTML=memoryRows(d.user.memories,t.value,selectedUser); }
     else if(t.id==='fileInput' && t.files && t.files[0]){
@@ -1349,7 +1366,7 @@ async function loadChatToggles(){
     const rag=d.tools.filter(t=>ragNames.includes(t.name));
     const other=d.tools.filter(t=>!ragNames.includes(t.name));
     $('#chatRag').checked=rag.length>0&&rag.every(t=>t.enabled);
-    $('#chatTools').checked=other.length>0&&other.some(t=>t.enabled);
+    $('#chatTools').checked=other.length>0&&other.every(t=>t.enabled);
   }catch(e){ toast(e.message,true); }
 }
 $('#chatRag').addEventListener('change',applyChatToggles);

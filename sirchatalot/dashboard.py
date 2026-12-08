@@ -38,7 +38,7 @@ from sirchatalot.persona import (DEFAULT_BEHAVIOUR, DEFAULT_LEARNING,
 
 logger = get_logger('dashboard')
 
-ADMIN_CHAT_USER_ID = 0        # reserved: never a real Telegram user id
+ADMIN_CHAT_USER_ID = -999        # reserved: never a real Telegram user id (negative = test/dashboard)
 OVERRIDES_KEY = 'dashboard_overrides'
 DEFAULT_DASHBOARD_PATH = Path(__file__).resolve().parent.parent / 'dashboard.html'
 LOG_PATH = './logs/sirchatalot.log'
@@ -252,7 +252,8 @@ class DashboardServer:
         ids |= await self._ids_from('chat_history')
         ids |= await self._ids_from('stats')
         ids |= await self._ids_from('memories', 'user_id')
-        return {i for i in ids if i.isdigit() and i != str(ADMIN_CHAT_USER_ID)}
+        # Filter to positive numeric IDs only (real Telegram users)
+        return {i for i in ids if i.isdigit() and int(i) > 0}
 
     async def _overrides_update(self, **changes):
         data = await load_overrides(self.db)
@@ -338,12 +339,21 @@ class DashboardServer:
     async def config(self, request):
         from sirchatalot.app import bot_commands
         from sirchatalot.config import WebSearchConfig
+        from sirchatalot.tools.web import search_engine_settings, tavily_api_key
         persona = await self._persona_store().get_persona()
+        search_cfg = (self.cfg.web.search if self.cfg.web and self.cfg.web.search
+                      else WebSearchConfig(provider='duckduckgo'))
+        saved_search_engines = await self.db.get_setting('web_search_engines')
+        tavily_configured = bool(tavily_api_key(search_cfg) or
+                                 (saved_search_engines or {}).get('tavily_api_key'))
+        web_config = self.cfg.web.model_dump() if self.cfg.web else {}
+        web_config['search'] = search_cfg.model_dump()
+        web_config.setdefault('url_open', None)
         return self._ok(
             default_model=self.cfg.default_model,
             fallback_chain=self.cfg.fallback_chain,
             chat={
-                'system_message': persona.get('master_prompt') or '',
+                'master_prompt': persona.get('master_prompt') or '',
                 'summarize_too_long': self.cfg.chat.summarize_too_long,
                 'compact_threshold': self.cfg.chat.compact_threshold,
                 'keep_recent_messages': self.cfg.chat.keep_recent_messages,
@@ -357,10 +367,10 @@ class DashboardServer:
             memory=(self.cfg.memory.model_dump() if self.cfg.memory else None),
             rate_limit=(self.cfg.rate_limit.model_dump() if self.cfg.rate_limit
                         else None),
-            web=(self.cfg.web.model_dump() if self.cfg.web else {
-                'search': WebSearchConfig(provider='bing-rss').model_dump(),
-                'url_open': None,
-            }),
+            web=web_config,
+            search_engines=search_engine_settings(
+                saved_search_engines, tavily_available=tavily_configured),
+            tavily_configured=tavily_configured,
             telegram={
                 'token_tail': self.cfg.telegram.token[-4:] if self.cfg.telegram.token else '',
                 'access_codes': len(self.cfg.telegram.access_codes),
@@ -398,7 +408,7 @@ class DashboardServer:
 
     async def user_detail(self, request):
         uid = request.match_info['uid']
-        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+        if not uid.isdigit() or int(uid) <= 0:
             return self._fail('Invalid user id')
         profile = await self.db.collection('users').find_one({'_id': int(uid)})
         history = await self.db.get_history(int(uid)) or []
@@ -420,7 +430,7 @@ class DashboardServer:
     async def user_file(self, request):
         uid = request.match_info['uid']
         filename = request.match_info['filename']
-        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+        if not uid.isdigit() or int(uid) <= 0:
             return self._fail('Invalid user id')
         files = await self.db.list_files(uid)
         if not any(item.get('filename') == filename for item in files):
@@ -439,7 +449,7 @@ class DashboardServer:
 
     async def user_message(self, request):
         uid = request.match_info['uid']
-        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+        if not uid.isdigit() or int(uid) <= 0:
             return self._fail('Invalid user id')
         body = await self._json(request)
         message = str(body.get('message', '')).strip()
@@ -481,14 +491,14 @@ class DashboardServer:
 
     async def user_delete_history(self, request):
         uid = request.match_info['uid']
-        if not uid.isdigit():
+        if not uid.isdigit() or int(uid) <= 0:
             return self._fail('Invalid user id')
         deleted = await self.db.delete_history(int(uid))
         return self._ok(deleted=deleted)
 
     async def user_memories(self, request):
         uid = request.match_info['uid']
-        if not uid.isdigit() or int(uid) == ADMIN_CHAT_USER_ID:
+        if not uid.isdigit() or int(uid) <= 0:
             return self._fail('Invalid user id')
         user_id = int(uid)
         mid = request.match_info.get('mid')
@@ -750,7 +760,7 @@ class DashboardServer:
         # the dashboard must never display it as an active persona prompt.
         chat.pop('system_message', None)
         return self._ok(
-            system_message=persona.get('master_prompt') or '',
+            master_prompt=persona.get('master_prompt') or '',
             chat=chat,
             styles=persona.get('styles') or {},
             admin_style=profile.get('style_name'),
@@ -758,7 +768,10 @@ class DashboardServer:
 
     async def behaviour_save(self, request):
         body = await self._json(request)
-        if 'system_message' in body:
+        if 'master_prompt' in body:
+            message = str(body['master_prompt']).strip()
+            await self._persona_store().save_persona({'master_prompt': message})
+        elif 'system_message' in body:  # backward compatibility
             message = str(body['system_message']).strip()
             await self._persona_store().save_persona({'master_prompt': message})
         for key in ('summarize_too_long', 'compact_threshold', 'keep_recent_messages',
@@ -775,7 +788,7 @@ class DashboardServer:
                 return self._fail('Unknown style')
             await self.db.set_style(ADMIN_CHAT_USER_ID, style)
         persona = await self._persona_store().get_persona()
-        return self._ok(system_message=persona.get('master_prompt') or '')
+        return self._ok(master_prompt=persona.get('master_prompt') or '')
 
     async def features(self, request):
         return self._ok(features={
@@ -970,7 +983,8 @@ class DashboardServer:
         if services is None or services.chat.memory is None:
             return self._fail('Memory is not enabled')
         uid = request.query.get('user_id', str(ADMIN_CHAT_USER_ID))
-        if not uid.isdigit():
+        # Allow negative IDs for dashboard/admin users
+        if not (uid.lstrip('-').isdigit()):
             return self._fail('Invalid user id')
         uid = int(uid)
         if request.method == 'GET':
@@ -987,6 +1001,9 @@ class DashboardServer:
         if services is None or services.chat.memory is None:
             return self._fail('Memory is not enabled')
         uid = request.query.get('user_id', str(ADMIN_CHAT_USER_ID))
+        if not (uid.lstrip('-').isdigit()):
+            return self._fail('Invalid user id')
+        uid = int(uid)
         body = await self._json(request)
         if body.get('all'):
             return self._ok(deleted=await services.chat.memory.clear(int(uid)))
@@ -1027,7 +1044,7 @@ class DashboardServer:
         if kind not in ('whitelist', 'banlist'):
             return self._fail('Invalid list')
         uid = str(body.get('user_id', '')).strip()
-        if not uid.isdigit():
+        if not uid.isdigit() or int(uid) <= 0:
             return self._fail('A numeric Telegram user id is required')
         if body.get('remove'):
             ids = await self.db.get_id_set(kind)
@@ -1037,6 +1054,16 @@ class DashboardServer:
             await self.db.add_to_id_set(kind, uid)
         return self._ok(kind=kind,
                         ids=sorted(await self.db.get_id_set(kind)))
+
+    async def web_search_history(self, request):
+        '''Get web search history for a user.'''
+        uid = request.query.get('user_id')
+        if not uid or not uid.lstrip('-').isdigit():
+            return self._fail('Valid user_id query parameter required')
+        user_id = int(uid)
+        limit = int(request.query.get('limit', '50'))
+        history = await self.db.get_web_search_history(user_id, limit)
+        return self._ok(history=history)
 
     # ---- persona / behaviour / learning / personal chat ----
 
@@ -1505,14 +1532,45 @@ class DashboardServer:
         return self._ok(files=files)
 
     async def web_search(self, request):
+        body = await self._json(request)
+        if body.get('action') == 'save_tavily_key':
+            key = str(body.get('api_key') or '').strip()
+            if not key:
+                return self._fail('Tavily API key is required')
+            saved = await self.db.get_setting('web_search_engines') or {}
+            saved['tavily_api_key'] = key
+            await self.db.set_setting('web_search_engines', saved)
+            return self._ok(tavily_configured=True)
+        if body.get('action') == 'save_engines':
+            from sirchatalot.tools.web import tavily_api_key
+            engines = body.get('engines')
+            if not isinstance(engines, dict) or any(
+                    type(engines.get(name)) is not bool
+                    for name in ('duckduckgo', 'tavily')):
+                return self._fail('Choose on/off values for both search engines')
+            services = self._services()
+            engine = services.web_search if services is not None else None
+            saved_settings = await self.db.get_setting('web_search_engines') or {}
+            tavily_configured = bool(saved_settings.get('tavily_api_key') or tavily_api_key(
+                getattr(engine, 'cfg', None) or
+                (self.cfg.web.search if self.cfg.web else None)))
+            if engines['tavily'] and not tavily_configured:
+                return self._fail('Configure TAVILY_API_KEY before enabling Tavily')
+            saved = {'duckduckgo': engines['duckduckgo'],
+                     'tavily': engines['tavily'],
+                     'tavily_api_key': saved_settings.get('tavily_api_key')}
+            await self.db.set_setting('web_search_engines', saved)
+            return self._ok(engines=saved,
+                            tavily_configured=tavily_configured)
+
         services = self._services()
         web_search = services.web_search if services is not None else None
         if web_search is None:
             from sirchatalot.tools.web import make_search_engine
             from sirchatalot.config import WebSearchConfig
-            web_search = make_search_engine(WebSearchConfig(provider='bing-rss'),
+            web_search = make_search_engine(WebSearchConfig(provider='duckduckgo'),
                                             proxy=self.cfg.proxies.search)
-        body = await self._json(request)
+            web_search.settings_store = self.db
         query = str(body.get('query', '')).strip()
         if not query:
             return self._fail('Query is required')
@@ -1765,6 +1823,7 @@ class DashboardServer:
             ('POST', '/api/schedule', self.schedule),
             ('DELETE', '/api/schedule/{id}', self.schedule_delete),
             ('POST', '/api/web-search', self.web_search),
+            ('GET', '/api/web-search-history', self.web_search_history),
             ('GET', '/api/telegram', self.telegram),
             ('POST', '/api/telegram', self.telegram),
             ('GET', '/api/system', self.system),

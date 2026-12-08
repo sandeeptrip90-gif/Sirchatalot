@@ -57,6 +57,95 @@ async def test_duplicate_across_iterations_cached(db):
     assert calls == ['x']
 
 
+async def test_explicit_web_request_dispatches_search_before_model(db):
+    from sirchatalot.agent import _wants_web_search
+
+    tools = ToolRegistry()
+    queries = []
+
+    class Search:
+        async def search(self, query):
+            queries.append(query)
+            return [{'title': 'Gold rate source', 'link': 'https://example.test',
+                     'snippet': 'Market information'}]
+
+    schema = {'type': 'function', 'function': {
+        'name': 'web_search', 'description': 'search',
+        'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}},
+                       'required': ['query']}}}
+
+    @tools.register(schema, requires='web_search')
+    async def web_search(ctx, query):
+        result = await ctx.web_search.search(query)
+        return ToolResult(for_model=f'Web search results for "{query}": {result}')
+
+    registry = make_registry(db, [text_result('Here is the current gold rate.')])
+    outcome = await run_turn(
+        1, [{'role': 'user', 'content': 'Search the web for current gold rate in India. '
+            'Use web_search and include one source link.'}],
+        registry, tools,
+        ToolContext(user_id=1, user_message='Search the web for current gold rate in India. '
+                    'Use web_search and include one source link.',
+                    web_search=Search()),
+    )
+    assert _wants_web_search('What is the latest gold rate in India?')
+    assert queries == ['current gold rate in India']
+    assert outcome.text == 'Here is the current gold rate.'
+    assert registry.engines['primary'].calls[0]['tools'] is None
+
+
+async def test_forced_search_does_not_retry_after_local_text_tool_marker(db):
+    tools = ToolRegistry()
+    schema = {'type': 'function', 'function': {
+        'name': 'web_search', 'description': 'search',
+        'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}},
+                       'required': ['query']}}}
+
+    @tools.register(schema, requires='web_search')
+    async def web_search(ctx, query):
+        return ToolResult(for_model=(f'Web search results for "{query}":\n'
+                                     'Weather in New Delhi — https://example.test/weather'))
+
+    registry = make_registry(db, [
+        tool_call_result('web_search', {'query': 'weather New Delhi'}),
+        text_result('This second call should not happen.'),
+    ])
+    outcome = await run_turn(
+        1, [{'role': 'user', 'content': 'Search the web for current weather in New Delhi'}],
+        registry, tools,
+        ToolContext(user_id=1, user_message='Search the web for current weather in New Delhi',
+                    web_search=object()),
+    )
+    assert 'could not summarize them reliably' in outcome.text
+    assert 'example.test/weather' in outcome.text
+    assert len(registry.engines['primary'].calls) == 1
+
+
+async def test_failed_search_does_not_reuse_old_turn_results(db):
+    tools = ToolRegistry()
+    schema = {'type': 'function', 'function': {
+        'name': 'web_search', 'description': 'search',
+        'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}},
+                       'required': ['query']}}}
+
+    @tools.register(schema, requires='web_search')
+    async def web_search(ctx, query):
+        return ToolResult(for_model='Error while searching the web')
+
+    registry = make_registry(db, [text_result('')])
+    old_history = [
+        {'role': 'tool', 'tool_call_id': 'old',
+         'content': 'Web search results for an older question: stale data'}]
+    outcome = await run_turn(
+        1, old_history + [{'role': 'user', 'content': 'Search the web for today news'}],
+        registry, tools,
+        ToolContext(user_id=1, user_message='Search the web for today news',
+                    web_search=object()),
+    )
+    assert outcome.text == 'I could not complete a reliable answer. Please try again.'
+    assert 'stale data' not in outcome.text
+
+
 async def test_token_budget_forces_final(db):
     tools, calls = counting_tools()
     registry = make_registry(db, [
@@ -98,6 +187,19 @@ def test_describe_calls_labels():
     text = describe_calls(calls)
     assert 'cats' in text and 'https://x' in text and 'a.pdf' in text
     assert 'srv' in text and 'echo' in text
+
+
+def test_normalize_local_gemma_text_tool_call():
+    from sirchatalot.engine import _normalize_text_tool_calls
+
+    calls = _normalize_text_tool_calls(
+        '<|tool_call>call:web_search{query:<|"|>current gold rate in India<|"|>}'
+        '<tool_call|>'
+    )
+    assert len(calls) == 1
+    assert calls[0]['function']['name'] == 'web_search'
+    assert json.loads(calls[0]['function']['arguments']) == {
+        'query': 'current gold rate in India'}
 
 
 async def test_old_tool_results_truncated(db):

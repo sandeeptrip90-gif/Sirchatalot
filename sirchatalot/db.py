@@ -33,6 +33,77 @@ DEFAULT_DATABASE = 'sirchatalot'
 DEFAULT_COLLECTION_PREFIX = 'sirchatalot_'
 COMMON_USER = 'common'
 
+# Encryption for sensitive MCP server fields (headers, env vars with tokens)
+_ENCRYPTION_KEY: bytes | None = None
+_ENCRYPTION_SALT = b'sirchatalot-mcp-salt-v1'
+
+
+def _get_encryption_key() -> bytes:
+    '''Derive encryption key from environment variable or generate a persistent one.'''
+    global _ENCRYPTION_KEY
+    if _ENCRYPTION_KEY is not None:
+        return _ENCRYPTION_KEY
+    import hashlib
+    import base64
+    # Use a key from environment or derive from MongoDB URI for consistency
+    secret = os.environ.get('MCP_ENCRYPTION_KEY', '')
+    if secret:
+        _ENCRYPTION_KEY = hashlib.sha256(secret.encode()).digest()
+    else:
+        # Fallback: derive from MongoDB URI (which is already secret)
+        uri = os.environ.get('MONGODB_URI', '')
+        _ENCRYPTION_KEY = hashlib.sha256((uri + 'mcp-encryption').encode()).digest()
+    return _ENCRYPTION_KEY
+
+
+def _encrypt_value(value: str) -> str:
+    '''Encrypt a sensitive string value. Returns base64 encoded ciphertext.'''
+    if not value:
+        return value
+    try:
+        from cryptography.fernet import Fernet
+        import base64
+        key = _get_encryption_key()
+        fernet_key = base64.urlsafe_b64encode(key)
+        f = Fernet(fernet_key)
+        return f.encrypt(value.encode()).decode()
+    except Exception:
+        logger.warning('Encryption failed, storing value unencrypted')
+        return value
+
+
+def _decrypt_value(value: str) -> str:
+    '''Decrypt a sensitive string value. Returns plaintext or original if decryption fails.'''
+    if not value:
+        return value
+    try:
+        from cryptography.fernet import Fernet
+        import base64
+        key = _get_encryption_key()
+        fernet_key = base64.urlsafe_b64encode(key)
+        f = Fernet(fernet_key)
+        return f.decrypt(value.encode()).decode()
+    except Exception:
+        return value
+
+
+def _redact_secrets(obj: dict, secret_keys: set[str] | None = None) -> dict:
+    '''Recursively redact sensitive fields from a dictionary for logging/API responses.'''
+    if secret_keys is None:
+        secret_keys = {'headers', 'env', 'api_key', 'token', 'password', 'secret', 'authorization', 'bearer'}
+    result = {}
+    for k, v in obj.items():
+        kl = k.lower()
+        if any(sk in kl for sk in secret_keys):
+            result[k] = '***REDACTED***'
+        elif isinstance(v, dict):
+            result[k] = _redact_secrets(v, secret_keys)
+        elif isinstance(v, list):
+            result[k] = [_redact_secrets(i, secret_keys) if isinstance(i, dict) else i for i in v]
+        else:
+            result[k] = v
+    return result
+
 # Logical names -> collection names inside MONGODB_DATABASE. Every physical name
 # is prefixed, so the bot never writes to a collection that already existed.
 COLLECTIONS = {
@@ -53,6 +124,8 @@ COLLECTIONS = {
     'web_tokens': 'web_tokens',
     'broadcasts': 'broadcasts',
     'scheduled_messages': 'scheduled_messages',
+    'web_search_history': 'web_search_history',
+    'mcp_servers': 'mcp_servers',
 }
 
 # Namespaced ids inside the shared ``settings`` collection. Prefixing keeps the
@@ -200,6 +273,8 @@ class Database:
             ('web_tokens', 'token_hash', True),
             ('broadcasts', 'ts', False),
             ('scheduled_messages', 'enabled', False),
+            ('web_search_history', [('user_id', ASCENDING), ('ts', ASCENDING)], False),
+            ('mcp_servers', 'name', True),
         )
         for logical, keys, unique in specs:
             await self.collection(logical).create_index(keys, unique=unique)
@@ -363,6 +438,121 @@ class Database:
     async def log_moderation(self, user_id: int, flagged: str) -> None:
         await self.collection('moderation_log').insert_one(
             {'user_id': user_id, 'flagged': flagged, 'ts': self._now()})
+
+    # ---- web search history ----
+
+    @guard(None, write=True)
+    async def log_web_search(self, user_id: int, query: str, results_count: int,
+                             source: str = 'agent') -> None:
+        '''Record a web search performed by the agent or user.'''
+        await self.collection('web_search_history').insert_one({
+            'user_id': user_id,
+            'query': query,
+            'results_count': results_count,
+            'source': source,  # 'agent', 'command', 'dashboard'
+            'ts': self._now(),
+        })
+
+    @guard(list)
+    async def get_web_search_history(self, user_id: int, limit: int = 50) -> list[dict]:
+        '''Retrieve web search history for a user.'''
+        cursor = self.collection('web_search_history').find(
+            {'user_id': user_id}, {'_id': 0}
+        ).sort('ts', -1).limit(limit)
+        return [
+            {
+                'query': doc['query'],
+                'results_count': doc['results_count'],
+                'source': doc.get('source', 'agent'),
+                'ts': self._iso(doc.get('ts')),
+            }
+            async for doc in cursor
+        ]
+
+    # ---- MCP servers ----
+
+    @guard(list)
+    async def list_mcp_servers(self) -> list[dict]:
+        '''List all MCP server configurations (with secrets redacted).'''
+        cursor = self.collection('mcp_servers').find({}, {'_id': 0}).sort('name', ASCENDING)
+        servers = []
+        async for doc in cursor:
+            # Decrypt sensitive fields for internal use
+            if 'headers' in doc and isinstance(doc['headers'], dict):
+                doc['headers'] = {k: _decrypt_value(v) if isinstance(v, str) else v
+                                  for k, v in doc['headers'].items()}
+            if 'env' in doc and isinstance(doc['env'], dict):
+                doc['env'] = {k: _decrypt_value(v) if isinstance(v, str) else v
+                              for k, v in doc['env'].items()}
+            servers.append(doc)
+        return servers
+
+    @guard(list)
+    async def list_mcp_servers_public(self) -> list[dict]:
+        '''List MCP servers for API responses (secrets redacted).'''
+        servers = await self.list_mcp_servers()
+        return [_redact_secrets(s) for s in servers]
+
+    @guard(None)
+    async def get_mcp_server(self, name: str) -> dict | None:
+        '''Get a single MCP server configuration (with secrets decrypted).'''
+        doc = await self.collection('mcp_servers').find_one({'name': name}, {'_id': 0})
+        if not doc:
+            return None
+        if 'headers' in doc and isinstance(doc['headers'], dict):
+            doc['headers'] = {k: _decrypt_value(v) if isinstance(v, str) else v
+                              for k, v in doc['headers'].items()}
+        if 'env' in doc and isinstance(doc['env'], dict):
+            doc['env'] = {k: _decrypt_value(v) if isinstance(v, str) else v
+                          for k, v in doc['env'].items()}
+        return doc
+
+    @guard(None, write=True)
+    async def save_mcp_server(self, server: dict) -> dict:
+        '''Save or update an MCP server configuration. Encrypts sensitive fields.'''
+        name = server.get('name')
+        if not name:
+            raise ValueError('Server name is required')
+        # Encrypt sensitive fields before storage
+        to_store = dict(server)
+        if 'headers' in to_store and isinstance(to_store['headers'], dict):
+            to_store['headers'] = {k: _encrypt_value(v) if isinstance(v, str) else v
+                                   for k, v in to_store['headers'].items()}
+        if 'env' in to_store and isinstance(to_store['env'], dict):
+            to_store['env'] = {k: _encrypt_value(v) if isinstance(v, str) else v
+                               for k, v in to_store['env'].items()}
+        to_store['updated_at'] = self._now()
+        await self.collection('mcp_servers').update_one(
+            {'name': name},
+            {'$set': to_store, '$setOnInsert': {'created_at': self._now()}},
+            upsert=True
+        )
+        return await self.get_mcp_server(name) or {}
+
+    @guard(False, write=True)
+    async def delete_mcp_server(self, name: str) -> bool:
+        '''Delete an MCP server configuration.'''
+        result = await self.collection('mcp_servers').delete_one({'name': name})
+        return result.deleted_count > 0
+
+    @guard(None, write=True)
+    async def update_mcp_server_status(self, name: str, status: str, error: str | None = None,
+                                       tool_count: int = 0, tools: list[dict] | None = None) -> None:
+        '''Update the connection status of an MCP server.'''
+        update = {
+            'status': status,  # 'connected', 'disconnected', 'error', 'connecting'
+            'status_updated_at': self._now(),
+        }
+        if error is not None:
+            update['last_error'] = error
+        if tool_count:
+            update['tool_count'] = tool_count
+        if tools is not None:
+            update['tools'] = tools
+        await self.collection('mcp_servers').update_one(
+            {'name': name},
+            {'$set': update}
+        )
 
     # ---- memories ----
 

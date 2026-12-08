@@ -83,6 +83,12 @@ class ChatManager:
             text += '\n# You have vision capabilities enabled'
         if spec.tools:
             text += '\n# You have function calling (tools) enabled'
+            if self.web_search is not None:
+                text += ('\n# Tool guidance\nUse web_search for requests about current, live, '
+                         'or time-sensitive information and when the user asks to search '
+                         'the web. Use semantic_search only for information likely to be '
+                         'in uploaded files; do not use it for live or general web facts. '
+                         'Use the tool before answering a current-information request.')
         if self.files_rag is not None:
             files_block = await self._files_block(user_id)
             if files_block:
@@ -300,6 +306,12 @@ class ChatManager:
         outcome.usage += extra_usage
         outcome.cost_usd += extra_usage.cost(engine.spec)
         outcome.text = self._session_length_note(outcome)
+        # Append web search info to response for transparency
+        if outcome.web_searches:
+            search_lines = ['\n\n*Sources:*']
+            for ws in outcome.web_searches:
+                search_lines.append(f'• Web search: “{ws["query"]}” ({ws["results_count"]} result{"s" if ws["results_count"] != 1 else ""})')
+            outcome.text += '\n'.join(search_lines)
         if self.persona is not None:
             outcome.text = await self.persona.apply_quality(outcome.text)
         self._truncate_old_tool_results(outcome.messages, turn_start)
@@ -313,6 +325,10 @@ class ChatManager:
             cost_usd=outcome.cost_usd
             + outcome.images_generated * self._image_price(),
         )
+        # Log web searches to history
+        if outcome.web_searches:
+            for ws in outcome.web_searches:
+                await self.db.log_web_search(user_id, ws['query'], ws['results_count'], 'agent')
         return outcome
 
     def _truncate_old_tool_results(self, messages: list, turn_start: int) -> None:
@@ -326,7 +342,14 @@ class ChatManager:
             content = message.get('content')
             if (message.get('role') == 'tool' and isinstance(content, str)
                     and len(content) > keep):
-                message['content'] = content[:keep] + '… [truncated]'
+                # Special handling for web search results - keep query info but truncate results
+                if content.startswith('Web search results'):
+                    lines = content.split('\n')
+                    if len(lines) > 3:
+                        # Keep first line (query) and truncate results
+                        message['content'] = lines[0] + '\n' + lines[1] + '\n[…results truncated…]'
+                else:
+                    message['content'] = content[:keep] + '… [truncated]'
 
     async def undo(self, user_id: int) -> bool:
         '''Remove the last exchange (the last user message and everything after it).'''

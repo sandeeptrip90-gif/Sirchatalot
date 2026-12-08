@@ -74,10 +74,12 @@ def build_services(cfg: AppConfig, db: Database) -> Services:
 
     from sirchatalot.tools.web import UrlOpener, make_search_engine
     # Keep keyless web search available in chat even when optional URL-opening
-    # configuration is absent. DuckDuckGo has a Bing RSS fallback.
+    # configuration is absent. DuckDuckGo is the default; Tavily is used as a
+    # secondary provider when TAVILY_API_KEY is configured.
     search_cfg = (cfg.web.search if cfg.web and cfg.web.search
-                  else WebSearchConfig(provider='bing-rss'))
+                  else WebSearchConfig(provider='duckduckgo'))
     web_search = make_search_engine(search_cfg, proxy=cfg.proxies.search)
+    web_search.settings_store = db
     url_opener = None
     if cfg.web is not None:
         if cfg.web.url_open is not None and cfg.web.url_open.enabled:
@@ -461,11 +463,12 @@ def build_application(cfg: AppConfig, db: Database,
         services = build_services(cfg, db)
         application.bot_data['services'] = services
         await dashboard_server.start()
-        if cfg.mcp_servers:
-            from sirchatalot.mcp_client import MCPManager
-            from sirchatalot.tools import registry as tool_registry
-            mcp_manager = MCPManager(cfg.mcp_servers, tool_registry)
-            await mcp_manager.start()
+        from sirchatalot.mcp_client import MCPManager
+        from sirchatalot.tools import registry as tool_registry
+        mcp_manager = MCPManager(db, tool_registry)
+        await mcp_manager.start()
+        services.mcp_manager = mcp_manager
+        application.bot_data['mcp_manager'] = mcp_manager
         try:
             await application.bot.set_my_commands(await telegram_menu(cfg, db))
         except Exception:

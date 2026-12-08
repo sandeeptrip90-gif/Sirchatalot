@@ -160,7 +160,7 @@ class AudioConfig(StrictModel):
 
 
 class WebSearchConfig(StrictModel):
-    provider: str = 'duckduckgo'      # google | searxng | tavily | brave | duckduckgo | bing-rss
+    provider: str = 'duckduckgo'      # google | searxng | tavily | brave | duckduckgo
     api_key: str | None = None        # google, tavily, brave
     cse_id: str | None = None         # google
     url: str | None = None            # searxng instance base URL
@@ -169,7 +169,11 @@ class WebSearchConfig(StrictModel):
     @field_validator('provider')
     @classmethod
     def _known_provider(cls, v):
-        if v.lower() not in ('google', 'searxng', 'tavily', 'brave', 'duckduckgo', 'bing-rss'):
+        # Older configs used Bing RSS. Keep them loadable but normalize to the
+        # supported keyless provider instead of retaining a Bing integration.
+        if v.lower() == 'bing-rss':
+            return 'duckduckgo'
+        if v.lower() not in ('google', 'searxng', 'tavily', 'brave', 'duckduckgo'):
             raise ValueError(f'unknown web search provider: {v}')
         return v.lower()
 
@@ -220,7 +224,7 @@ class FilesConfig(StrictModel):
     max_file_size_mb: int = Field(default=20, gt=0, le=20)
     chunk_size: int = Field(default=600, gt=0)
     overlap_percent: float = Field(default=0.1, ge=0.0, lt=1.0)
-    max_distance: float = Field(default=1.0, gt=0)
+    max_distance: float = Field(default=0.6, gt=0, le=2.0)
     search_results: int = Field(default=4, ge=1)
 
 

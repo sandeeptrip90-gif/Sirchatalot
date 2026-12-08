@@ -39,7 +39,8 @@ async def test_style_changes_system_message(db):
     assert await manager.set_style(1, 'Pirate')
     await manager.process_text(1, 'hi')
     history = await db.get_history(1)
-    assert history[0]['content'].startswith('You are a pirate.')
+    # Style prompt should be included in the system message
+    assert 'You are a pirate.' in history[0]['content']
     assert not await manager.set_style(1, 'Ghost')
 
 

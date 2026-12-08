@@ -358,41 +358,25 @@ class ConnectionWatchdog:
 
 
 def bot_commands(cfg: AppConfig) -> list[tuple[str, str]]:
-    '''Commands shown in the Telegram command menu (set_my_commands).'''
-    from sirchatalot.commands import COMMAND_SPECS
-    commands = [
+    '''Commands shown in the Telegram command menu (set_my_commands).
+    
+    Customer-facing commands only: /start, /help, /websearch.
+    Management commands remain available via dashboard and direct invocation.
+    '''
+    return [
         ('start', 'Start the bot'),
         ('help', 'Show help'),
-        ('retry', 'Regenerate the last answer'),
-        ('undo', 'Remove the last exchange'),
-        ('delete', 'Delete chat history'),
-        ('model', 'Choose the AI model'),
-        ('style', 'Choose a bot style'),
-        ('tools', 'Enable/disable AI tools'),
-        ('statistics', 'Show usage statistics'),
-        ('limit', 'Check your rate limit'),
+        ('websearch', 'Search the web'),
     ]
-    if cfg.memory is not None:
-        commands.append(('memory', 'View/clear what the bot remembers'))
-    if cfg.image_generation is not None:
-        commands.append(('imagine', 'Generate an image'))
-    if cfg.files is not None:
-        commands.append(('listfiles', 'List your files'))
-        commands.append(('deletefiles', 'Delete all your files'))
-    known = {name for name, _ in commands}
-    for name, spec in COMMAND_SPECS.items():
-        if name not in known:
-            commands.append((name, spec.description))
-    return commands
 
 
 async def telegram_menu(cfg: AppConfig, db: Database) -> list[tuple[str, str]]:
-    '''Menu that respects Command Center enable/disable settings.'''
-    from sirchatalot.commands import COMMAND_SPECS
-    from sirchatalot.commands import telegram_menu as enabled_menu
-    ishani = set(COMMAND_SPECS)
-    base = [(n, d) for n, d in bot_commands(cfg) if n not in ishani]
-    return base + await enabled_menu(db, cfg)
+    '''Customer-facing command menu: /start, /help, /websearch only.
+    
+    Management commands remain available via dashboard and direct invocation,
+    but are not exposed in the Telegram command menu for regular users.
+    '''
+    return bot_commands(cfg)
 
 
 def register_handlers(application: Application) -> None:

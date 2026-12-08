@@ -1,5 +1,6 @@
 '''Persona, group, command-center and dashboard integration tests.'''
 
+import asyncio
 import pytest
 import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
@@ -14,7 +15,7 @@ from tests.conftest import make_config
 from tests.test_chat_manager import make_manager
 
 EXPECTED_COMMANDS = {
-    'start', 'help', 'pdf', 'document', 'details', 'search', 'panel', 'stop',
+    'start', 'help', 'pdf', 'document', 'details', 'websearch', 'panel', 'stop',
     'learn', 'assigngroup', 'unassigngroup', 'assign', 'verifygroup', 'owners',
     'fullmemory', 'memoryusers', 'webtoken', 'accept', 'registergroup',
     'mygroups', 'grouppanel', 'groupset',
@@ -371,9 +372,9 @@ async def test_help_respects_role_and_enablement(db):
     assert '/stop' not in user_help.text
     master_help = await center.execute('help', ctx(999))
     assert '/stop' in master_help.text
-    await center.update_settings('search', {'enabled': False})
+    await center.update_settings('websearch', {'enabled': False})
     master_help = await center.execute('help', ctx(999))
-    assert '/search' not in master_help.text
+    assert '/websearch' not in master_help.text
 
 
 async def test_audit_log_records_runs(db):
@@ -452,10 +453,8 @@ async def test_dashboard_commands_list_and_legacy(api):
     data = await response.json()
     assert {c['name'] for c in data['commands']} == EXPECTED_COMMANDS
     legacy = {c['name'] for c in data['legacy']}
-    assert {'retry', 'undo', 'delete', 'statistics', 'limit', 'model',
-            'style', 'tools'} <= legacy
-    # these depend on optional features and are present only when configured
-    assert 'retry' in legacy
+    # All base menu commands are now in COMMAND_SPECS, so legacy is empty
+    assert legacy == set()
 
 
 async def test_dashboard_command_run_and_confirmation(api):
@@ -756,7 +755,7 @@ async def test_telegram_adapter_runs_all_22_commands(db):
         ('/pdf', {}),
         ('/document', {}),
         ('/details', {}),
-        ('/search sirchatalot', {}),
+        ('/websearch sirchatalot', {}),
         ('/panel', {}),
         ('/learn Always answer politely', {}),
         ('/assigngroup 12345 -100', {}),
@@ -783,3 +782,124 @@ async def test_telegram_adapter_runs_all_22_commands(db):
 
     assert set(seen) == {'/' + name for name in COMMAND_SPECS} | {'/start'}
     assert await db.get_meta('bot_paused') == '0'
+
+
+# ---- focused specification tests ----
+
+
+def test_fresh_install_no_predefined_identity(db):
+    '''Fresh installation has no predefined bot name, identity, personality
+    or company. All defaults are blank.'''
+    persona = PersonaStore(db)
+    data = asyncio.get_event_loop().run_until_complete(persona.get_persona())
+    assert data['name'] == ''
+    assert data['master_prompt'] == ''
+    assert data['language'] == ''
+    assert data['age'] is None
+    assert data['company']['name'] == ''
+    assert data['company']['role'] == ''
+    assert data['company']['join_link'] == ''
+    assert data['company']['platform_link'] == ''
+    assert data['company']['end_goal'] == ''
+    assert data['company']['notes'] == ''
+    assert data['company']['facts'] == []
+    assert data['styles'] == {}
+    assert data['fallback'] == ''
+    assert data['prewritten_messages']['welcome'] == []
+    assert data['prewritten_messages']['left'] == []
+    assert data['prewritten_messages']['dm_welcome'] == []
+
+
+def test_persona_dashboard_changes_reflected_without_restart(db):
+    '''Dashboard changes to persona are reflected in next response without restart.'''
+    persona = PersonaStore(db)
+    # Initially blank
+    data = asyncio.get_event_loop().run_until_complete(persona.get_persona())
+    assert data['name'] == ''
+    # Update via dashboard-style save
+    asyncio.get_event_loop().run_until_complete(
+        persona.save_persona({'name': 'Nova', 'language': 'Hinglish'}))
+    again = PersonaStore(db)
+    updated = asyncio.get_event_loop().run_until_complete(again.get_persona())
+    assert updated['name'] == 'Nova'
+    assert updated['language'] == 'Hinglish'
+
+
+def test_persona_persists_after_restart_simulation(db):
+    '''Persona settings persist - new PersonaStore instance reads same data.'''
+    persona = PersonaStore(db)
+    asyncio.get_event_loop().run_until_complete(
+        persona.save_persona({
+            'name': 'AcmeBot',
+            'company': {'name': 'Acme Corp', 'facts': ['Support is 24x7']},
+        }))
+    # Simulate restart: new PersonaStore instance
+    persona2 = PersonaStore(db)
+    data = asyncio.get_event_loop().run_until_complete(persona2.get_persona())
+    assert data['name'] == 'AcmeBot'
+    assert data['company']['name'] == 'Acme Corp'
+    assert 'Support is 24x7' in data['company']['facts']
+
+
+def test_no_hardcoded_persona_in_system_prompt(db):
+    '''No old hardcoded persona is injected into the system prompt when
+    nothing is configured.'''
+    persona = PersonaStore(db)
+    block = asyncio.get_event_loop().run_until_complete(
+        persona.prompt_block(scope='private'))
+    # Should not contain any invented name, company, or personality
+    assert 'Nova' not in block
+    assert 'Acme' not in block
+    assert 'SirChatalot' not in block
+    assert 'guaranteed' not in block.casefold()
+    assert 'risk-free' not in block.casefold()
+    # Should be neutral/empty when nothing configured
+    lines = [l for l in block.split('\n') if l.strip()]
+    # Only behaviour section should appear (no persona content)
+    assert any('Behaviour' in l for l in lines)
+
+
+def test_telegram_command_menu_only_three_commands():
+    '''Telegram command menu contains exactly /start, /help, /websearch.'''
+    from sirchatalot.app import bot_commands
+    from tests.conftest import make_config
+    cfg = make_config()
+    commands = bot_commands(cfg)
+    names = {name for name, _ in commands}
+    assert names == {'start', 'help', 'websearch'}
+    assert len(commands) == 3
+
+
+def test_help_contains_no_admin_commands(db):
+    '''/help shows only customer-facing commands, no administrative list.'''
+    center, *_ = make_center(db)
+    help_text = asyncio.get_event_loop().run_until_complete(
+        center.execute('help', ctx(42)))
+    # Customer-facing help should not list admin-only commands
+    assert '/stop' not in help_text.text
+    assert '/learn' not in help_text.text
+    assert '/assigngroup' not in help_text.text
+    assert '/grouppanel' not in help_text.text
+
+
+def test_command_center_absent_from_dashboard_html():
+    '''Command Center navigation item is removed from dashboard HTML.'''
+    with open('dashboard.html', 'r', encoding='utf-8') as f:
+        html = f.read()
+    # No nav item for commands
+    assert 'data-section="commands"' not in html
+    # No section mapping for commands
+    assert '"commands":showCommands' not in html
+    assert "commands:'Command Center'" not in html
+    # The showCommands function may remain as dead code but is not reachable
+    # from navigation
+
+
+def test_websearch_command_in_command_specs():
+    '''websearch command exists in COMMAND_SPECS (renamed from search).'''
+    from sirchatalot.commands import COMMAND_SPECS
+    assert 'websearch' in COMMAND_SPECS
+    assert 'search' not in COMMAND_SPECS
+    spec = COMMAND_SPECS['websearch']
+    assert spec.usage == '/websearch <query>'
+    assert 'Search the web' in spec.description

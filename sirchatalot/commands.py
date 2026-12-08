@@ -68,7 +68,7 @@ COMMAND_SPECS: dict[str, CommandSpec] = {spec.name: spec for spec in (
                 '/details [filename]', 'Documents', 'both',
                 (ROLE_USER, ROLE_GROUP_OWNER, ROLE_MASTER),
                 args=('filename',)),
-    CommandSpec('search', 'Search the web', '/search <query>',
+    CommandSpec('websearch', 'Search the web', '/websearch <query>',
                 'Tools', 'both', (ROLE_USER, ROLE_GROUP_OWNER, ROLE_MASTER),
                 args=('query',), args_help='What to search for'),
     CommandSpec('panel', 'Show the admin panel summary', '/panel',

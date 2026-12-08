@@ -7,6 +7,8 @@ loopback or link-local addresses are rejected, response size is capped.
 
 import asyncio
 import ipaddress
+import os
+import re
 import socket
 import urllib.parse
 
@@ -21,6 +23,47 @@ logger = get_logger('web')
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
+SEARCH_TIMEOUT = aiohttp.ClientTimeout(total=12)
+_SEARCH_STOP_WORDS = {
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'give',
+    'in', 'is', 'it', 'latest', 'link', 'me', 'of', 'on', 'one', 'please',
+    'search', 'source', 'the', 'this', 'today', 'to', 'web', 'what', 'when',
+    'where', 'which', 'who', 'with', 'would', 'current', 'now', 'live',
+}
+WEB_SEARCH_SETTINGS_KEY = 'web_search_engines'
+
+
+def tavily_api_key(cfg: WebSearchConfig | None = None) -> str:
+    if cfg is not None and cfg.provider == 'tavily' and cfg.api_key:
+        return cfg.api_key.strip()
+    return os.getenv('TAVILY_API_KEY', '').strip()
+
+
+def search_engine_settings(saved: dict | None, *, tavily_available: bool) -> dict:
+    defaults = {'duckduckgo': True, 'tavily': tavily_available}
+    if not isinstance(saved, dict):
+        return defaults
+    return {
+        'duckduckgo': bool(saved.get('duckduckgo', defaults['duckduckgo'])),
+        'tavily': bool(saved.get('tavily', defaults['tavily'])) and tavily_available,
+    }
+
+
+def _relevant_search_results(query: str, results: list[dict]) -> list[dict]:
+    """Drop generic/noise hits so a bad first engine does not block fallback."""
+    terms = {word for word in re.findall(r'[a-z0-9]+', query.casefold())
+             if len(word) > 1 and word not in _SEARCH_STOP_WORDS}
+    if not terms:
+        return results
+    minimum_matches = 2 if len(terms) >= 2 else 1
+    relevant = []
+    for result in results:
+        haystack = ' '.join((result.get('title', ''), result.get('snippet', ''),
+                             result.get('link', ''))).casefold()
+        matches = sum(1 for term in terms if term in haystack)
+        if matches >= minimum_matches:
+            relevant.append(result)
+    return relevant
 
 
 async def read_capped(response, cap: int = MAX_RESPONSE_BYTES) -> bytes:
@@ -47,22 +90,68 @@ class SearchEngine:
     def __init__(self, cfg: WebSearchConfig, proxy: str | None = None):
         self.cfg = cfg
         self.proxy = proxy
+        self.settings_store = None
 
     async def search(self, query: str) -> list[dict] | None:
+        # Search independent providers together: a slow primary must not prevent
+        # a healthy secondary engine from answering the user's request.
+        saved = (await self.settings_store.get_setting(WEB_SEARCH_SETTINGS_KEY)
+                 if self.settings_store is not None else None)
+        tavily_key = (str(saved.get('tavily_api_key') or '').strip()
+                      if isinstance(saved, dict) else '') or tavily_api_key(self.cfg)
+        enabled = search_engine_settings(saved, tavily_available=bool(tavily_key))
+        providers = []
+        if self.cfg.provider not in ('duckduckgo', 'tavily'):
+            providers.append(self.cfg.provider)
+        if enabled['duckduckgo']:
+            providers.append('duckduckgo')
+        if enabled['tavily']:
+            providers.append('tavily')
+        if not providers:
+            return None
+
+        async def search_provider(provider: str) -> tuple[str, list[dict]]:
+            if provider == self.cfg.provider:
+                engine = self
+            elif provider == 'tavily':
+                engine = make_search_engine(WebSearchConfig(
+                    provider='tavily', api_key=tavily_key,
+                    results=self.cfg.results), proxy=self.proxy)
+            else:
+                engine = make_search_engine(
+                    self.cfg.model_copy(update={'provider': provider}), proxy=self.proxy)
+            try:
+                results = await engine._search_once(query)
+            except Exception as e:
+                logger.warning('Web search failed (%s): %s', provider, e)
+                return provider, []
+            return provider, _relevant_search_results(query, results or [])
+
+        tasks = {asyncio.create_task(search_provider(provider)): provider
+                 for provider in providers}
         try:
-            async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
-                data = await self._fetch(session, query)
-            results = self._parse(data)[:self.cfg.results]
-            if results:
-                return results
-        except Exception as e:
-            logger.error(f'Web search failed ({self.cfg.provider}): {e}')
-        # free keyless fallback so web search keeps working without paid API keys
-        if self.cfg.provider != 'duckduckgo' and not getattr(self, '_no_fallback', False):
-            logger.warning('Falling back to keyless DuckDuckGo web search')
-            return await DuckDuckGoSearch(_duckduckgo_config(self.cfg),
-                                          proxy=self.proxy).search(query)
-        return None
+            pending = set(tasks)
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    provider, results = await task
+                    if results:
+                        if provider != self.cfg.provider:
+                            logger.info('Web search used fallback provider %s after %s',
+                                        provider, self.cfg.provider)
+                        return results[:self.cfg.results]
+            return None
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _search_once(self, query: str) -> list[dict]:
+        async with aiohttp.ClientSession(timeout=SEARCH_TIMEOUT) as session:
+            data = await self._fetch(session, query)
+        return self._parse(data)[:self.cfg.results]
 
     async def _fetch(self, session, query: str) -> dict:
         raise NotImplementedError
@@ -77,6 +166,7 @@ class GoogleSearch(SearchEngine):
                   'q': query, 'num': self.cfg.results}
         async with session.get('https://www.googleapis.com/customsearch/v1',
                                params=params, proxy=self.proxy) as response:
+            response.raise_for_status()
             return await response.json()
 
     def _parse(self, data):
@@ -89,6 +179,7 @@ class SearxngSearch(SearchEngine):
         params = {'q': query, 'format': 'json'}
         async with session.get(f'{self.cfg.url.rstrip("/")}/search',
                                params=params, proxy=self.proxy) as response:
+            response.raise_for_status()
             return await response.json()
 
     def _parse(self, data):
@@ -103,6 +194,7 @@ class TavilySearch(SearchEngine):
                    'max_results': self.cfg.results}
         async with session.post('https://api.tavily.com/search',
                                 json=payload, proxy=self.proxy) as response:
+            response.raise_for_status()
             return await response.json()
 
     def _parse(self, data):
@@ -119,6 +211,7 @@ class BraveSearch(SearchEngine):
         async with session.get('https://api.search.brave.com/res/v1/web/search',
                                params=params, headers=headers,
                                proxy=self.proxy) as response:
+            response.raise_for_status()
             return await response.json()
 
     def _parse(self, data):
@@ -127,46 +220,17 @@ class BraveSearch(SearchEngine):
                 for r in (data.get('web') or {}).get('results', [])]
 
 
-class BingRssSearch(SearchEngine):
-    '''Keyless free web search via Bing's RSS output.'''
-
-    _no_fallback = True
-
-    async def _fetch(self, session, query):
-        async with session.get('https://www.bing.com/search',
-                               params={'q': query, 'format': 'rss'},
-                               headers=BROWSER_HEADERS, proxy=self.proxy) as response:
-            return await read_capped(response)
-
-    def _parse(self, data) -> list[dict]:
-        import xml.etree.ElementTree as ET
-        try:
-            raw = data if isinstance(data, bytes) else str(data).encode('utf-8')
-            root = ET.fromstring(raw)
-        except ET.ParseError:
-            return []
-        results = []
-        for item in root.findall('.//item')[:self.cfg.results]:
-            title = (item.findtext('title') or '').strip()
-            link = (item.findtext('link') or '').strip()
-            snippet = (item.findtext('description') or '').strip()
-            if title or link:
-                results.append({'title': title, 'link': link, 'snippet': snippet})
-        return results
-
-
 class DuckDuckGoSearch(SearchEngine):
-    '''Keyless search via DuckDuckGo's HTML endpoints, with Bing RSS fallback.'''
+    '''Keyless search via DuckDuckGo's HTML endpoints.'''
 
-    _no_fallback = True
-
-    async def search(self, query: str) -> list[dict] | None:
+    async def _search_once(self, query: str) -> list[dict]:
         try:
-            async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
+            async with aiohttp.ClientSession(timeout=SEARCH_TIMEOUT) as session:
                 async with session.get(
                         'https://html.duckduckgo.com/html/',
                         params={'q': query}, headers=BROWSER_HEADERS,
                         proxy=self.proxy) as response:
+                    response.raise_for_status()
                     raw = await read_capped(response)
                 results = self._parse(raw)[:self.cfg.results]
                 if results:
@@ -175,15 +239,14 @@ class DuckDuckGoSearch(SearchEngine):
                         'https://lite.duckduckgo.com/lite/',
                         params={'q': query}, headers=BROWSER_HEADERS,
                         proxy=self.proxy) as response:
+                    response.raise_for_status()
                     raw = await read_capped(response)
                 results = self._parse(raw)[:self.cfg.results]
                 if results:
                     return results
         except Exception as e:
             logger.error('Web search failed (duckduckgo): %s', e)
-        # keyless Bing RSS fallback; DuckDuckGo sometimes returns empty/challenge pages
-        bing_cfg = self.cfg.model_copy(update={'provider': 'bing-rss'})
-        return await BingRssSearch(bing_cfg, proxy=self.proxy).search(query)
+        return []
 
     def _parse(self, raw: bytes) -> list[dict]:
         soup = BeautifulSoup(raw, 'html.parser')
@@ -204,7 +267,7 @@ class DuckDuckGoSearch(SearchEngine):
             return results
         # Do not treat navigation/form links from challenge or empty-result
         # pages as search hits. If DDG's result markup is absent, return empty
-        # so search() can try its Bing RSS fallback.
+        # so search() can try the configured Tavily fallback, when available.
         return results
 
 
@@ -214,12 +277,7 @@ SEARCH_PROVIDERS = {
     'tavily': TavilySearch,
     'brave': BraveSearch,
     'duckduckgo': DuckDuckGoSearch,
-    'bing-rss': BingRssSearch,
 }
-
-
-def _duckduckgo_config(cfg: WebSearchConfig) -> WebSearchConfig:
-    return cfg.model_copy(update={'provider': 'duckduckgo'})
 
 
 def make_search_engine(cfg: WebSearchConfig, proxy: str | None = None) -> SearchEngine:

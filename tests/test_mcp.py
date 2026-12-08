@@ -9,20 +9,32 @@ import pytest_asyncio
 from sirchatalot.config import McpServerConfig
 from sirchatalot.mcp_client import MCPManager
 from sirchatalot.tools import ToolContext, ToolRegistry
+from tests.fake_mongo import FakeMongoClient, FakeGridFSBucket
+from sirchatalot.db import Database
 
 SERVER = os.path.join(os.path.dirname(__file__), 'mcp_test_server.py')
 
 
 @pytest_asyncio.fixture
 async def manager():
+    client = FakeMongoClient()
+    db = Database(
+        client=client,
+        bucket_factory=lambda d, bucket_name: FakeGridFSBucket(d, bucket_name=bucket_name)
+    )
+    await db.connect()
     registry = ToolRegistry()
     mgr = MCPManager(
-        [McpServerConfig(name='testsrv', command=sys.executable, args=[SERVER])],
+        db,
         registry,
     )
+    # Add test server config directly
+    mgr._server_configs['testsrv'] = McpServerConfig(name='testsrv', command=sys.executable, args=[SERVER])
+    mgr._server_enabled['testsrv'] = True
     await mgr.start()
     yield mgr, registry
     await mgr.stop()
+    await db.close()
 
 
 async def test_mcp_tools_registered_and_callable(manager):
@@ -49,14 +61,25 @@ async def test_mcp_tool_error_reported(manager):
 
 
 async def test_mcp_bad_server_skipped():
+    from tests.fake_mongo import FakeMongoClient, FakeGridFSBucket
+    from sirchatalot.db import Database
+    client = FakeMongoClient()
+    db = Database(
+        client=client,
+        bucket_factory=lambda d, bucket_name: FakeGridFSBucket(d, bucket_name=bucket_name)
+    )
+    await db.connect()
     registry = ToolRegistry()
     mgr = MCPManager(
-        [McpServerConfig(name='broken', command='/nonexistent-binary', args=[])],
+        db,
         registry,
     )
+    mgr._server_configs['broken'] = McpServerConfig(name='broken', command='/nonexistent-binary', args=[])
+    mgr._server_enabled['broken'] = True
     await mgr.start()  # must not raise
     assert mgr.connected == []
     await mgr.stop()
+    await db.close()
 
 
 def test_mcp_config_validation():

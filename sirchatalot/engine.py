@@ -6,6 +6,9 @@ local models etc. are used through their OpenAI-compatible endpoints or OpenRout
 '''
 
 import hashlib
+import json
+import re
+import uuid
 from dataclasses import dataclass, field
 
 import tiktoken
@@ -21,6 +24,41 @@ from sirchatalot.config import ModelSpec
 from sirchatalot.logging_setup import get_logger
 
 logger = get_logger('engine')
+
+_TEXT_TOOL_CALL = re.compile(
+    r'<\|tool_call\>call:([A-Za-z_][A-Za-z0-9_.-]*)\{(.*?)\}<tool_call\|>',
+    re.DOTALL,
+)
+_TEXT_TOOL_ARGUMENT = re.compile(
+    r'([A-Za-z_][A-Za-z0-9_]*)\s*:\s*<\|"\|>(.*?)<\|"\|>',
+    re.DOTALL,
+)
+
+
+def _normalize_text_tool_calls(content: str | None) -> list[dict]:
+    """Convert llama.cpp/Gemma textual tool-call markers to OpenAI tool calls.
+
+    Some OpenAI-compatible local servers return Gemma's native tool syntax in
+    message.content instead of populating message.tool_calls. The agent loop
+    only dispatches the latter, so normalize the explicit marker format here.
+    """
+    if not content:
+        return []
+    calls = []
+    for match in _TEXT_TOOL_CALL.finditer(content):
+        arguments = {
+            key: value.replace(r'\\"', '"').replace(r'\\\\', r'\\')
+            for key, value in _TEXT_TOOL_ARGUMENT.findall(match.group(2))
+        }
+        if not arguments:
+            continue
+        calls.append({
+            'id': f'local-tool-{uuid.uuid4().hex[:16]}',
+            'type': 'function',
+            'function': {'name': match.group(1),
+                         'arguments': json.dumps(arguments, ensure_ascii=False)},
+        })
+    return calls
 
 # errors worth retrying on another model in the fallback chain
 RETRIABLE_ERRORS = (APITimeoutError, APIConnectionError, RateLimitError, InternalServerError)
@@ -121,6 +159,9 @@ class LLMEngine:
                  'function': {'name': tc.function.name, 'arguments': tc.function.arguments}}
                 for tc in choice.message.tool_calls
             ]
+        elif (calls := _normalize_text_tool_calls(choice.message.content)):
+            message['tool_calls'] = calls
+            message['content'] = None
         usage = Usage(
             prompt_tokens=int(getattr(response.usage, 'prompt_tokens', 0) or 0),
             completion_tokens=int(getattr(response.usage, 'completion_tokens', 0) or 0),
@@ -199,6 +240,12 @@ def sanitize_for(messages: list, spec: ModelSpec) -> list:
     sanitized = []
     for message in messages:
         msg = dict(message)
+        # Old chat histories may contain a Gemma tool marker that older engine
+        # versions displayed as assistant text instead of dispatching it. Do not
+        # feed that pseudo-call back to the model on later turns.
+        if (msg.get('role') == 'assistant' and not msg.get('tool_calls')
+                and _normalize_text_tool_calls(msg.get('content'))):
+            msg['content'] = '[An earlier tool request was not dispatched.]'
         if not spec.vision and isinstance(msg.get('content'), list):
             texts = [p.get('text', '') for p in msg['content'] if p.get('type') == 'text']
             if any(p.get('type') == 'image_url' for p in msg['content']):

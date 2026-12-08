@@ -135,7 +135,7 @@ async def test_prompt_preview_returns_only_valid_partial_settings(client, dashbo
     status, runtime = await jpost(client, '/api/behaviour', preview['patch']['runtime'],
                                   headers=headers())
     assert status == 200
-    assert runtime['system_message'] == (await persona.get_persona())['master_prompt']
+    assert runtime['master_prompt'] == (await persona.get_persona())['master_prompt']
     assert (await db.collection('users').find_one({'_id': ADMIN_CHAT_USER_ID}))['style_name'] == 'Warm'
 
     status, saved = await jpost(client, '/api/persona',
@@ -271,7 +271,7 @@ async def test_rag_upload_search_and_delete(client, dashboard):
     assert rag['files'][0]['filename'] == 'notes.txt'
     assert rag['files'][0]['has_original'] is True
 
-    _, result = await jpost(client, '/api/rag/search', {'query': 'apple'},
+    _, result = await jpost(client, '/api/rag/search', {'query': 'apple', 'owner': '0'},
                             headers=headers())
     assert result['hits'][0]['filename'] == 'notes.txt'
 
@@ -288,7 +288,7 @@ async def test_settings_persist_in_database(client, dashboard):
     _, data = await jpost(client, '/api/behaviour', {
         'system_message': 'You are a librarian.', 'style': None,
     }, headers=headers())
-    assert data['system_message'] == 'You are a librarian.'
+    assert data['master_prompt'] == 'You are a librarian.'
     assert (await db.get_setting('persona'))['master_prompt'] == 'You are a librarian.'
 
     await jpost(client, '/api/rate-limits',

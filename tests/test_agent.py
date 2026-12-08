@@ -191,3 +191,13 @@ def test_sanitize_for_strips_vision_and_tools():
     untouched = sanitize_for(messages, cfg.model_spec('primary'))
     assert untouched[0]['content'] == messages[0]['content']
     assert 'tool_calls' in untouched[1]
+
+
+def test_sanitize_for_neutralizes_legacy_gemma_tool_text():
+    cfg = make_config()
+    message = {'role': 'assistant', 'content':
+               '<|tool_call>call:web_search{query:<|"|>gold rate<|"|>}'
+               '<tool_call|>'}
+    sanitized = sanitize_for([message], cfg.model_spec('primary'))
+    assert sanitized[0]['content'] == '[An earlier tool request was not dispatched.]'
+    assert message['content'].startswith('<|tool_call>')  # stored history is untouched

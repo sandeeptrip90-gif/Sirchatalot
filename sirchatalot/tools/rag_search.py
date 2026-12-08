@@ -66,8 +66,14 @@ async def read_file(ctx: ToolContext, filename: str, part: int | None = None) ->
 
 @registry.register(SCHEMA, requires='files_rag')
 async def semantic_search(ctx: ToolContext, text: str, n_results: int | None = None) -> ToolResult:
+    # Validate n_results against config maximum
+    max_results = getattr(ctx, 'rag_results', 4) or 4
+    if n_results is not None:
+        n_results = max(1, min(n_results, max_results))
+    else:
+        n_results = max_results
     hits = await ctx.files_rag.semantic_search(
-        text, user_id=ctx.user_id, n_results=n_results or ctx.rag_results
+        text, user_id=ctx.user_id, n_results=n_results
     )
     if not hits:
         return ToolResult(for_model='No results found in the uploaded documents.')

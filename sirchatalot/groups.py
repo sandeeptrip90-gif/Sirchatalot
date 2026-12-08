@@ -45,7 +45,11 @@ TEXT_KEYS = {
 
 LINK_RE = re.compile(
     r'(?:https?://|www\.)[^\s<>]+|(?:t\.me|telegram\.me)/[^\s<>]+|'
-    r'\b[a-z0-9][a-z0-9.-]*\.(?:com|net|org|online|in|io|co|app|me|xyz|site)'
+    r'\b[a-z0-9][a-z0-9.-]*\.(?:com|net|org|online|in|io|co|app|me|xyz|site|'
+    r'info|biz|tech|dev|ai|ml|gg|tv|cc|ws|name|pro|mobi|store|shop|blog|'
+    r'news|media|live|world|global|network|systems|solutions|services|'
+    r'group|community|team|company|agency|studio|labs|digital|cloud|'
+    r'host|space|zone|center|hub|link|click|url|site|page|web|net|org)'
     r'(?:/[^\s<>]*)?',
     re.IGNORECASE,
 )

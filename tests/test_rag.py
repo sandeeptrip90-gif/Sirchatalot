@@ -21,7 +21,7 @@ class FakeEmbeddings:
 
 
 def files_config(**overrides):
-    data = {'embeddings': {'api_key': 'k'}, 'search_results': 4, 'max_distance': 10.0}
+    data = {'embeddings': {'api_key': 'k'}, 'search_results': 4, 'max_distance': 2.0}
     data.update(overrides)
     return FilesConfig.model_validate(data)
 

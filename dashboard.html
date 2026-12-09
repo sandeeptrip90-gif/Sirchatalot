@@ -554,6 +554,9 @@ async function showRag(){
 const PERSONA_TABS=[['persona','Persona'],['behaviour','Behaviour'],['learning','Learning'],['personal','Personal Chat'],['prompt','Prompt Setup'],['runtime','Runtime']];
 let personaTab='persona';
 let personaPaneRenderId=0;
+// Kept across pane re-renders (tab switches, apply) so the operator's prompt
+// stays visible until they edit it or press CLEAR.
+let promptConfigText='';
 const linesOf = (v)=>String(v||'').split('\n').map(x=>x.trim()).filter(Boolean);
 const joinLines = (v)=>Array.isArray(v)?v.join('\n'):'';
 const boolRows = (prefix, src, keys)=>'<div class="toggle-grid">'+keys.map(k=>`<label class="row"><input type="checkbox" id="${prefix}${k}" ${src&&src[k]?'checked':''}> ${esc(k.replaceAll('_',' '))}</label>`).join('')+'</div>';
@@ -676,14 +679,14 @@ Send end-user id: yes
 Maximum session length: [number, or leave blank]`;
 
 function promptConfigForm(){
-  return `<div class="hint">One prompt can set every persona, behaviour, learning, personal-chat and runtime value. Paste your own text or load the complete example, replace every [bracketed] part, then generate a preview.</div>
+  return `<div class="hint">One prompt can set every persona, behaviour, learning, personal-chat and runtime value. Paste your own text or load the complete example, replace every [bracketed] part, then press UPDATE to generate a preview. Your prompt stays here until you change it or press CLEAR.</div>
     <div class="row" style="gap:8px;margin:10px 0 2px">
       <button type="button" class="btn sm" data-action="prompt-config-example">LOAD COMPLETE EXAMPLE</button>
       <button type="button" class="btn sm ghost" data-action="prompt-config-clear">CLEAR</button>
     </div>
-    ${field('Complete bot instructions', '<textarea id="promptConfigInput" rows="16" placeholder="Describe the bot you want…"></textarea>')}
+    ${field('Complete bot instructions', `<textarea id="promptConfigInput" rows="16" placeholder="Describe the bot you want…" oninput="promptConfigText=this.value">${esc(promptConfigText)}</textarea>`)}
     <div class="hint">Covers: identity, company, scope prompts, keywords, fallback, styles, welcome messages, lessons, links, group behaviour, answer quality, personal chat and runtime limits.</div>
-    <button type="button" class="btn wide" data-action="prompt-config-generate">GENERATE PREVIEW</button>
+    <button type="button" class="btn wide" data-action="prompt-config-generate">UPDATE</button>
     <div id="promptConfigReview" class="hidden"><div class="divider"></div><h3>Review generated changes</h3>
       <div class="hint">Edit this JSON if needed. Only included fields will be applied.</div>
       ${field('Settings preview (editable JSON)', '<textarea id="promptConfigPreview" rows="16" spellcheck="false"></textarea>')}
@@ -1221,19 +1224,22 @@ document.addEventListener('click', async (ev)=>{
     if(a==='persona-save'){ await savePersonaPart(act.dataset.part); return; }
     if(a==='prompt-config-example'){
       const input=$('#promptConfigInput');
-      input.value=COMPLETE_PROMPT_EXAMPLE;
+      promptConfigText=COMPLETE_PROMPT_EXAMPLE;
+      input.value=promptConfigText;
       input.focus(); input.scrollIntoView({block:'nearest'});
       toast('Example loaded — replace every [bracketed] value'); return;
     }
     if(a==='prompt-config-clear'){
+      promptConfigText='';
       $('#promptConfigInput').value='';
       $('#promptConfigPreview').value='';
       $('#promptConfigReview').classList.add('hidden'); return;
     }
     if(a==='prompt-config-generate'){
       const prompt=$('#promptConfigInput').value.trim();
+      promptConfigText=$('#promptConfigInput').value;
       if(!prompt){ toast('Paste bot instructions first',true); return; }
-      act.disabled=true; act.textContent='GENERATING…';
+      act.disabled=true; act.textContent='UPDATING…';
       try{
         const result=await post('/api/persona/prompt-preview',{prompt});
         const changes=result.patch||{};
@@ -1241,7 +1247,7 @@ document.addEventListener('click', async (ev)=>{
         $('#promptConfigPreview').value=JSON.stringify(changes,null,2);
         $('#promptConfigReview').classList.remove('hidden');
         toast('Review the detected changes before applying');
-      }finally{ act.disabled=false; act.textContent='GENERATE PREVIEW'; }
+      }finally{ act.disabled=false; act.textContent='UPDATE'; }
       return;
     }
     if(a==='prompt-config-apply'){

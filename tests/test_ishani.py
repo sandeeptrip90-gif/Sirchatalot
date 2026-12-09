@@ -962,6 +962,12 @@ def test_prompt_setup_has_complete_example_and_sliders():
     # a style created by the prompt must be saved before it is selected
     assert (html.index("await post('/api/persona',payload)") <
             html.index("await post('/api/behaviour',patch.runtime)"))
+    # the prompt stays visible across pane re-renders until edited/cleared,
+    # and the generate action is labelled UPDATE
+    assert 'promptConfigText=this.value' in html
+    assert 'esc(promptConfigText)' in html
+    assert '>UPDATE</button>' in html
+    assert 'GENERATE PREVIEW' not in html
 
 
 def test_websearch_command_in_command_specs():

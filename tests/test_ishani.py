@@ -107,6 +107,19 @@ async def test_language_toggle_uses_configured_language_only(db):
     assert 'the language the user writes in' in block
 
 
+async def test_language_mirroring_applies_in_group_scope(db):
+    '''Mirror-the-user rule must reach group chats too, exactly once each.'''
+    persona = PersonaStore(db)
+    await persona.save_personal({'natural_hinglish': True})
+    group_block = await persona.prompt_block(scope='group')
+    assert group_block.count('the language the user writes in') == 1
+    private_block = await persona.prompt_block(scope='private')
+    assert private_block.count('the language the user writes in') == 1
+    # and it stays off when both toggles are off
+    await persona.save_personal({'natural_hinglish': False})
+    assert 'the language the user writes in' not in await persona.prompt_block(scope='group')
+
+
 async def test_empty_database_has_no_baked_in_persona_or_identity(db):
     persona = PersonaStore(db)
     data = await persona.get_persona()

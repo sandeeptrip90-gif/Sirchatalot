@@ -284,13 +284,15 @@ class PersonaStore:
         if persona.get('fallback'):
             lines.append('- If no configured facts or reliable knowledge answer the question, use this fallback: '
                          + str(persona['fallback']).strip())
+        # Language mirroring applies in groups too, not only private chats;
+        # with no configured language it follows whatever the user writes.
+        if personal.get('use_hinglish') or personal.get('natural_hinglish'):
+            reply_language = language or 'the language the user writes in'
+            lines.append(f'- Reply naturally in {reply_language} when the user does.')
 
         if scope == 'private':
             lines.append('\n# Personal chat')
             lines.append('- This is a private one-to-one chat; no group join is required.')
-            if personal.get('use_hinglish') or personal.get('natural_hinglish'):
-                reply_language = language or 'the language the user writes in'
-                lines.append(f'- Reply naturally in {reply_language} when the user does.')
             if personal.get('learning_from_corrections'):
                 lines.append('- Learn from user corrections and remember them.')
             if not personal.get('personalised_replies', True):

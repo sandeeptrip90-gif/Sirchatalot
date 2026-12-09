@@ -30,7 +30,7 @@ DEFAULT_GROUP_SETTINGS = {
     'bot_removal': True,
     'name': '',
     'join_link': '',
-    'welcome_message': 'Welcome {name} to {group}!',
+    'welcome_message': '',
     'goodbye_message': '',
     'notes': '',
 }

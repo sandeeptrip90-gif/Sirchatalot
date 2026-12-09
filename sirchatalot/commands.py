@@ -1,6 +1,6 @@
 '''
 Shared command registry, permission checks, executor, audit log and the
-Telegram/dashboard adapters for the 22 Ishani commands.
+Telegram/dashboard adapters for the 22 built-in commands.
 
 Telegram handlers and the dashboard call the *same* ``CommandCenter.execute``
 method, so there is exactly one implementation of every command. Command
@@ -68,7 +68,7 @@ COMMAND_SPECS: dict[str, CommandSpec] = {spec.name: spec for spec in (
                 '/details [filename]', 'Documents', 'both',
                 (ROLE_USER, ROLE_GROUP_OWNER, ROLE_MASTER),
                 args=('filename',)),
-    CommandSpec('search', 'Search the web', '/search <query>',
+    CommandSpec('websearch', 'Search the web', '/websearch <query>',
                 'Tools', 'both', (ROLE_USER, ROLE_GROUP_OWNER, ROLE_MASTER),
                 args=('query',), args_help='What to search for'),
     CommandSpec('panel', 'Show the admin panel summary', '/panel',
@@ -315,6 +315,16 @@ class CommandCenter:
     # ---- help ----
 
     async def help_text(self, role: str = ROLE_USER) -> str:
+        # Customer-facing help is intentionally limited to the three commands
+        # exposed in the Telegram menu. Management commands stay available to
+        # owners/master through their own role-based help and the dashboard.
+        if role == ROLE_USER:
+            lines = ['Available commands:']
+            for name in ('start', 'help', 'websearch'):
+                settings = await self.get_settings(name)
+                if settings['enabled']:
+                    lines.append(f'/{name} - {settings["description"]}')
+            return '\n'.join(lines)
         lines = ['Available commands:']
         last = None
         for item in await self.all_view():
@@ -326,8 +336,6 @@ class CommandCenter:
             lines.append(f'/{item["name"]} - {item["description"]}')
             if item['args']:
                 lines.append(f'  Usage: {item["usage"]}')
-        if role == ROLE_USER:
-            lines.append('\nGroup owners and the master owner see additional commands.')
         return '\n'.join(lines)
 
     # ---- executor ----
@@ -469,6 +477,8 @@ class CommandCenter:
     async def _cmd_help(self, ctx: CommandContext, settings: dict) -> CommandResult:
         role = await self.role_for(ctx.actor_id, ctx.chat_id)
         text = await self.help_text(role)
+        if role == ROLE_USER:
+            return CommandResult(True, text)
         cfg = self.cfg
         legacy = ['/retry - Regenerate the last answer',
                   '/undo - Remove the last exchange',
@@ -557,10 +567,10 @@ class CommandCenter:
                 lines.append(sent.text)
         return CommandResult(True, '\n'.join(lines))
 
-    async def _cmd_search(self, ctx: CommandContext, settings: dict) -> CommandResult:
+    async def _cmd_websearch(self, ctx: CommandContext, settings: dict) -> CommandResult:
         query = self._join(ctx.args) or ctx.text.strip()
         if not query:
-            return CommandResult(False, 'Usage: /search <query>')
+            return CommandResult(False, 'Usage: /websearch <query>')
         services = self._services()
         web_search = services.web_search if services is not None else None
         if web_search is None:

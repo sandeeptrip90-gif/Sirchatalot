@@ -109,3 +109,14 @@ async def test_second_turn_keeps_history(db):
     # the engine saw the persisted first exchange on the second call
     second_call = registry.engines['primary'].calls[1]['messages']
     assert any(m.get('content') == 'first' for m in second_call)
+
+
+async def test_files_block_requires_grounded_company_answers(db):
+    '''RAG prompt tells the model to verify company facts and admit gaps.'''
+    manager, _ = make_manager(db, [])
+    await db.upsert_file('1', 'acme.txt', 'Acme pricing', True)
+    block = await manager._files_block(1)
+    assert 'acme.txt' in block
+    assert 'semantic search' in block.casefold()
+    assert 'not confirmed' in block.casefold()
+    assert 'inventing details' in block.casefold()

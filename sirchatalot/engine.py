@@ -126,7 +126,9 @@ class LLMEngine:
 
     async def complete(self, messages: list, tools: list | None = None,
                        tool_choice: str | None = None, end_user: str | None = None,
-                       max_tokens: int | None = None) -> ChatResult:
+                       max_tokens: int | None = None,
+                       temperature: float | None = None,
+                       stop: list | None = None) -> ChatResult:
         '''
         One chat completion. Raises RETRIABLE_ERRORS unchanged (for the fallback chain)
         and EngineError for everything else.
@@ -139,10 +141,12 @@ class LLMEngine:
             kwargs['user'] = hashed_user(end_user)
         if max_tokens is not None:
             kwargs['max_tokens'] = max_tokens
+        if stop:
+            kwargs['stop'] = stop
         try:
             response = await self.client.chat.completions.create(
                 model=self.spec.model,
-                temperature=self.spec.temperature,
+                temperature=self.spec.temperature if temperature is None else temperature,
                 messages=messages,
                 **kwargs,
             )

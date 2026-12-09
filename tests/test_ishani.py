@@ -107,6 +107,19 @@ async def test_language_toggle_uses_configured_language_only(db):
     assert 'the language the user writes in' in block
 
 
+async def test_language_mirroring_applies_in_group_scope(db):
+    '''Mirror-the-user rule must reach group chats too, exactly once each.'''
+    persona = PersonaStore(db)
+    await persona.save_personal({'natural_hinglish': True})
+    group_block = await persona.prompt_block(scope='group')
+    assert group_block.count('the language the user writes in') == 1
+    private_block = await persona.prompt_block(scope='private')
+    assert private_block.count('the language the user writes in') == 1
+    # and it stays off when both toggles are off
+    await persona.save_personal({'natural_hinglish': False})
+    assert 'the language the user writes in' not in await persona.prompt_block(scope='group')
+
+
 async def test_empty_database_has_no_baked_in_persona_or_identity(db):
     persona = PersonaStore(db)
     data = await persona.get_persona()
@@ -418,12 +431,32 @@ class FakeApplication:
         class Bot:
             def __init__(self):
                 self.menus = []
+                self.moderation_calls = []
 
             async def set_my_commands(self, commands):
                 self.menus.append(list(commands))
                 return True
 
+            async def restrict_chat_member(self, **kwargs):
+                self.moderation_calls.append(('restrict_chat_member', kwargs))
+
+            async def ban_chat_member(self, **kwargs):
+                self.moderation_calls.append(('ban_chat_member', kwargs))
+
+            async def unban_chat_member(self, **kwargs):
+                self.moderation_calls.append(('unban_chat_member', kwargs))
+
+            async def pin_chat_message(self, **kwargs):
+                self.moderation_calls.append(('pin_chat_message', kwargs))
+
+            async def unpin_chat_message(self, **kwargs):
+                self.moderation_calls.append(('unpin_chat_message', kwargs))
+
+            async def delete_message(self, **kwargs):
+                self.moderation_calls.append(('delete_message', kwargs))
+
             async def send_message(self, **kwargs):
+                self.moderation_calls.append(('send_message', kwargs))
                 return type('M', (), {'message_id': 1})()
 
             async def send_photo(self, **kwargs):
@@ -452,6 +485,7 @@ async def api(db):
     application.bot_data['services'] = services
     async with TestClient(TestServer(server._app())) as http:
         http.menu_calls = application.bot.menus
+        http.moderation_calls = application.bot.moderation_calls
         yield http
 
 
@@ -635,6 +669,230 @@ async def test_schedule_crud_and_delivery(api, db):
     removed = await (await api.delete(
         '/api/schedule/' + saved['schedule']['id'])).json()
     assert removed['deleted'] is True
+
+
+async def test_group_keywords_flood_and_whitelist(db):
+    groups = GroupStore(db)
+    await groups.ensure_group(-300, 'Flood')
+    saved = await groups.update_settings(-300, {
+        'blocked_keywords': ['spamword', 'BuyNow'],
+        'flood_enabled': True, 'flood_limit': 3, 'flood_window_seconds': 10})
+    assert saved['blocked_keywords'] == ['spamword', 'BuyNow']
+    assert saved['flood_enabled'] is True and saved['flood_limit'] == 3
+    settings = await groups.effective_settings(-300)
+    actions = GroupStore.moderate('this has SPAMWORD inside', settings)
+    assert any(a['reason'] == 'blocked keyword' for a in actions)
+    # flood: limit 3 per 10s window, 4th message inside the window trips it
+    assert not groups.flood_exceeded(-300, 42, settings, now=100.0)
+    assert not groups.flood_exceeded(-300, 42, settings, now=101.0)
+    assert not groups.flood_exceeded(-300, 42, settings, now=102.0)
+    assert groups.flood_exceeded(-300, 42, settings, now=103.0)
+    assert not groups.flood_exceeded(-300, 42, settings, now=120.0)
+    # whitelist + member tracking persist on the group record
+    assert await groups.set_whitelisted(-300, 42, True) == [42]
+    assert await groups.is_whitelisted(-300, 42)
+    assert await groups.add_member(-300, 42) is True
+    assert await groups.add_member(-300, 42) is False
+    record = await groups.get_group(-300)
+    assert record['member_ids'] == [42] and record['whitelist_ids'] == [42]
+
+
+async def test_dashboard_local_actor_is_master_when_no_admin_configured(db):
+    '''Dashboard actor -999 stays master when telegram.admin_id is unset.'''
+    from sirchatalot.commands import ROLE_MASTER, CommandCenter
+    cfg = make_config()
+    center = CommandCenter(cfg, db, PersonaStore(db), GroupStore(db))
+    assert await center.role_for(-999) == ROLE_MASTER
+    assert await center.role_for(0) == ROLE_MASTER
+    assert await center.role_for(12345) != ROLE_MASTER
+
+
+async def test_group_member_and_message_actions(api):
+    await api.post('/api/groups', json={'chat_id': '-100', 'title': 'A'})
+    base = '/api/groups/-100/members/555'
+    warned = await (await api.post(base, json={'action': 'warn'})).json()
+    assert warned['warnings'] == 1
+    warned = await (await api.post(base, json={'action': 'warn'})).json()
+    assert warned['warnings'] == 2
+
+    muted = await (await api.post(base, json={'action': 'mute', 'minutes': 10})).json()
+    assert muted['ok'] is True
+    kind, kwargs = api.moderation_calls[-1]
+    assert kind == 'restrict_chat_member'
+    assert kwargs['permissions'].can_send_messages is False
+    assert 'until_date' in kwargs
+
+    kicked = await (await api.post(base, json={'action': 'kick'})).json()
+    assert kicked['ok'] is True
+    kind, kwargs = api.moderation_calls[-1]
+    assert kind == 'ban_chat_member' and 'until_date' in kwargs
+
+    banned = await (await api.post(base, json={'action': 'ban'})).json()
+    assert banned['ok'] is True
+    kind, kwargs = api.moderation_calls[-1]
+    assert kind == 'ban_chat_member' and 'until_date' not in kwargs
+
+    unbanned = await (await api.post(base, json={'action': 'unban'})).json()
+    assert unbanned['ok'] is True
+    assert api.moderation_calls[-1][0] == 'unban_chat_member'
+
+    listed = await (await api.post(base, json={'action': 'whitelist_add'})).json()
+    assert listed['whitelist_ids'] == [555]
+    detail = await (await api.get('/api/groups/-100')).json()
+    assert detail['group']['whitelist_ids'] == [555]
+
+    pinned = await (await api.post('/api/groups/-100/messages/77',
+                                    json={'action': 'pin'})).json()
+    assert pinned['ok'] is True
+    assert api.moderation_calls[-1] == ('pin_chat_message',
+                                        {'chat_id': -100, 'message_id': 77})
+    deleted = await (await api.post('/api/groups/-100/messages/77',
+                                     json={'action': 'delete'})).json()
+    assert deleted['ok'] is True
+    assert api.moderation_calls[-1][0] == 'delete_message'
+
+    # an actor outside master/owners cannot act on the group
+    denied = await api.post(base, json={'action': 'warn', 'actor_id': 424242})
+    assert denied.status == 400
+
+
+async def test_schedule_one_time_media_notify_and_autodelete(api, db):
+    await api.post('/api/groups', json={'chat_id': '-100', 'title': 'A'})
+    bad = await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'date': '26-11-2026', 'text': 'Bad date'})
+    assert bad.status == 400
+    saved = await (await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'date': '2026-11-26', 'kind': 'photo',
+        'media': 'file123', 'text': 'Pic post', 'notify_admin': True,
+        'group_ids': ['-100'], 'verified_only': False,
+        'delete_after_seconds': 30})).json()
+    entry = saved['schedule']
+    assert entry['date'] == '2026-11-26' and entry['kind'] == 'photo'
+    assert entry['notify_admin'] is True
+
+    from sirchatalot.broadcasts import ScheduleService
+    from sirchatalot.groups import GroupStore
+
+    class Bot:
+        def __init__(self):
+            self.photos = []
+            self.messages = []
+            self.deleted = []
+
+        async def send_photo(self, **kwargs):
+            self.photos.append(kwargs)
+            return type('M', (), {'message_id': 5})()
+
+        async def send_message(self, **kwargs):
+            self.messages.append(kwargs)
+            return type('M', (), {'message_id': 6})()
+
+        async def delete_message(self, **kwargs):
+            self.deleted.append(kwargs)
+
+    bot = Bot()
+    service = ScheduleService(db, GroupStore(db), bot, admin_id=999)
+    from datetime import datetime
+    # wrong day: one-time entry must not fire
+    await service.tick(datetime(2026, 11, 27, 9, 30))
+    assert bot.photos == []
+    await service.tick(datetime(2026, 11, 26, 9, 30))
+    assert len(bot.photos) == 1
+    assert bot.photos[0]['photo'] == 'file123'
+    assert bot.photos[0]['caption'] == 'Pic post'
+    # admin notification sent after the run
+    assert any(m.get('chat_id') == 999 for m in bot.messages)
+    # one-time entry disables itself after firing
+    remaining = await db.list_scheduled()
+    assert next(s for s in remaining if s['id'] == entry['id'])['enabled'] is False
+    await service.tick(datetime(2026, 11, 26, 9, 30))
+    assert len(bot.photos) == 1
+    # auto-delete helper removes the post after the delay
+    await service._delete_later(-100, 55, 0.01)
+    assert bot.deleted == [{'chat_id': -100, 'message_id': 55}]
+
+
+class _FakeLearningEngine:
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.calls = []
+
+    async def complete(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        return type('R', (), {'message': {'content': self.outputs.pop(0)}})()
+
+
+async def test_auto_learning_extracts_and_dedupes(db):
+    from sirchatalot.learning_loop import LearningService
+    persona = PersonaStore(db)
+    await persona.save_learning({'lessons': [{'text': 'Always answer briefly'}]})
+    engine = _FakeLearningEngine(
+        ['["User prefers Bengali replies", "User prefers Bengali replies always"]'])
+    service = LearningService(persona, engine)
+    service.collect(7, 'Please reply in Bengali only, English is hard for me',
+                    'Thik hai, ekhon theke Banglay kotha bolbo', 'group:-100')
+    service.collect(7, 'I also want very short answers please',
+                    'Obosshoi, chhoto kore bolbo', None)
+    assert service.pending == 2
+    assert await service.run_once() == 1
+    learning = await persona.get_learning()
+    assert [x['text'] for x in learning['lessons']] == [
+        'Always answer briefly', 'User prefers Bengali replies']
+    assert learning['lessons'][1]['source'] == 'auto'
+    # the pass is recorded in the append-only history, newest first
+    history = [doc async for doc in db.collection('learning_history').find({})]
+    assert len(history) == 1
+    assert history[0]['learned'] == ['User prefers Bengali replies']
+    assert history[0]['count'] == 1 and history[0]['turns'] == 2
+    # the same learning is not added twice on the next pass
+    service.collect(7, 'Please reply in Bengali only please', 'ok', 'private')
+    engine.outputs.append('["User prefers Bengali replies"]')
+    assert await service.run_once() == 0
+
+
+async def test_auto_learning_respects_disabled_setting(db):
+    from sirchatalot.learning_loop import LearningService
+    persona = PersonaStore(db)
+    await persona.save_learning({'auto_learn': False})
+    engine = _FakeLearningEngine(['["Should not be learned at all"]'])
+    service = LearningService(persona, engine)
+    service.collect(1, 'User says something memorable here today',
+                    'Noted, reply text goes here', 'private')
+    assert await service.run_once() == 0
+    assert service.pending == 0
+    assert engine.outputs == ['["Should not be learned at all"]']
+    assert (await persona.get_learning())['lessons'] == []
+
+
+async def test_auto_learning_consolidates_when_list_grows(db):
+    from sirchatalot.learning_loop import LearningService
+    persona = PersonaStore(db)
+    await persona.save_learning({'lessons': [
+        {'text': f'Lesson {i} about topic number {i}'} for i in range(81)]})
+    engine = _FakeLearningEngine([
+        '["A brand new unique lesson about winter"]',
+        '["Be brief", "Be friendly"]'])
+    service = LearningService(persona, engine)
+    service.collect(1, 'Remember that winters are very cold here',
+                    'Noted, winters are cold there', 'private')
+    assert await service.run_once() == 1
+    learning = await persona.get_learning()
+    assert [x['text'] for x in learning['lessons']] == ['Be brief', 'Be friendly']
+    assert len(engine.calls) == 2
+
+
+async def test_chat_turns_feed_auto_learning(db):
+    from tests.test_agent import text_result
+    collected = []
+    manager, _ = make_manager(
+        db, [text_result('Reply in Bengali from now on')],
+        persona=PersonaStore(db),
+        learning_collector=lambda *args: collected.append(args))
+    outcome = await manager.process_text(
+        3, 'Please always reply to me in Bengali language')
+    assert outcome.text == 'Reply in Bengali from now on'
+    assert collected and collected[0][1].startswith('Please always reply')
+    assert collected[0][2] == 'Reply in Bengali from now on'
 
 
 async def test_join_link_placeholder_and_inline_moderated_link(db):
@@ -933,6 +1191,42 @@ def test_dashboard_admin_chat_has_no_fixed_bot_name():
     assert 'Message SirChatalot' not in html
     assert 'SirChatalot error' not in html
     assert "appendResponseSkeleton('Assistant')" in html
+
+
+def test_prompt_setup_has_complete_example_and_sliders():
+    '''Prompt Setup ships a full neutral example and range controls.'''
+    with open('dashboard.html', 'r', encoding='utf-8') as f:
+        html = f.read()
+    assert 'COMPLETE_PROMPT_EXAMPLE' in html
+    assert 'data-action="prompt-config-example"' in html
+    assert 'type="range"' in html
+    for section in ('Base persona:', 'Company:', 'Response style:',
+                    'Welcome messages:', 'Learning:', 'Behaviour:',
+                    'Personal chat:', 'Runtime:', 'Use Hinglish:'):
+        assert section in html
+    # a style created by the prompt must be saved before it is selected
+    assert (html.index("await post('/api/persona',payload)") <
+            html.index("await post('/api/groups',{global:true") <
+            html.index("await post('/api/behaviour',patch.runtime)"))
+    # the prompt stays visible across pane re-renders until edited/cleared,
+    # and the generate action is labelled UPDATE
+    assert 'promptConfigText=this.value' in html
+    assert 'esc(promptConfigText)' in html
+    assert "localStorage.setItem(PROMPT_TEXT_KEY" in html
+    assert "localStorage.getItem(PROMPT_TEXT_KEY" in html
+    assert '>UPDATE</button>' in html
+    assert 'GENERATE PREVIEW' not in html
+    assert "act.textContent='UPDATING… '" in html
+    # settings panel enlarge control and group management controls are wired
+    for marker in ('data-action="drawer-expand"', 'id="i-expand"', 'drawer-big',
+                   'data-action="group-member"', 'data-action="group-message"',
+                   'blockedKeywords', 'id="schDate"', 'bcDeleteAfter',
+                   'group-owner-remove', 'data-action="lesson-edit"',
+                   'LEARN FROM RECENT CHATS NOW', '/api/learning/run',
+                   '/api/learning/history', 'id="learningHistory"', 'scroll-box',
+                   'Groups (global defaults):', 'Auto-learn from chats: on',
+                   'id="lAutoLearn"'):
+        assert marker in html
 
 
 def test_websearch_command_in_command_specs():

@@ -1,6 +1,7 @@
 '''Same-port dashboard/API tests — no network, no real Telegram or MongoDB.'''
 
 import base64
+import json
 
 import pytest
 import pytest_asyncio
@@ -149,6 +150,361 @@ async def test_prompt_preview_returns_only_valid_partial_settings(client, dashbo
     assert saved['behaviour']['max_emojis'] == 2
     assert saved['behaviour']['quality']['max_characters'] == 1200
     assert await db.get_setting('persona')
+
+
+async def test_prompt_preview_retries_once_and_folds_quality(client, dashboard,
+                                                             monkeypatch):
+    '''Undecodable first output is retried; flattened quality is folded.'''
+    server, _, _ = dashboard
+    service = server._services()
+    outputs = [
+        '{"patch": {"persona": {"name": "unterminated',
+        json.dumps({'patch': {
+            'behaviour': {'max_emojis': 3},
+            'quality': {'enabled': True, 'max_characters': 900},
+        }}),
+    ]
+
+    class Result:
+        def __init__(self, content):
+            self.message = {'content': content}
+
+    async def complete(*args, **kwargs):
+        return Result(outputs.pop(0)), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Limit replies to 900 characters.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['behaviour']['quality'] == {
+        'enabled': True, 'max_characters': 900}
+    assert outputs == []
+
+
+async def test_prompt_preview_ignores_trailing_junk_after_json(client, dashboard,
+                                                                monkeypatch):
+    '''A second object/prose after the patch must not fail the preview.'''
+    server, _, _ = dashboard
+    service = server._services()
+    first = json.dumps({'patch': {'persona': {'name': 'Aria'},
+                                  'runtime': {'keep_recent_messages': 9}}})
+
+    class Result:
+        message = {'content': (first + chr(10) + first + chr(10) + '```' + chr(10)
+                               + 'trailing } junk')}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Aria, keep 9 recent messages.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['persona']['name'] == 'Aria'
+    assert preview['patch']['runtime']['keep_recent_messages'] == 9
+
+
+async def test_prompt_preview_controls_all_runtime_settings(client, dashboard,
+                                                            monkeypatch):
+    server, _, cfg = dashboard
+    service = server._services()
+    runtime = {
+        'style': None, 'summarize_too_long': False, 'moderation': True,
+        'keep_recent_messages': 12, 'compact_threshold': 0.6,
+        'image_size': 768, 'end_user_id': False, 'max_session_length': 20,
+    }
+
+    class Result:
+        message = {'content': json.dumps({'patch': {'runtime': runtime}})}
+
+    calls = []
+
+    async def complete(*args, **kwargs):
+        calls.append(kwargs)
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Apply these runtime limits.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['runtime'] == runtime
+    # bounded extraction so UPDATE cannot run away generating past the JSON
+    assert calls and calls[0].get('max_tokens') == 2048
+    assert 'temperature' not in calls[0]
+    assert calls[0].get('stop') == [chr(10) + '```']
+    status, _ = await jpost(client, '/api/behaviour', preview['patch']['runtime'],
+                            headers=headers())
+    assert status == 200
+    _, state = await jget(client, '/api/behaviour', headers=headers())
+    assert state['admin_style'] is None
+    for key, value in runtime.items():
+        if key == 'style':
+            continue
+        assert state['chat'][key] == value
+        assert getattr(cfg.chat, key) == value
+
+
+async def test_learning_run_endpoint(client, dashboard):
+    server, _, _ = dashboard
+    status, _ = await jpost(client, '/api/learning/run', {}, headers=headers())
+    assert status == 503
+
+    class FakeLearning:
+        pending = 2
+
+        async def run_once(self):
+            return 3
+
+    server._services().learning = FakeLearning()
+    status, body = await jpost(client, '/api/learning/run', {}, headers=headers())
+    assert status == 200
+    assert body['learned'] == 3 and body['pending'] == 2
+
+    _, db, _ = dashboard
+    from datetime import datetime, timezone
+    await db.collection('learning_history').insert_one({
+        'ts': datetime.now(timezone.utc),
+        'learned': ['User prefers Bengali replies'], 'count': 1,
+        'consolidated': False, 'turns': 2})
+    status, body = await jget(client, '/api/learning/history', headers=headers())
+    assert status == 200
+    assert body['history'][0]['learned'] == ['User prefers Bengali replies']
+    assert body['history'][0]['count'] == 1
+
+
+async def test_prompt_preview_groups_and_auto_learn(client, dashboard, monkeypatch):
+    server, db, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'learning': {'auto_learn': False},
+            'groups': {'welcome_message': 'Hi {name}, welcome!',
+                       'flood_enabled': True, 'flood_limit': 5,
+                       'blocked_keywords': ['spam']},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Set group welcome and flood limit 5.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['learning'] == {'auto_learn': False}
+    assert preview['patch']['groups']['flood_limit'] == 5
+    assert preview['patch']['groups']['blocked_keywords'] == ['spam']
+
+    # the dashboard applies the groups section as global group defaults
+    status, _ = await jpost(client, '/api/groups',
+                            {'global': True, 'settings': preview['patch']['groups']},
+                            headers=headers())
+    assert status == 200
+    _, groups = await jget(client, '/api/groups', headers=headers())
+    assert groups['defaults']['welcome_message'] == 'Hi {name}, welcome!'
+    assert groups['defaults']['flood_limit'] == 5
+    assert groups['defaults']['blocked_keywords'] == ['spam']
+
+
+async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(
+        client, dashboard, monkeypatch):
+    server, db, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'name': 'Nova', 'fallback': 'Say it is not confirmed.',
+            'styles': {'Warm': {'description': 'Warm',
+                                'system_message': 'Be warm.'}},
+            'runtime': {'style': 'Warm'},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Call it Nova and use a Warm style.'},
+                                  headers=headers())
+    assert status == 200
+    persona = preview['patch']['persona']
+    assert persona['name'] == 'Nova'
+    assert persona['fallback'] == 'Say it is not confirmed.'
+    assert persona['styles']['Warm']['system_message'] == 'Be warm.'
+    assert preview['patch']['runtime'] == {'style': 'Warm'}
+
+    # The dashboard applies persona first, then runtime.
+    status, _ = await jpost(client, '/api/persona', {'persona': persona},
+                            headers=headers())
+    assert status == 200
+    status, _ = await jpost(client, '/api/behaviour', {'style': 'Warm'},
+                            headers=headers())
+    assert status == 200
+    profile = await db.collection('users').find_one({'_id': ADMIN_CHAT_USER_ID})
+    assert profile['style_name'] == 'Warm'
+
+
+async def test_prompt_preview_normalises_single_string_lists(client, dashboard,
+                                                             monkeypatch):
+    server, _, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'persona': {'prewritten_messages': {'welcome': 'Hello {name}!'}},
+            'learning': {'lessons': ['Be brief', {'text': 'Stay polite'}]},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Welcome people and be brief.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['persona']['prewritten_messages']['welcome'] == [
+        'Hello {name}!']
+    assert preview['patch']['learning']['lessons'] == [
+        {'text': 'Be brief'}, {'text': 'Stay polite'}]
+
+
+async def test_prompt_preview_folds_singular_style_key(client, dashboard,
+                                                        monkeypatch):
+    '''Styles flattened as top-level "style" still land in persona.styles.'''
+    server, _, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'name': 'Aria',
+            'system_prompts': {'private': 'Be brief privately.',
+                               'group': 'Be brief in groups.'},
+            'style': {'Warm': {'description': 'Warm',
+                               'system_message': 'Be warm.'}},
+            'runtime': {'style': 'Warm'},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Aria with Warm style.'},
+                                  headers=headers())
+    assert status == 200
+    persona = preview['patch']['persona']
+    assert persona['system_prompts'] == {'private': 'Be brief privately.',
+                                         'group': 'Be brief in groups.'}
+    assert persona['styles']['Warm']['system_message'] == 'Be warm.'
+    assert preview['patch']['runtime'] == {'style': 'Warm'}
+
+
+async def test_prompt_preview_coerces_loose_model_output(client, dashboard,
+                                                         monkeypatch):
+    '''A clear prompt must not fail because the model returned loose types.'''
+    server, _, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'persona': {
+                'name': 'Nova',
+                'age': '28',
+                'company': {'name': 'Acme', 'about': 'tools',
+                            'facts': 'We have 3 stores.'},
+            },
+            'learning': {'lessons': ['Be brief'],
+                         'allowed_links': True, 'blocked_links': False,
+                         'link_policy': 'allow'},
+            'personal': {'first_dm_welcome': 'Hi {name}',
+                         'learning_from_corrections': 'yes',
+                         'full_memory_note': False},
+            'behaviour': {'max_emojis': '2', 'quality': {'max_characters': '1500'}},
+            'runtime': {'keep_recent_messages': '10', 'compact_threshold': '0.6',
+                        'max_session_length': 'none'},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Set Nova up.'}, headers=headers())
+    assert status == 200
+    patch = preview['patch']
+    assert patch['persona']['age'] == 28
+    assert patch['persona']['company'] == {
+        'name': 'Acme', 'facts': ['We have 3 stores.']}
+    assert patch['learning']['lessons'] == [{'text': 'Be brief'}]
+    assert 'allowed_links' not in patch['learning']
+    assert patch['personal']['learning_from_corrections'] is True
+    assert 'full_memory_note' not in patch['personal']
+    assert patch['behaviour']['max_emojis'] == 2
+    assert patch['behaviour']['quality']['max_characters'] == 1500
+    assert patch['runtime']['keep_recent_messages'] == 10
+    assert patch['runtime']['compact_threshold'] == 0.6
+    assert patch['runtime']['max_session_length'] is None
+
+
+async def test_prompt_preview_rejects_out_of_range_values(client, dashboard,
+                                                          monkeypatch):
+    server, _, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps(
+            {'patch': {'runtime': {'keep_recent_messages': 99},
+                       'behaviour': {'max_emojis': 11}}})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, _ = await jpost(client, '/api/persona/prompt-preview',
+                            {'prompt': 'Set impossible limits.'},
+                            headers=headers())
+    assert status == 502
 
 
 async def test_style_definitions_can_be_edited_and_renamed_without_losing_assignments(

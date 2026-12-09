@@ -21,6 +21,7 @@ class Services:
     commands: object | None = None     # commands.CommandCenter
     web_search: object | None = None   # tools.web search engine
     url_opener: object | None = None   # tools.web.UrlOpener
+    learning: object | None = None     # learning_loop.LearningService
 
 
 def get_services(context) -> Services:

@@ -103,19 +103,24 @@ def build_services(cfg: AppConfig, db: Database) -> Services:
 
     from sirchatalot.commands import CommandCenter
     from sirchatalot.groups import GroupStore
+    from sirchatalot.learning_loop import LearningService
+    from sirchatalot.model_registry import summary_engine
     from sirchatalot.persona import PersonaStore
     persona = PersonaStore(db)
     groups = GroupStore(db)
+    learning = LearningService(persona, summary_engine(registry))
 
     chat = ChatManager(cfg, db, registry,
                        image_engine=image_engine, audio_engine=audio_engine,
                        web_search=web_search, url_opener=url_opener,
-                       files_rag=files_rag, memory=memory, persona=persona)
+                       files_rag=files_rag, memory=memory, persona=persona,
+                       learning_collector=learning.collect)
     commands = CommandCenter(cfg, db, persona, groups)
     services = Services(cfg=cfg, db=db, registry=registry, chat=chat,
                         files_proc=files_proc, files_rag=files_rag,
                         persona=persona, groups=groups, commands=commands,
-                        web_search=web_search, url_opener=url_opener)
+                        web_search=web_search, url_opener=url_opener,
+                        learning=learning)
     commands.services = services
     return services
 
@@ -427,9 +432,10 @@ def build_application(cfg: AppConfig, db: Database,
     mcp_manager = None
     dashboard_server = None
     scheduler = None
+    learning_service = None
 
     async def post_init(application: Application) -> None:
-        nonlocal mcp_manager, scheduler
+        nonlocal mcp_manager, scheduler, learning_service
         await db.connect()
         # persisted dashboard settings must be applied before services exist
         await apply_overrides(cfg, db)
@@ -460,13 +466,19 @@ def build_application(cfg: AppConfig, db: Database,
         await reindex_if_embeddings_changed(services)
         await ingest_common_files(services)
         from sirchatalot.broadcasts import ScheduleService
-        scheduler = ScheduleService(db, services.groups, application.bot)
+        scheduler = ScheduleService(db, services.groups, application.bot,
+                                    admin_id=cfg.telegram.admin_id)
         application.bot_data['scheduler'] = scheduler
         scheduler.start()
+        learning_service = getattr(services, 'learning', None)
+        if learning_service is not None:
+            learning_service.start()
         watchdog.start(application)
 
     async def post_shutdown(application: Application) -> None:
         await watchdog.stop()
+        if learning_service is not None:
+            await learning_service.stop()
         if scheduler is not None:
             await scheduler.stop()
         await dashboard_server.stop()

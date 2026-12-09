@@ -1128,6 +1128,8 @@ def test_prompt_setup_has_complete_example_and_sliders():
     # and the generate action is labelled UPDATE
     assert 'promptConfigText=this.value' in html
     assert 'esc(promptConfigText)' in html
+    assert "localStorage.setItem(PROMPT_TEXT_KEY" in html
+    assert "localStorage.getItem(PROMPT_TEXT_KEY" in html
     assert '>UPDATE</button>' in html
     assert 'GENERATE PREVIEW' not in html
     assert "act.textContent='UPDATING… '" in html

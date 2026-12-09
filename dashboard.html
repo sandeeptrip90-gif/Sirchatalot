@@ -559,9 +559,12 @@ async function showRag(){
 const PERSONA_TABS=[['persona','Persona'],['behaviour','Behaviour'],['learning','Learning'],['personal','Personal Chat'],['prompt','Prompt Setup'],['runtime','Runtime']];
 let personaTab='persona';
 let personaPaneRenderId=0;
-// Kept across pane re-renders (tab switches, apply) so the operator's prompt
-// stays visible until they edit it or press CLEAR.
+// Kept across pane re-renders (tab switches, apply) and page reloads via
+// localStorage, so the operator's prompt stays visible until edited/cleared.
+const PROMPT_TEXT_KEY='sirchatalot.promptConfigText';
 let promptConfigText='';
+try{ promptConfigText=localStorage.getItem(PROMPT_TEXT_KEY)||''; }catch(e){ promptConfigText=''; }
+function persistPromptText(){ try{ localStorage.setItem(PROMPT_TEXT_KEY,promptConfigText); }catch(e){} }
 const linesOf = (v)=>String(v||'').split('\n').map(x=>x.trim()).filter(Boolean);
 const joinLines = (v)=>Array.isArray(v)?v.join('\n'):'';
 const boolRows = (prefix, src, keys)=>'<div class="toggle-grid">'+keys.map(k=>`<label class="row"><input type="checkbox" id="${prefix}${k}" ${src&&src[k]?'checked':''}> ${esc(k.replaceAll('_',' '))}</label>`).join('')+'</div>';
@@ -689,7 +692,7 @@ function promptConfigForm(){
       <button type="button" class="btn sm" data-action="prompt-config-example">LOAD COMPLETE EXAMPLE</button>
       <button type="button" class="btn sm ghost" data-action="prompt-config-clear">CLEAR</button>
     </div>
-    ${field('Complete bot instructions', `<textarea id="promptConfigInput" rows="16" placeholder="Describe the bot you want…" oninput="promptConfigText=this.value">${esc(promptConfigText)}</textarea>`)}
+    ${field('Complete bot instructions', `<textarea id="promptConfigInput" rows="16" placeholder="Describe the bot you want…" oninput="promptConfigText=this.value;persistPromptText()">${esc(promptConfigText)}</textarea>`)}
     <div class="hint">Covers: identity, company, scope prompts, keywords, fallback, styles, welcome messages, lessons, links, group behaviour, answer quality, personal chat and runtime limits.</div>
     <button type="button" class="btn wide" data-action="prompt-config-generate">UPDATE</button>
     <div id="promptConfigReview" class="hidden"><div class="divider"></div><h3>Review generated changes</h3>
@@ -1272,19 +1275,20 @@ document.addEventListener('click', async (ev)=>{
     if(a==='prompt-config-example'){
       const input=$('#promptConfigInput');
       promptConfigText=COMPLETE_PROMPT_EXAMPLE;
+      persistPromptText();
       input.value=promptConfigText;
       input.focus(); input.scrollIntoView({block:'nearest'});
       toast('Example loaded — replace every [bracketed] value'); return;
     }
     if(a==='prompt-config-clear'){
-      promptConfigText='';
+      promptConfigText=''; persistPromptText();
       $('#promptConfigInput').value='';
       $('#promptConfigPreview').value='';
       $('#promptConfigReview').classList.add('hidden'); return;
     }
     if(a==='prompt-config-generate'){
       const prompt=$('#promptConfigInput').value.trim();
-      promptConfigText=$('#promptConfigInput').value;
+      promptConfigText=$('#promptConfigInput').value; persistPromptText();
       if(!prompt){ toast('Paste bot instructions first',true); return; }
       act.disabled=true; act.textContent='UPDATING…';
       const startedAt=Date.now();

@@ -92,6 +92,21 @@ async def test_persona_prompt_includes_company_and_lessons(db):
     assert 'Remember configured user preferences.' in block
 
 
+async def test_language_toggle_uses_configured_language_only(db):
+    '''The Hinglish toggle follows the configured persona language, not a literal.'''
+    persona = PersonaStore(db)
+    await persona.save_personal({'use_hinglish': True})
+    await persona.save_persona({'language': 'Marathi'})
+    block = await persona.prompt_block(scope='private')
+    assert 'Marathi' in block
+    assert 'Hinglish' not in block
+    # with no configured language the prompt stays neutral
+    await persona.save_persona({'language': ''})
+    block = await persona.prompt_block(scope='private')
+    assert 'Hinglish' not in block
+    assert 'the language the user writes in' in block
+
+
 async def test_empty_database_has_no_baked_in_persona_or_identity(db):
     persona = PersonaStore(db)
     data = await persona.get_persona()
@@ -175,6 +190,14 @@ async def test_group_defaults_contain_required_keys(db):
                 'join_link', 'welcome_message', 'notes'):
         assert key in defaults
     assert defaults['group_mode'] == 'mentions'
+
+
+async def test_group_default_welcome_is_blank(db):
+    '''A fresh install has no baked-in welcome text for groups.'''
+    assert DEFAULT_GROUP_SETTINGS['welcome_message'] == ''
+    groups = GroupStore(db)
+    await groups.ensure_group(-2, 'Fresh group')
+    assert await groups.render_welcome(-2, name='Asha') == ''
 
 
 async def test_group_settings_update_and_business(db):
@@ -900,6 +923,16 @@ def test_command_center_absent_from_dashboard_html():
     assert "commands:'Command Center'" not in html
     assert 'Command Center' not in html
     assert 'showCommands' not in html
+
+
+def test_dashboard_admin_chat_has_no_fixed_bot_name():
+    '''The admin test chat labels the model by role, not a hardcoded name.'''
+    with open('dashboard.html', 'r', encoding='utf-8') as f:
+        html = f.read()
+    assert 'Chat with SirChatalot' not in html
+    assert 'Message SirChatalot' not in html
+    assert 'SirChatalot error' not in html
+    assert "appendResponseSkeleton('Assistant')" in html
 
 
 def test_websearch_command_in_command_specs():

@@ -219,7 +219,7 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
     <div class="ch">
       <button class="iconbtn" data-toggle="rail" title="Menu"><svg class="i" viewBox="0 0 24 24"><use href="#i-menu"/></svg></button>
       <button class="iconbtn" data-toggle="users" title="People &amp; commands"><svg class="i" viewBox="0 0 24 24"><use href="#i-users"/></svg></button>
-      <div class="t"><h1 id="chatTitle">Chat with SirChatalot</h1><p id="chatSubtitle">Administrator test chat — isolated from Telegram conversations.</p></div>
+      <div class="t"><h1 id="chatTitle">Admin test chat</h1><p id="chatSubtitle">Administrator test chat — isolated from Telegram conversations.</p></div>
       <div class="pw"><button class="pill" data-pop="statusPop"><i class="dot"></i><span>Status</span></button>
         <div class="pop glass" id="statusPop">
           <div class="chip" id="chipBot">Bot Online</div><div class="chip" id="chipUsers">Users: —</div><div class="chip" id="chipDocs">Docs: —</div><div class="chip" id="chipModel">Model: —</div><div class="chip" id="chipStorage">Storage: MongoDB</div>
@@ -234,7 +234,7 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
     <div class="composer">
       <input type="file" id="fileInput" class="hidden">
       <button class="iconbtn" data-action="attach" title="Attach document"><svg class="i" viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
-      <div class="grow"><input id="messageInput" placeholder="Message SirChatalot…" autocomplete="off" onkeydown="if(event.key==='Enter')sendMessage()"></div>
+      <div class="grow"><input id="messageInput" placeholder="Message the assistant…" autocomplete="off" onkeydown="if(event.key==='Enter')sendMessage()"></div>
       <div class="pw"><button class="iconbtn" data-pop="optPop" title="Chat options"><svg class="i" viewBox="0 0 24 24"><use href="#i-sliders"/></svg></button>
         <div class="pop up glass" id="optPop">
           <label class="opt">RAG<input type="checkbox" id="chatRag" checked></label>
@@ -333,7 +333,7 @@ async function refreshUsers(){
     $('#userCount').textContent='('+d.users.length+')';
     const direct=`<div class="user ${selectedUser===null?'sel':''}" data-user="0">
       <div class="avatar" style="background:linear-gradient(135deg,#8b9bff,#5b6cf0)">AI</div>
-      <div style="min-width:0"><div class="name">Talk to me<span class="online"></span></div><div class="meta">Chat with SirChatalot · admin test session</div></div>
+      <div style="min-width:0"><div class="name">Talk to me<span class="online"></span></div><div class="meta">Admin test session</div></div>
       <div class="meta">Direct chat</div>
     </div>`;
     $('#userList').innerHTML = direct+(d.users.length ? d.users.map(u=>`
@@ -348,12 +348,12 @@ async function refreshChat(){
   if(selectedUser){ await showUserConversation(selectedUser); return; }
   try{
     const d=await api('/api/chat');
-    $('#chatTitle').textContent='Chat with SirChatalot';
+    $('#chatTitle').textContent='Admin test chat';
     $('#chatSubtitle').textContent='Administrator test chat — isolated from Telegram conversations.';
     currentConversationFiles=null;
     $('#messages').innerHTML = d.messages.length ? d.messages.map(m=>`
       <div class="msg ${m.role==='user'?'you':''}">
-        <div class="who">${m.role==='user'?'You':'SirChatalot'}</div>
+        <div class="who">${m.role==='user'?'You':'Assistant'}</div>
         <div>${md(m.text||(m.tool_calls?'[tool calls]':''))}</div>
       </div>`).join('') : '<div class="empty">No messages yet. Ask the bot something below.</div>';
     $('#messages').scrollTop=$('#messages').scrollHeight;
@@ -369,7 +369,7 @@ async function showUserConversation(uid){
     const messages=(d.messages||[]).filter(m=>['user','assistant','tool','function'].includes(m.role));
     $('#messages').innerHTML=messages.length?messages.map(m=>`
       <div class="msg ${m.role==='user'?'you':''}">
-        <div class="who">${m.role==='user'?esc(name):(['tool','function'].includes(m.role)?`Tool${m.name?': '+esc(m.name):' result'}`:'SirChatalot')}</div>
+        <div class="who">${m.role==='user'?esc(name):(['tool','function'].includes(m.role)?`Tool${m.name?': '+esc(m.name):' result'}`:'Assistant')}</div>
         <div>${md(m.text||(m.tool_calls?'[tool calls]':''))}</div>
       </div>`).join(''):'<div class="empty">No messages in this conversation yet.</div>';
     const files=u.files||[];
@@ -418,11 +418,11 @@ async function sendMessage(){
   const box=$('#messages');
   box.insertAdjacentHTML('beforeend','<div class="msg you"><div class="who">You</div><div>'+md(text)+'</div></div>');
   box.scrollTop=box.scrollHeight;
-  const skeleton=appendResponseSkeleton('SirChatalot');
+  const skeleton=appendResponseSkeleton('Assistant');
   try{
     const d=await post('/api/chat',{message:text});
     skeleton.remove();
-    box.insertAdjacentHTML('beforeend','<div class="msg"><div class="who">SirChatalot</div><div>'+md(d.text)+'</div></div>');
+    box.insertAdjacentHTML('beforeend','<div class="msg"><div class="who">Assistant</div><div>'+md(d.text)+'</div></div>');
     box.scrollTop=box.scrollHeight;
     refreshStatus();
   }catch(e){ skeleton.remove(); toast(e.message,true); await refreshChat(); }
@@ -616,7 +616,7 @@ function behaviourForm(d){
 }
 function learningForm(d){
   const l=d.learning||{}, lessons=l.lessons||[];
-  return `${field('Add a lesson',`<input id="lNew" placeholder="Always answer in Hinglish">`)}
+  return `${field('Add a lesson',`<input id="lNew" placeholder="Always answer briefly">`)}
     <button type="button" class="btn wide" data-action="lesson-add">ADD LESSON</button>
     <div class="divider"></div><h3>Lessons</h3><div id="lessonList">${lessons.length?lessons.map((x,i)=>`<div class="list-item"><span>${esc(x.text)}</span><button type="button" class="btn sm red" data-action="lesson-del" data-idx="${i}" aria-label="Delete lesson">✕</button></div>`).join(''):'<div class="empty">No lessons yet</div>'}</div>
     <div class="divider"></div>${field('Link policy',`<select id="lPolicy"><option value="allow" ${l.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${l.link_policy==='block'?'selected':''}>Block</option></select>`)}
@@ -740,7 +740,7 @@ async function showWeb(){
 }
 async function showImage(){
   setPanel('Image Generation',`<h3>Image engine</h3><div id="imgInfo">Loading…</div><div class="divider"></div>
-    <div class="hint">Use /imagine in Telegram or just ask the model to draw something. Images are generated by SirChatalot's existing engine.</div>`);
+    <div class="hint">Use /imagine in Telegram or just ask the model to draw something. Images are generated by the configured image engine.</div>`);
   try{
     const s=await api('/api/status');
     $('#imgInfo').innerHTML=kv('Runtime feature',s.features.image?'enabled':'disabled')+

@@ -266,7 +266,7 @@ class ErrorNotifier:
         if not self._should_notify(key):
             return
         user = getattr(update, 'effective_user', None)
-        text = (f'⚠️ SirChatalot error\n'
+        text = (f'⚠️ Bot error\n'
                 f'User: {user.id if user else "?"}\n'
                 f'{key}')
         for admin_id in self.admin_ids:

@@ -1,6 +1,6 @@
 '''
 Shared command registry, permission checks, executor, audit log and the
-Telegram/dashboard adapters for the 22 Ishani commands.
+Telegram/dashboard adapters for the 22 built-in commands.
 
 Telegram handlers and the dashboard call the *same* ``CommandCenter.execute``
 method, so there is exactly one implementation of every command. Command

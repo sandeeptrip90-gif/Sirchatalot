@@ -289,7 +289,8 @@ class PersonaStore:
             lines.append('\n# Personal chat')
             lines.append('- This is a private one-to-one chat; no group join is required.')
             if personal.get('use_hinglish') or personal.get('natural_hinglish'):
-                lines.append('- Reply naturally in Hinglish when the user does.')
+                reply_language = language or 'the language the user writes in'
+                lines.append(f'- Reply naturally in {reply_language} when the user does.')
             if personal.get('learning_from_corrections'):
                 lines.append('- Learn from user corrections and remember them.')
             if not personal.get('personalised_replies', True):

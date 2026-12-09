@@ -70,7 +70,7 @@ async def _reply_outcome(update: Update, context, outcome) -> None:
     _track(context, update.effective_user.id, sent)
 
 
-# ---- shared Ishani command adapter ----
+# ---- shared command adapter ----
 
 GROUP_TYPES = ('group', 'supergroup')
 
@@ -436,7 +436,7 @@ async def _group_message_allowed(update, context, services) -> bool:
     is_admin = await _is_group_admin(update, context)
     sender = update.effective_user
     # Moderation covers both the message text and URLs hidden in inline
-    # buttons (Ishani used inline-button links as a moderation bypass).
+    # buttons (legacy builds used inline-button links as a moderation bypass).
     button_urls = []
     markup = getattr(message, 'reply_markup', None)
     for row in getattr(markup, 'inline_keyboard', None) or []:

@@ -1187,93 +1187,191 @@ class DashboardServer:
                         'learning': DEFAULT_LEARNING, 'personal': DEFAULT_PERSONAL,
                         'runtime': runtime_defaults}
 
+            # Extraction from a language model is not a strict parser. Models
+            # routinely return a bare string where a list was requested, a
+            # number as text, or an extra descriptive key. None of that changes
+            # what the operator clearly meant, so values are coerced where the
+            # meaning is unambiguous and only genuinely unusable values are
+            # dropped. Drop is a sentinel, not None: None is a real value for
+            # nullable fields such as runtime.max_session_length.
+            SKIP = object()
+
+            def as_text(value):
+                if isinstance(value, str):
+                    return value
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return str(value)
+                return SKIP
+
+            def as_bool(value):
+                if isinstance(value, bool):
+                    return value
+                if isinstance(value, (int, float)) and value in (0, 1):
+                    return bool(value)
+                if isinstance(value, str):
+                    lowered = value.strip().casefold()
+                    if lowered in ('true', 'yes', 'on', '1', 'enabled'):
+                        return True
+                    if lowered in ('false', 'no', 'off', '0', 'disabled'):
+                        return False
+                return SKIP
+
+            def as_number(value, kind):
+                if isinstance(value, bool):
+                    return SKIP
+                if isinstance(value, (int, float)):
+                    return int(value) if kind is int else float(value)
+                if isinstance(value, str):
+                    try:
+                        return int(float(value)) if kind is int else float(value)
+                    except ValueError:
+                        return SKIP
+                return SKIP
+
+            ranges = {
+                'behaviour.max_emojis': (0, 10),
+                'behaviour.quality.max_emojis': (0, 10),
+                'behaviour.quality.max_characters': (0, 8000),
+                'runtime.keep_recent_messages': (2, 40),
+                'runtime.compact_threshold': (0.1, 1.0),
+            }
+
             def validate(value, default, path):
                 if path == 'runtime.style' and value is None:
                     return None
+                if path == 'runtime.max_session_length' and (
+                        value in (None, '', False) or
+                        (isinstance(value, str) and value.strip().casefold() in
+                         ('none', 'no limit', 'unlimited', 'n/a'))):
+                    return None
                 if isinstance(default, dict):
-                    if not isinstance(value, dict):
-                        raise ValueError(f'{path} must be an object')
                     if path.endswith('.keyword_responses'):
-                        if not all(isinstance(key, str) and isinstance(item, str)
-                                   for key, item in value.items()):
-                            raise ValueError(f'{path} must map text to text')
-                        return value
+                        if not isinstance(value, dict):
+                            return SKIP
+                        clean_pairs = {}
+                        for key, item in value.items():
+                            text = as_text(item)
+                            if (isinstance(key, str) and key.strip() and
+                                    text is not SKIP and text.strip()):
+                                clean_pairs[key.strip()] = text
+                        return clean_pairs or SKIP
                     if path.endswith('.styles'):
+                        if isinstance(value, list):
+                            value = {
+                                str(item.get('name') or item.get('style') or ''): item
+                                for item in value if isinstance(item, dict)}
+                        if not isinstance(value, dict):
+                            return SKIP
                         clean_styles = {}
                         for name, style in value.items():
                             if not isinstance(name, str) or not name.strip():
-                                raise ValueError(f'{path} has an invalid style name')
+                                continue
+                            name = name.strip()
                             if style is None:
                                 clean_styles[name] = None
                                 continue
-                            if not isinstance(style, dict) or set(style) - {'description', 'system_message'}:
-                                raise ValueError(f'{path}.{name} has invalid fields')
-                            if not all(isinstance(text, str)
-                                       for text in style.values()):
-                                raise ValueError(f'{path}.{name} values must be text')
-                            clean_styles[name] = style
-                        return clean_styles
-                    unknown = set(value) - set(default)
-                    if unknown:
-                        raise ValueError(f'{path} contains unsupported fields')
-                    return {key: validate(item, default[key], f'{path}.{key}')
-                            for key, item in value.items()}
+                            if isinstance(style, str):
+                                clean_styles[name] = {'description': style,
+                                                      'system_message': style}
+                                continue
+                            if not isinstance(style, dict):
+                                continue
+                            clean_style = {}
+                            for key in ('description', 'system_message'):
+                                if key in style:
+                                    text = as_text(style[key])
+                                    if text is not SKIP and text.strip():
+                                        clean_style[key] = text
+                            if clean_style:
+                                clean_styles[name] = clean_style
+                        return clean_styles or SKIP
+                    if not isinstance(value, dict):
+                        # A plain string is a natural way to give the company
+                        # name; it maps to the only field it can mean.
+                        if path == 'persona.company':
+                            text = as_text(value)
+                            return {'name': text} if text is not SKIP else SKIP
+                        return SKIP
+                    clean = {}
+                    for key, item in value.items():
+                        if key not in default:
+                            # Extra descriptive keys are not settings; ignore
+                            # them instead of rejecting the whole instruction.
+                            continue
+                        result = validate(item, default[key], f'{path}.{key}')
+                        if result is not SKIP:
+                            clean[key] = result
+                    return clean or SKIP
                 if isinstance(default, list):
-                    # Models frequently return one item as a bare string. It is
-                    # unambiguous, so normalise it instead of rejecting a valid
-                    # instruction the operator wrote.
                     if isinstance(value, str):
-                        value = [{'text': value}] if path.endswith('.lessons') else [value]
+                        value = [value]
                     if not isinstance(value, list):
-                        raise ValueError(f'{path} must be an array')
-                    if default:
-                        sample = default[0]
-                        return [validate(item, sample, path) for item in value]
+                        return SKIP
                     if path.endswith('.lessons'):
-                        items = [{'text': item} if isinstance(item, str) else item
-                                 for item in value]
-                        return [validate(item, {'text': ''}, path) for item in items]
-                    if not all(isinstance(item, str) for item in value):
-                        raise ValueError(f'{path} must contain strings')
-                    return value
+                        items = []
+                        for item in value:
+                            if isinstance(item, str):
+                                text = item.strip()
+                            elif isinstance(item, dict):
+                                raw_text = item.get('text') or item.get('lesson') or ''
+                                text = as_text(raw_text)
+                            else:
+                                text = SKIP
+                            if text is not SKIP and text:
+                                items.append({'text': text})
+                        return items or SKIP
+                    items = []
+                    for item in value:
+                        text = as_text(item)
+                        if text is not SKIP and text.strip():
+                            items.append(text)
+                    return items or SKIP
                 if default is None:
-                    if value is not None and not isinstance(value, (str, int, float)):
-                        raise ValueError(f'{path} has an invalid value')
-                elif isinstance(default, bool):
-                    if not isinstance(value, bool):
-                        raise ValueError(f'{path} must be true or false')
-                elif isinstance(default, int):
-                    if isinstance(value, bool) or not isinstance(value, int):
-                        raise ValueError(f'{path} must be an integer')
-                elif isinstance(default, float):
-                    if isinstance(value, bool) or not isinstance(value, (int, float)):
-                        raise ValueError(f'{path} must be a number')
-                elif isinstance(default, str) and not isinstance(value, str):
-                    raise ValueError(f'{path} must be text')
-                ranges = {
-                    'behaviour.max_emojis': (0, 10),
-                    'behaviour.quality.max_emojis': (0, 10),
-                    'behaviour.quality.max_characters': (0, 8000),
-                    'runtime.keep_recent_messages': (2, 40),
-                    'runtime.compact_threshold': (0.1, 1.0),
-                }
-                if value is not None and path in ranges:
-                    low, high = ranges[path]
-                    if not low <= value <= high:
-                        raise ValueError(f'{path} is out of range')
-                if (value is not None and path in
-                        ('runtime.image_size', 'runtime.max_session_length')):
-                    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                        raise ValueError(f'{path} must be a positive integer')
-                return value
+                    if value is None:
+                        return None
+                    number = as_number(value, int)
+                    if number is not SKIP:
+                        return number
+                    # persona.age is the only other nullable field: a
+                    # placeholder like "[optional age]" is not a usable age.
+                    if path == 'persona.age':
+                        return SKIP
+                    text = as_text(value)
+                    return text if text is not SKIP else SKIP
+                if isinstance(default, bool):
+                    return as_bool(value)
+                if isinstance(default, int):
+                    number = as_number(value, int)
+                    if number is SKIP:
+                        return SKIP
+                    if path in ranges and not ranges[path][0] <= number <= ranges[path][1]:
+                        return SKIP
+                    if path in ('runtime.image_size',) and number <= 0:
+                        return SKIP
+                    return number
+                if isinstance(default, float):
+                    number = as_number(value, float)
+                    if number is SKIP:
+                        return SKIP
+                    if path in ranges and not ranges[path][0] <= number <= ranges[path][1]:
+                        return SKIP
+                    return number
+                if isinstance(default, str):
+                    return as_text(value)
+                return SKIP
 
             if not isinstance(patch, dict) or not patch:
                 raise ValueError('Expected a non-empty settings patch')
             clean = {}
             for section, values in patch.items():
-                if section not in defaults or not isinstance(values, dict):
-                    raise ValueError('Unsupported settings section')
-                clean[section] = validate(values, defaults[section], section)
+                if section not in defaults:
+                    # Unknown top-level keys are model noise, not settings.
+                    continue
+                result = validate(values, defaults[section], section)
+                if result is not SKIP and (not isinstance(result, dict) or result):
+                    clean[section] = result
+            if not clean:
+                raise ValueError('No usable settings were found in the patch')
             if 'runtime' in clean:
                 style = clean['runtime'].get('style')
                 # A single prompt may create a style and select it in the same

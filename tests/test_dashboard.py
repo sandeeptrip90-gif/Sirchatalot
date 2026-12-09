@@ -261,6 +261,57 @@ async def test_prompt_preview_normalises_single_string_lists(client, dashboard,
         {'text': 'Be brief'}, {'text': 'Stay polite'}]
 
 
+async def test_prompt_preview_coerces_loose_model_output(client, dashboard,
+                                                         monkeypatch):
+    '''A clear prompt must not fail because the model returned loose types.'''
+    server, _, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'persona': {
+                'name': 'Nova',
+                'age': '28',
+                'company': {'name': 'Acme', 'about': 'tools',
+                            'facts': 'We have 3 stores.'},
+            },
+            'learning': {'lessons': ['Be brief'],
+                         'allowed_links': True, 'blocked_links': False,
+                         'link_policy': 'allow'},
+            'personal': {'first_dm_welcome': 'Hi {name}',
+                         'learning_from_corrections': 'yes',
+                         'full_memory_note': False},
+            'behaviour': {'max_emojis': '2', 'quality': {'max_characters': '1500'}},
+            'runtime': {'keep_recent_messages': '10', 'compact_threshold': '0.6',
+                        'max_session_length': 'none'},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Set Nova up.'}, headers=headers())
+    assert status == 200
+    patch = preview['patch']
+    assert patch['persona']['age'] == 28
+    assert patch['persona']['company'] == {
+        'name': 'Acme', 'facts': ['We have 3 stores.']}
+    assert patch['learning']['lessons'] == [{'text': 'Be brief'}]
+    assert 'allowed_links' not in patch['learning']
+    assert patch['personal']['learning_from_corrections'] is True
+    assert 'full_memory_note' not in patch['personal']
+    assert patch['behaviour']['max_emojis'] == 2
+    assert patch['behaviour']['quality']['max_characters'] == 1500
+    assert patch['runtime']['keep_recent_messages'] == 10
+    assert patch['runtime']['compact_threshold'] == 0.6
+    assert patch['runtime']['max_session_length'] is None
+
+
 async def test_prompt_preview_rejects_out_of_range_values(client, dashboard,
                                                           monkeypatch):
     server, _, _ = dashboard

@@ -1709,6 +1709,17 @@ class DashboardServer:
         learned = await learning.run_once()
         return self._ok(learned=learned, pending=learning.pending)
 
+    async def learning_history(self, request):
+        '''Append-only history of every automatic learning pass.'''
+        cursor = self.db.collection('learning_history').find({}).sort('ts', -1).limit(100)
+        out = []
+        async for doc in cursor:
+            item = dict(doc)
+            item.pop('_id', None)
+            item['ts'] = _json_safe(item.get('ts'))
+            out.append(item)
+        return self._ok(history=out)
+
     # ---- group member / message management ----
 
     async def _group_actor_scope(self, body):
@@ -2169,6 +2180,7 @@ class DashboardServer:
             ('POST', '/api/schedule', self.schedule),
             ('DELETE', '/api/schedule/{id}', self.schedule_delete),
             ('POST', '/api/learning/run', self.learning_run),
+            ('GET', '/api/learning/history', self.learning_history),
             ('POST', '/api/web-search', self.web_search),
             ('GET', '/api/web-search-history', self.web_search_history),
             ('GET', '/api/telegram', self.telegram),

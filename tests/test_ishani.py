@@ -839,6 +839,11 @@ async def test_auto_learning_extracts_and_dedupes(db):
     assert [x['text'] for x in learning['lessons']] == [
         'Always answer briefly', 'User prefers Bengali replies']
     assert learning['lessons'][1]['source'] == 'auto'
+    # the pass is recorded in the append-only history, newest first
+    history = [doc async for doc in db.collection('learning_history').find({})]
+    assert len(history) == 1
+    assert history[0]['learned'] == ['User prefers Bengali replies']
+    assert history[0]['count'] == 1 and history[0]['turns'] == 2
     # the same learning is not added twice on the next pass
     service.collect(7, 'Please reply in Bengali only please', 'ok', 'private')
     engine.outputs.append('["User prefers Bengali replies"]')
@@ -1202,7 +1207,8 @@ def test_prompt_setup_has_complete_example_and_sliders():
                    'data-action="group-member"', 'data-action="group-message"',
                    'blockedKeywords', 'id="schDate"', 'bcDeleteAfter',
                    'group-owner-remove', 'data-action="lesson-edit"',
-                   'LEARN FROM RECENT CHATS NOW', '/api/learning/run'):
+                   'LEARN FROM RECENT CHATS NOW', '/api/learning/run',
+                   '/api/learning/history', 'id="learningHistory"', 'scroll-box'):
         assert marker in html
 
 

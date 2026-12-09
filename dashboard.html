@@ -112,6 +112,9 @@ body:has(#chipBot.on) .dot{background:var(--ok);box-shadow:0 0 0 4px rgba(95,227
 .msg a{color:#b9c2ff}.msg ul,.msg ol{padding-left:20px;margin:6px 0}
 .empty{padding:26px 18px;text-align:center;color:var(--m);font-size:13px}
 #messages>.empty{margin:auto}
+.scroll-box{max-height:300px;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}
+.scroll-box::-webkit-scrollbar{width:8px}
+.scroll-box::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:99px}
 
 .composer{position:absolute;left:22px;right:22px;bottom:20px;display:flex;align-items:center;gap:8px;padding:8px;border-radius:99px;background:linear-gradient(150deg,rgba(70,76,104,.55),rgba(30,34,48,.7));border:var(--hair);box-shadow:var(--sh);backdrop-filter:blur(30px) saturate(170%);-webkit-backdrop-filter:blur(30px) saturate(170%)}
 .composer .grow{flex:1;min-width:0}
@@ -209,8 +212,9 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
  .composer{left:10px;right:10px;bottom:12px}.ch{padding:14px 14px 8px}.pill span{display:none}.pill{padding:0 13px}
 }
 @media(prefers-reduced-motion:reduce){*{transition-duration:.01ms!important}}
-/* enlarged settings panel (toggle in the panel header) */
-body.drawer-big .drawer{width:min(880px,94vw)!important}
+/* enlarged settings panel (toggle in the panel header): fixed overlay so it
+   never pushes the layout past the viewport edge */
+body.drawer-big .drawer{position:fixed;top:12px;right:12px;bottom:12px;width:min(880px,94vw)!important;z-index:40}
 body.drawer-big .drawer>*{min-width:0}
 body.drawer-big #settingsContent{padding:10px 30px 30px}
 body.drawer-big .toggle-grid{grid-template-columns:1fr 1fr 1fr}
@@ -596,7 +600,19 @@ async function renderPersonaPane(){
     pane.innerHTML = selectedTab==='persona' ? personaForm(d)
       : selectedTab==='behaviour' ? behaviourForm(d)
       : selectedTab==='learning' ? learningForm(d) : selectedTab==='personal' ? personalForm(d) : promptConfigForm();
+    if(selectedTab==='learning'&&isCurrent()) loadLearningHistory();
   }catch(e){ if(isCurrent()) pane.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
+}
+async function loadLearningHistory(){
+  const box=$('#learningHistory'); if(!box||!box.isConnected) return;
+  try{
+    const d=await api('/api/learning/history');
+    if(!box.isConnected) return;
+    const rows=(d.history||[]).map(h=>`<div class="list-item" style="display:block">
+      <div class="row"><b>${esc(h.count||0)} learned</b>${h.consolidated?'<span class="badge lime">consolidated</span>':''}<span class="hint" style="margin:0">${esc(String(h.ts||'').replace('T',' ').slice(0,16))} · from ${esc(h.turns||0)} chat turn(s)</span></div>
+      <div class="hint">${esc((h.learned||[]).join(' · '))}</div></div>`).join('');
+    box.innerHTML=rows||'<div class="empty">Nothing learned yet</div>';
+  }catch(e){ if(box.isConnected) box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
 }
 const COMPLETE_PROMPT_EXAMPLE = `Bot name: [Bot name]
 Age: [optional age]
@@ -754,7 +770,10 @@ function learningForm(d){
     <div class="divider"></div><h3>Lessons</h3>
     <div class="hint">New lessons are learned automatically from chats and group messages, shortened and merged as they grow. Edit or remove any lesson here.</div>
     <button type="button" class="btn wide" data-action="learning-run-now">LEARN FROM RECENT CHATS NOW</button>
-    <div id="lessonList" style="margin-top:10px">${lessons.length?lessons.map(lessonRow).join(''):'<div class="empty">No lessons yet</div>'}</div>
+    <div id="lessonList" class="scroll-box" style="margin-top:10px">${lessons.length?lessons.map(lessonRow).join(''):'<div class="empty">No lessons yet</div>'}</div>
+    <div class="divider"></div><h3>Learning history</h3>
+    <div class="hint">Everything the bot has ever learned, newest first. Editing or consolidating current lessons never removes this history.</div>
+    <div id="learningHistory" class="scroll-box" style="margin-top:8px"><div class="empty">Loading history…</div></div>
     <div class="divider"></div>${field('Link policy',`<select id="lPolicy"><option value="allow" ${l.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${l.link_policy==='block'?'selected':''}>Block</option></select>`)}
     ${field('Allowed links (one per line)',`<textarea id="lAllowed" rows="3">${esc(joinLines(l.allowed_links))}</textarea>`)}
     ${field('Blocked links (one per line)',`<textarea id="lBlocked" rows="3">${esc(joinLines(l.blocked_links))}</textarea>`)}

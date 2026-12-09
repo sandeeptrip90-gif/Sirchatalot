@@ -124,6 +124,7 @@ COLLECTIONS = {
     'web_tokens': 'web_tokens',
     'broadcasts': 'broadcasts',
     'scheduled_messages': 'scheduled_messages',
+    'learning_history': 'learning_history',
     'web_search_history': 'web_search_history',
     'mcp_servers': 'mcp_servers',
 }
@@ -272,6 +273,7 @@ class Database:
             ('invitations', 'expires_at', False),
             ('web_tokens', 'token_hash', True),
             ('broadcasts', 'ts', False),
+            ('learning_history', 'ts', False),
             ('scheduled_messages', 'enabled', False),
             ('web_search_history', [('user_id', ASCENDING), ('ts', ASCENDING)], False),
             ('mcp_servers', 'name', True),

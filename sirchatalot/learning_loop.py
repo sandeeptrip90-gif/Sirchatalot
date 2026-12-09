@@ -146,6 +146,19 @@ class LearningService:
         ], max_tokens=max_tokens)
         return _parse_string_list(result.message.get('content') or '')
 
+    async def _record_history(self, learned: list, consolidated: bool,
+                              turns: int) -> None:
+        '''Append-only record of what was learned; editing or consolidating
+        the live lessons never rewrites this history.'''
+        try:
+            await self.persona.db.collection('learning_history').insert_one({
+                'ts': datetime.now(timezone.utc),
+                'learned': learned, 'count': len(learned),
+                'consolidated': bool(consolidated), 'turns': turns,
+            })
+        except Exception:
+            logger.debug('Could not record learning history', exc_info=True)
+
     async def _consolidate(self, lessons: list) -> list:
         numbered = '\n'.join(f'{i + 1}. {text}'
                              for i, text in enumerate(_lesson_texts(lessons)))
@@ -208,10 +221,12 @@ class LearningService:
                        if isinstance(item, dict)]
             lessons += [{'id': secrets.token_hex(4), 'text': text,
                          'source': 'auto', 'created_at': now} for text in fresh]
-            if len(lessons) > CONSOLIDATE_AT:
+            consolidated = len(lessons) > CONSOLIDATE_AT
+            if consolidated:
                 lessons = await self._consolidate(lessons)
             lessons = lessons[-HARD_CAP:]
             await self.persona.save_learning({**learning, 'lessons': lessons})
+            await self._record_history(fresh, consolidated, len(turns))
             logger.info('Auto-learning added %d lesson(s), %d total',
                         len(fresh), len(lessons))
             return len(fresh)

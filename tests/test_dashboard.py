@@ -275,6 +275,17 @@ async def test_learning_run_endpoint(client, dashboard):
     assert status == 200
     assert body['learned'] == 3 and body['pending'] == 2
 
+    _, db, _ = dashboard
+    from datetime import datetime, timezone
+    await db.collection('learning_history').insert_one({
+        'ts': datetime.now(timezone.utc),
+        'learned': ['User prefers Bengali replies'], 'count': 1,
+        'consolidated': False, 'turns': 2})
+    status, body = await jget(client, '/api/learning/history', headers=headers())
+    assert status == 200
+    assert body['history'][0]['learned'] == ['User prefers Bengali replies']
+    assert body['history'][0]['count'] == 1
+
 
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(
         client, dashboard, monkeypatch):

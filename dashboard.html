@@ -565,6 +565,7 @@ const PROMPT_TEXT_KEY='sirchatalot.promptConfigText';
 let promptConfigText='';
 try{ promptConfigText=localStorage.getItem(PROMPT_TEXT_KEY)||''; }catch(e){ promptConfigText=''; }
 function persistPromptText(){ try{ localStorage.setItem(PROMPT_TEXT_KEY,promptConfigText); }catch(e){} }
+let editingLesson=-1;
 const linesOf = (v)=>String(v||'').split('\n').map(x=>x.trim()).filter(Boolean);
 const joinLines = (v)=>Array.isArray(v)?v.join('\n'):'';
 const boolRows = (prefix, src, keys)=>'<div class="toggle-grid">'+keys.map(k=>`<label class="row"><input type="checkbox" id="${prefix}${k}" ${src&&src[k]?'checked':''}> ${esc(k.replaceAll('_',' '))}</label>`).join('')+'</div>';
@@ -745,9 +746,15 @@ function behaviourForm(d){
 }
 function learningForm(d){
   const l=d.learning||{}, lessons=l.lessons||[];
+  const lessonRow=(x,i)=> i===editingLesson
+    ? `<div class="list-item" style="display:block"><input id="lessonEditText" value="${esc(x.text||'')}"><div class="row" style="margin-top:8px"><button type="button" class="btn sm red" data-action="lesson-edit-save" data-idx="${i}">Save lesson</button><button type="button" class="btn sm ghost" data-action="lesson-edit-cancel">Cancel</button></div></div>`
+    : `<div class="list-item"><span>${esc(x.text)}${x.source?' <span class="badge lime">auto</span>':''}</span><span class="row" style="gap:6px;flex:none"><button type="button" class="btn sm ghost" data-action="lesson-edit" data-idx="${i}">Edit</button><button type="button" class="btn sm red" data-action="lesson-del" data-idx="${i}" aria-label="Delete lesson">✕</button></span></div>`;
   return `${field('Add a lesson',`<input id="lNew" placeholder="Always answer briefly">`)}
     <button type="button" class="btn wide" data-action="lesson-add">ADD LESSON</button>
-    <div class="divider"></div><h3>Lessons</h3><div id="lessonList">${lessons.length?lessons.map((x,i)=>`<div class="list-item"><span>${esc(x.text)}</span><button type="button" class="btn sm red" data-action="lesson-del" data-idx="${i}" aria-label="Delete lesson">✕</button></div>`).join(''):'<div class="empty">No lessons yet</div>'}</div>
+    <div class="divider"></div><h3>Lessons</h3>
+    <div class="hint">New lessons are learned automatically from chats and group messages, shortened and merged as they grow. Edit or remove any lesson here.</div>
+    <button type="button" class="btn wide" data-action="learning-run-now">LEARN FROM RECENT CHATS NOW</button>
+    <div id="lessonList" style="margin-top:10px">${lessons.length?lessons.map(lessonRow).join(''):'<div class="empty">No lessons yet</div>'}</div>
     <div class="divider"></div>${field('Link policy',`<select id="lPolicy"><option value="allow" ${l.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${l.link_policy==='block'?'selected':''}>Block</option></select>`)}
     ${field('Allowed links (one per line)',`<textarea id="lAllowed" rows="3">${esc(joinLines(l.allowed_links))}</textarea>`)}
     ${field('Blocked links (one per line)',`<textarea id="lBlocked" rows="3">${esc(joinLines(l.blocked_links))}</textarea>`)}
@@ -1335,7 +1342,17 @@ document.addEventListener('click', async (ev)=>{
       cache.persona=null; toast('Lesson added'); await renderPersonaPane(); return; }
     if(a==='lesson-del'){ const d=cache.persona||await api('/api/persona');
       const lessons=(d.learning.lessons||[]).filter((_,i)=>i!==Number(act.dataset.idx));
+      editingLesson=-1;
       await post('/api/persona',{learning:{...d.learning,lessons}}); cache.persona=null; toast('Lesson removed'); await renderPersonaPane(); return; }
+    if(a==='lesson-edit'){ editingLesson=Number(act.dataset.idx); await renderPersonaPane(); $('#lessonEditText')?.focus(); return; }
+    if(a==='lesson-edit-cancel'){ editingLesson=-1; await renderPersonaPane(); return; }
+    if(a==='lesson-edit-save'){ const text=$('#lessonEditText').value.trim(); if(!text){ toast('Lesson cannot be empty',true); return; }
+      const d=cache.persona||await api('/api/persona');
+      const lessons=(d.learning.lessons||[]).map((x,i)=>i===Number(act.dataset.idx)?{...x,text}:x);
+      editingLesson=-1;
+      await post('/api/persona',{learning:{...d.learning,lessons}}); cache.persona=null; toast('Lesson updated'); await renderPersonaPane(); return; }
+    if(a==='learning-run-now'){ const r=await post('/api/learning/run',{});
+      cache.persona=null; toast(r.learned?('Learned '+r.learned+' new lesson(s)'):'No new lessons found'); await renderPersonaPane(); return; }
     if(a==='group-select'){ groupSelected=act.dataset.chat; await showGroups(); return; }
     if(a==='group-register'){ const chat=$('#newGroupId').value.trim(); if(!chat){ toast('Chat id is required',true); return; }
       await post('/api/groups',{chat_id:chat,title:$('#newGroupTitle').value.trim()}); groupSelected=chat; toast('Group registered'); await showGroups(); return; }

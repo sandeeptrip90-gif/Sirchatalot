@@ -259,6 +259,23 @@ async def test_prompt_preview_controls_all_runtime_settings(client, dashboard,
         assert getattr(cfg.chat, key) == value
 
 
+async def test_learning_run_endpoint(client, dashboard):
+    server, _, _ = dashboard
+    status, _ = await jpost(client, '/api/learning/run', {}, headers=headers())
+    assert status == 503
+
+    class FakeLearning:
+        pending = 2
+
+        async def run_once(self):
+            return 3
+
+    server._services().learning = FakeLearning()
+    status, body = await jpost(client, '/api/learning/run', {}, headers=headers())
+    assert status == 200
+    assert body['learned'] == 3 and body['pending'] == 2
+
+
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(
         client, dashboard, monkeypatch):
     server, db, _ = dashboard

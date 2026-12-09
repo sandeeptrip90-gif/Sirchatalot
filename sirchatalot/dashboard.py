@@ -1700,6 +1700,15 @@ class DashboardServer:
         deleted = await self.db.delete_scheduled(request.match_info['id'])
         return self._ok(deleted=deleted)
 
+    async def learning_run(self, request):
+        '''Run one automatic-learning pass over queued chat turns now.'''
+        services = self._services()
+        learning = getattr(services, 'learning', None) if services else None
+        if learning is None:
+            return self._fail('Learning service is not running', 503)
+        learned = await learning.run_once()
+        return self._ok(learned=learned, pending=learning.pending)
+
     # ---- group member / message management ----
 
     async def _group_actor_scope(self, body):
@@ -2159,6 +2168,7 @@ class DashboardServer:
             ('GET', '/api/schedule', self.schedule),
             ('POST', '/api/schedule', self.schedule),
             ('DELETE', '/api/schedule/{id}', self.schedule_delete),
+            ('POST', '/api/learning/run', self.learning_run),
             ('POST', '/api/web-search', self.web_search),
             ('GET', '/api/web-search-history', self.web_search_history),
             ('GET', '/api/telegram', self.telegram),

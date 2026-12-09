@@ -812,6 +812,70 @@ async def test_schedule_one_time_media_notify_and_autodelete(api, db):
     assert bot.deleted == [{'chat_id': -100, 'message_id': 55}]
 
 
+class _FakeLearningEngine:
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.calls = []
+
+    async def complete(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        return type('R', (), {'message': {'content': self.outputs.pop(0)}})()
+
+
+async def test_auto_learning_extracts_and_dedupes(db):
+    from sirchatalot.learning_loop import LearningService
+    persona = PersonaStore(db)
+    await persona.save_learning({'lessons': [{'text': 'Always answer briefly'}]})
+    engine = _FakeLearningEngine(
+        ['["User prefers Bengali replies", "User prefers Bengali replies always"]'])
+    service = LearningService(persona, engine)
+    service.collect(7, 'Please reply in Bengali only, English is hard for me',
+                    'Thik hai, ekhon theke Banglay kotha bolbo', 'group:-100')
+    service.collect(7, 'I also want very short answers please',
+                    'Obosshoi, chhoto kore bolbo', None)
+    assert service.pending == 2
+    assert await service.run_once() == 1
+    learning = await persona.get_learning()
+    assert [x['text'] for x in learning['lessons']] == [
+        'Always answer briefly', 'User prefers Bengali replies']
+    assert learning['lessons'][1]['source'] == 'auto'
+    # the same learning is not added twice on the next pass
+    service.collect(7, 'Please reply in Bengali only please', 'ok', 'private')
+    engine.outputs.append('["User prefers Bengali replies"]')
+    assert await service.run_once() == 0
+
+
+async def test_auto_learning_consolidates_when_list_grows(db):
+    from sirchatalot.learning_loop import LearningService
+    persona = PersonaStore(db)
+    await persona.save_learning({'lessons': [
+        {'text': f'Lesson {i} about topic number {i}'} for i in range(81)]})
+    engine = _FakeLearningEngine([
+        '["A brand new unique lesson about winter"]',
+        '["Be brief", "Be friendly"]'])
+    service = LearningService(persona, engine)
+    service.collect(1, 'Remember that winters are very cold here',
+                    'Noted, winters are cold there', 'private')
+    assert await service.run_once() == 1
+    learning = await persona.get_learning()
+    assert [x['text'] for x in learning['lessons']] == ['Be brief', 'Be friendly']
+    assert len(engine.calls) == 2
+
+
+async def test_chat_turns_feed_auto_learning(db):
+    from tests.test_agent import text_result
+    collected = []
+    manager, _ = make_manager(
+        db, [text_result('Reply in Bengali from now on')],
+        persona=PersonaStore(db),
+        learning_collector=lambda *args: collected.append(args))
+    outcome = await manager.process_text(
+        3, 'Please always reply to me in Bengali language')
+    assert outcome.text == 'Reply in Bengali from now on'
+    assert collected and collected[0][1].startswith('Please always reply')
+    assert collected[0][2] == 'Reply in Bengali from now on'
+
+
 async def test_join_link_placeholder_and_inline_moderated_link(db):
     groups = GroupStore(db)
     await groups.ensure_group(-1, 'Team')
@@ -1137,7 +1201,8 @@ def test_prompt_setup_has_complete_example_and_sliders():
     for marker in ('data-action="drawer-expand"', 'id="i-expand"', 'drawer-big',
                    'data-action="group-member"', 'data-action="group-message"',
                    'blockedKeywords', 'id="schDate"', 'bcDeleteAfter',
-                   'group-owner-remove'):
+                   'group-owner-remove', 'data-action="lesson-edit"',
+                   'LEARN FROM RECENT CHATS NOW', '/api/learning/run'):
         assert marker in html
 
 

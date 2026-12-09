@@ -3,6 +3,7 @@ ChatManager: orchestrates a conversation turn — history, styles, moderation,
 trimming/summarizing, the agent loop and statistics.
 '''
 
+import asyncio
 import base64
 
 from sirchatalot.agent import AgentOutcome, run_turn
@@ -30,10 +31,12 @@ COMPACT_INSTRUCTION = (
 class ChatManager:
     def __init__(self, cfg: AppConfig, db: Database, model_registry: ModelRegistry,
                  image_engine=None, audio_engine=None, web_search=None,
-                 url_opener=None, files_rag=None, memory=None, persona=None):
+                 url_opener=None, files_rag=None, memory=None, persona=None,
+                 learning_collector=None):
         self.cfg = cfg
         self.db = db
         self.registry = model_registry
+        self.learning_collector = learning_collector
         self.image_engine = image_engine
         self.audio_engine = audio_engine
         self.web_search = web_search
@@ -235,6 +238,19 @@ class ChatManager:
 
     # ---- main entry points ----
 
+    async def _collect_learning(self, user_id: int, user_text: str,
+                                reply_text: str, scope) -> None:
+        '''Queue a finished turn for automatic lesson extraction (best effort).'''
+        collector = getattr(self, 'learning_collector', None)
+        if collector is None:
+            return
+        try:
+            result = collector(user_id, user_text, reply_text, scope)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:
+            logger.debug('Could not queue turn for auto-learning', exc_info=True)
+
     async def process_text(self, user_id: int, text: str,
                            on_status=None, *, scope: str | None = None,
                            history_id: int | None = None,
@@ -258,6 +274,7 @@ class ChatManager:
                     hid = history_id if history_id is not None else user_id
                     await self.db.save_history(hid, messages, scope)
                     await self.db.add_stats(user_id, messages_sent=1)
+                    await self._collect_learning(user_id, text, keyword, scope)
                     return AgentOutcome(text=keyword, messages=messages,
                                         spec=await self.registry.spec_for_user(user_id))
 
@@ -334,6 +351,7 @@ class ChatManager:
         if outcome.web_searches:
             for ws in outcome.web_searches:
                 await self.db.log_web_search(user_id, ws['query'], ws['results_count'], 'agent')
+        await self._collect_learning(user_id, text, outcome.text, scope)
         return outcome
 
     def _truncate_old_tool_results(self, messages: list, turn_start: int) -> None:

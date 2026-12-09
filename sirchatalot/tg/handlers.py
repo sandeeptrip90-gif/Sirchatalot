@@ -435,6 +435,28 @@ async def _group_message_allowed(update, context, services) -> bool:
     learning = await persona.get_learning() if persona else {}
     is_admin = await _is_group_admin(update, context)
     sender = update.effective_user
+    if sender is not None:
+        try:
+            await groups.add_member(chat.id, sender.id)
+        except Exception:
+            logger.debug('Could not record group member', exc_info=True)
+        if not is_admin:
+            try:
+                is_admin = await groups.is_whitelisted(chat.id, sender.id)
+            except Exception:
+                logger.debug('Could not check group whitelist', exc_info=True)
+    # Flood protection runs before content moderation; admins/whitelisted exempt.
+    if sender is not None and not is_admin and settings.get('flood_enabled'):
+        if groups.flood_exceeded(chat.id, sender.id, settings):
+            try:
+                await context.bot.delete_message(chat.id, message.message_id)
+            except Exception:
+                logger.debug('Could not delete flood message', exc_info=True)
+            try:
+                await services.db.log_moderation(sender.id, 'flood')
+            except Exception:
+                logger.debug('Could not log flood moderation', exc_info=True)
+            return False
     # Moderation covers both the message text and URLs hidden in inline
     # buttons (legacy builds used inline-button links as a moderation bypass).
     button_urls = []

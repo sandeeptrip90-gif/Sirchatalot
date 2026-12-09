@@ -28,6 +28,10 @@ DEFAULT_GROUP_SETTINGS = {
     'abuse_removal': True,
     'fraud_removal': True,
     'bot_removal': True,
+    'blocked_keywords': [],
+    'flood_enabled': False,
+    'flood_limit': 8,
+    'flood_window_seconds': 10,
     'name': '',
     'join_link': '',
     'welcome_message': '',
@@ -37,10 +41,15 @@ DEFAULT_GROUP_SETTINGS = {
 
 BOOLEAN_KEYS = {
     'bot_muted', 'links_allowed', 'link_removal', 'abuse_removal',
-    'fraud_removal', 'bot_removal',
+    'fraud_removal', 'bot_removal', 'flood_enabled',
 }
 TEXT_KEYS = {
     'name', 'join_link', 'welcome_message', 'goodbye_message', 'notes',
+}
+LIST_KEYS = {'blocked_keywords'}
+INT_KEYS = {
+    'flood_limit': (1, 100),
+    'flood_window_seconds': (1, 300),
 }
 
 LINK_RE = re.compile(
@@ -96,6 +105,31 @@ def _as_bool(value, default: bool) -> bool:
     return default
 
 
+def _as_int(value, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def _as_list(value) -> list:
+    if isinstance(value, str):
+        parts = re.split(r'[\s,]+', value)
+    elif isinstance(value, (list, tuple)):
+        parts = [str(item) for item in value]
+    else:
+        return []
+    out = []
+    for part in parts:
+        cleaned = part.strip()[:100]
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+        if len(out) >= 100:
+            break
+    return out
+
+
 def normalize_settings(raw: dict | None,
                         base: dict | None = None) -> dict:
     '''Coerce a partial settings document into the supported shape.'''
@@ -105,6 +139,11 @@ def normalize_settings(raw: dict | None,
             out[key] = _as_bool(value, bool(out.get(key)))
         elif key in TEXT_KEYS:
             out[key] = str(value or '')[:4000]
+        elif key in LIST_KEYS:
+            out[key] = _as_list(value)
+        elif key in INT_KEYS:
+            low, high = INT_KEYS[key]
+            out[key] = _as_int(value, int(out.get(key, low)), low, high)
         elif key == 'group_mode':
             mode = str(value or '').strip().casefold()
             out[key] = mode if mode in ('all', 'mentions') else out[key]
@@ -114,6 +153,7 @@ def normalize_settings(raw: dict | None,
 class GroupStore:
     def __init__(self, db: Database):
         self.db = db
+        self._flood_messages: dict[tuple, list[float]] = {}
 
     # ---- global defaults ----
 
@@ -289,6 +329,58 @@ class GroupStore:
         await self.db.save_group(chat_id, {'status': 'verified'})
         return True
 
+    # ---- members / whitelist / warnings ----
+
+    async def add_member(self, chat_id: int | str, user_id: int) -> bool:
+        '''Remember a user seen in the group (member info for the dashboard).'''
+        record = await self.get_group(chat_id)
+        if not record:
+            return False
+        members = [int(x) for x in (record.get('member_ids') or [])]
+        uid = int(user_id)
+        if uid in members:
+            return False
+        members = (members + [uid])[-200:]
+        await self.db.save_group(chat_id, {'member_ids': members})
+        return True
+
+    async def set_whitelisted(self, chat_id: int | str, user_id: int,
+                              enabled: bool) -> list[int]:
+        record = await self.ensure_group(chat_id)
+        ids = {int(x) for x in (record.get('whitelist_ids') or [])}
+        if enabled:
+            ids.add(int(user_id))
+        else:
+            ids.discard(int(user_id))
+        await self.db.save_group(chat_id, {'whitelist_ids': sorted(ids)})
+        return sorted(ids)
+
+    async def is_whitelisted(self, chat_id: int | str, user_id: int) -> bool:
+        record = await self.get_group(chat_id)
+        return bool(record) and int(user_id) in {
+            int(x) for x in (record.get('whitelist_ids') or [])}
+
+    async def warning_count(self, user_id: int) -> int:
+        return await self.db.collection('moderation_log').count_documents(
+            {'user_id': int(user_id), 'flagged': 'warning'})
+
+    # ---- flood protection ----
+
+    def flood_exceeded(self, chat_id: int | str, user_id: int, settings: dict,
+                       now: float | None = None) -> bool:
+        '''True when the user sent more than the limit inside the window.'''
+        if not settings.get('flood_enabled'):
+            return False
+        import time
+        moment = time.time() if now is None else float(now)
+        window = _as_int(settings.get('flood_window_seconds'), 10, 1, 300)
+        limit = _as_int(settings.get('flood_limit'), 8, 1, 100)
+        key = (str(chat_id), int(user_id))
+        stamps = [t for t in self._flood_messages.get(key, []) if t > moment - window]
+        stamps.append(moment)
+        self._flood_messages[key] = stamps
+        return len(stamps) > limit
+
     # ---- rendering / moderation ----
 
     async def render_welcome(self, chat_id: int | str, *, name: str = '',
@@ -341,6 +433,12 @@ class GroupStore:
             actions.append({'action': 'delete', 'reason': 'fraud claim'})
         if THREAT_RE.search(text):
             actions.append({'action': 'delete', 'reason': 'threat'})
+        lowered = text.casefold()
+        hits = [kw for kw in (settings.get('blocked_keywords') or [])
+                if str(kw).strip() and str(kw).casefold() in lowered]
+        if hits:
+            actions.append({'action': 'delete', 'reason': 'blocked keyword',
+                            'matches': hits})
         return actions
 
     @staticmethod

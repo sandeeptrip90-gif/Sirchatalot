@@ -300,9 +300,10 @@ class CommandCenter:
         if master is not None and int(user_id) == int(master):
             return ROLE_MASTER
         # The dashboard acts as the operator. When no Telegram admin id is
-        # configured, its reserved local actor (0) is the master owner. Real
-        # Telegram user ids are positive, so this never grants a user rights.
-        if master is None and int(user_id) == 0:
+        # configured, its reserved local actors (0 in commands, -999 in the
+        # dashboard) are the master owner. Real Telegram user ids are
+        # positive, so these never grant a real user rights.
+        if master is None and int(user_id) in (0, -999):
             return ROLE_MASTER
         if await self.groups.is_global_owner(user_id):
             return ROLE_GROUP_OWNER

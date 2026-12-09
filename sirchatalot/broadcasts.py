@@ -41,9 +41,18 @@ class BroadcastService:
         return role, await self.groups.visible_group_ids(
             actor_id, self.center.cfg.telegram.admin_id)
 
+    async def _delete_later(self, chat_id, message_id, seconds: float) -> None:
+        try:
+            await asyncio.sleep(seconds)
+            await self.bot.delete_message(chat_id=int(chat_id),
+                                          message_id=message_id)
+        except Exception:
+            logger.debug('Could not auto-delete message %s in %s',
+                         message_id, chat_id, exc_info=True)
+
     async def send(self, *, actor_id: int, kind: str, text: str,
                    group_ids=None, user_ids=None, all_users=False,
-                   media=None) -> dict:
+                   media=None, delete_after_seconds: float = 0) -> dict:
         kind = str(kind or 'text').casefold()
         if kind not in MEDIA_METHODS:
             return {'ok': False, 'error': f'Unsupported media type: {kind}'}
@@ -76,6 +85,9 @@ class BroadcastService:
                 message = await method(**kwargs)
                 item['ok'] = True
                 item['message_id'] = getattr(message, 'message_id', None)
+                if delete_after_seconds and item['message_id']:
+                    asyncio.create_task(self._delete_later(
+                        chat_id, item['message_id'], float(delete_after_seconds)))
             except Exception as exc:
                 item['ok'] = False
                 item['error'] = type(exc).__name__
@@ -104,6 +116,9 @@ class BroadcastService:
                     message = await method(**kwargs)
                     item['ok'] = True
                     item['message_id'] = getattr(message, 'message_id', None)
+                    if delete_after_seconds and item['message_id']:
+                        asyncio.create_task(self._delete_later(
+                            uid, item['message_id'], float(delete_after_seconds)))
                 except Exception as exc:
                     item['ok'] = False
                     item['error'] = type(exc).__name__
@@ -118,6 +133,7 @@ class BroadcastService:
             'kind': kind,
             'scope': 'selected' if requested else 'all_authorized',
             'text': text[:4000],
+            'delete_after_seconds': float(delete_after_seconds or 0),
             'sent': sent,
             'failed': failed,
             'results': all_results,
@@ -132,12 +148,20 @@ class BroadcastService:
 
 
 class ScheduleService:
-    '''Minute-resolution scheduler for editable dashboard messages.'''
+    '''Minute-resolution scheduler for editable dashboard messages.
 
-    def __init__(self, db, groups, bot):
+    Entries without a ``date`` repeat daily; an entry with a ``date``
+    (YYYY-MM-DD) fires once on that day and then disables itself. ``kind``
+    and ``media`` mirror broadcast media, ``delete_after_seconds`` schedules
+    auto-deletion of the sent post, and ``notify_admin`` pings the operator
+    chat after a run.
+    '''
+
+    def __init__(self, db, groups, bot, admin_id=None):
         self.db = db
         self.groups = groups
         self.bot = bot
+        self.admin_id = admin_id
         self._task = None
 
     def start(self):
@@ -163,6 +187,15 @@ class ScheduleService:
             except Exception:
                 logger.debug('Scheduled message tick failed', exc_info=True)
 
+    async def _delete_later(self, chat_id, message_id, seconds: float) -> None:
+        try:
+            await asyncio.sleep(seconds)
+            await self.bot.delete_message(chat_id=int(chat_id),
+                                          message_id=message_id)
+        except Exception:
+            logger.debug('Could not auto-delete scheduled message %s in %s',
+                         message_id, chat_id, exc_info=True)
+
     async def tick(self, now: datetime | None = None) -> int:
         now = now or datetime.now()
         if (await self.db.get_meta('bot_paused')) == '1':
@@ -173,6 +206,9 @@ class ScheduleService:
                 continue
             if (int(entry.get('hour') or 0) != now.hour
                     or int(entry.get('minute') or 0) != now.minute):
+                continue
+            run_date = str(entry.get('date') or '')
+            if run_date and run_date != now.date().isoformat():
                 continue
             key = f"sched:{now.date()}:{now.hour}:{now.minute}:{entry.get('id')}"
             if (await self.db.get_meta(key)) == '1':
@@ -187,17 +223,46 @@ class ScheduleService:
             elif entry.get('verified_only', True):
                 targets = [str(g.get('chat_id') or g.get('_id'))
                            for g in groups if g.get('status') == 'verified']
+            kind = str(entry.get('kind') or 'text').casefold()
+            if kind not in MEDIA_METHODS:
+                kind = 'text'
+            entry_sent = 0
             for chat_id in targets:
                 settings = await self.groups.effective_settings(chat_id)
                 if settings.get('bot_muted'):
                     continue
                 try:
-                    await self.bot.send_message(chat_id=int(chat_id),
-                                                text=str(entry.get('text') or ''))
+                    method = getattr(self.bot, MEDIA_METHODS[kind])
+                    kwargs = {'chat_id': int(chat_id)}
+                    text = str(entry.get('text') or '')
+                    if kind == 'text':
+                        kwargs['text'] = text
+                    else:
+                        kwargs[kind] = entry.get('media')
+                        if text:
+                            kwargs['caption'] = text[:1024]
+                    message = await method(**kwargs)
+                    entry_sent += 1
                     sent += 1
+                    delete_after = float(entry.get('delete_after_seconds') or 0)
+                    message_id = getattr(message, 'message_id', None)
+                    if delete_after > 0 and message_id:
+                        asyncio.create_task(self._delete_later(
+                            chat_id, message_id, delete_after))
                 except Exception:
                     logger.debug('Could not send scheduled message to %s',
                                  chat_id, exc_info=True)
+            if entry.get('notify_admin') and self.admin_id and entry_sent:
+                try:
+                    await self.bot.send_message(
+                        chat_id=int(self.admin_id),
+                        text=(f"Scheduled message sent to {entry_sent} group(s): "
+                              f"{str(entry.get('text') or '')[:200]}"))
+                except Exception:
+                    logger.debug('Could not notify admin about scheduled message',
+                                 exc_info=True)
+            if run_date:
+                await self.db.save_scheduled({**entry, 'enabled': False})
         return sent
 
 

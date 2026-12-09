@@ -460,7 +460,8 @@ def build_application(cfg: AppConfig, db: Database,
         await reindex_if_embeddings_changed(services)
         await ingest_common_files(services)
         from sirchatalot.broadcasts import ScheduleService
-        scheduler = ScheduleService(db, services.groups, application.bot)
+        scheduler = ScheduleService(db, services.groups, application.bot,
+                                    admin_id=cfg.telegram.admin_id)
         application.bot_data['scheduler'] = scheduler
         scheduler.start()
         watchdog.start(application)

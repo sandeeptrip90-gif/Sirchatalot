@@ -19,14 +19,14 @@ import mimetypes
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from aiohttp import web
 
-from sirchatalot.broadcasts import (BroadcastService, ScheduleService,
-                                    new_schedule_id)
+from sirchatalot.broadcasts import (MEDIA_METHODS, BroadcastService,
+                                    ScheduleService, new_schedule_id)
 from sirchatalot.commands import (COMMAND_SPECS, CommandCenter,
                                   CommandContext)
 from sirchatalot.db import COMMON_USER, Database
@@ -211,7 +211,8 @@ class DashboardServer:
     def _schedule_service(self):
         return ScheduleService(
             self.db, self._group_store(),
-            getattr(self.application, 'bot', None))
+            getattr(self.application, 'bot', None),
+            admin_id=self.cfg.telegram.admin_id)
 
     async def _refresh_menu(self):
         '''Keep Telegram's command menu in sync with enable/disable changes.'''
@@ -1634,11 +1635,17 @@ class DashboardServer:
             actor = int(actor)
         except (TypeError, ValueError):
             return self._fail('actor_id must be numeric')
+        try:
+            delete_after = float(body.get('delete_after_seconds') or 0)
+        except (TypeError, ValueError):
+            return self._fail('delete_after_seconds must be a number')
+        if not 0 <= delete_after <= 86400:
+            return self._fail('delete_after_seconds must be between 0 and 86400')
         result = await self._broadcast_service().send(
             actor_id=actor, kind=str(body.get('kind') or 'text'),
             text=str(body.get('text') or ''), group_ids=body.get('group_ids'),
             user_ids=body.get('user_ids'), all_users=bool(body.get('all_users')),
-            media=body.get('media'))
+            media=body.get('media'), delete_after_seconds=delete_after)
         if not result.get('ok') and result.get('error'):
             return self._fail(result['error'])
         return self._ok(**result)
@@ -1657,10 +1664,30 @@ class DashboardServer:
             return self._fail('hour and minute must be numbers')
         if not 0 <= hour <= 23 or not 0 <= minute <= 59:
             return self._fail('Invalid hour or minute')
+        kind = str(body.get('kind') or 'text').casefold()
+        if kind not in MEDIA_METHODS:
+            return self._fail('Unsupported media type')
+        run_date = str(body.get('date') or '').strip()
+        if run_date:
+            try:
+                datetime.strptime(run_date, '%Y-%m-%d')
+            except ValueError:
+                return self._fail('date must be YYYY-MM-DD')
+        try:
+            delete_after = float(body.get('delete_after_seconds') or 0)
+        except (TypeError, ValueError):
+            return self._fail('delete_after_seconds must be a number')
+        if not 0 <= delete_after <= 86400:
+            return self._fail('delete_after_seconds must be between 0 and 86400')
         entry = {
             'id': str(body.get('id') or new_schedule_id()),
             'hour': hour,
             'minute': minute,
+            'date': run_date,
+            'kind': kind,
+            'media': str(body.get('media') or ''),
+            'delete_after_seconds': delete_after,
+            'notify_admin': bool(body.get('notify_admin')),
             'text': text[:4000],
             'group_ids': [str(x) for x in (body.get('group_ids') or [])],
             'verified_only': bool(body.get('verified_only', True)),
@@ -1672,6 +1699,115 @@ class DashboardServer:
     async def schedule_delete(self, request):
         deleted = await self.db.delete_scheduled(request.match_info['id'])
         return self._ok(deleted=deleted)
+
+    # ---- group member / message management ----
+
+    async def _group_actor_scope(self, body):
+        '''Resolve actor and the groups they may act on (broadcast scoping).'''
+        actor = body.get('actor_id')
+        if actor in (None, ''):
+            actor = self.cfg.telegram.admin_id or ADMIN_CHAT_USER_ID
+        try:
+            actor = int(actor)
+        except (TypeError, ValueError):
+            return None, None, 'actor_id must be numeric'
+        _, allowed = await self._broadcast_service()._allowed_group_ids(actor)
+        return actor, allowed, None
+
+    async def group_member_action(self, request):
+        chat_id = str(request.match_info['chat_id'])
+        try:
+            user_id = int(request.match_info['user_id'])
+        except ValueError:
+            return self._fail('user_id must be numeric')
+        body = await self._json(request)
+        actor, allowed, error = await self._group_actor_scope(body)
+        if error:
+            return self._fail(error)
+        if chat_id not in allowed:
+            return self._fail('Group outside your scope')
+        action = str(body.get('action') or '').casefold()
+        store = self._group_store()
+        if action == 'warn':
+            await self.db.log_moderation(user_id, 'warning')
+            bot = getattr(self.application, 'bot', None)
+            if bot is not None:
+                try:
+                    await bot.send_message(
+                        chat_id=user_id,
+                        text='You received a warning in a group you belong to. '
+                             'Please follow the group rules.')
+                except Exception:
+                    pass
+            return self._ok(action=action, user_id=user_id,
+                            warnings=await store.warning_count(user_id))
+        if action in ('whitelist_add', 'whitelist_remove'):
+            ids = await store.set_whitelisted(
+                chat_id, user_id, action == 'whitelist_add')
+            return self._ok(action=action, user_id=user_id, whitelist_ids=ids)
+        bot = getattr(self.application, 'bot', None)
+        if bot is None:
+            return self._fail('Telegram bot is not available', 503)
+        try:
+            if action in ('mute', 'temp_mute'):
+                from telegram import ChatPermissions
+                try:
+                    minutes = int(body.get('minutes') or 10)
+                except (TypeError, ValueError):
+                    return self._fail('minutes must be a number')
+                kwargs = {'chat_id': int(chat_id), 'user_id': user_id,
+                          'permissions': ChatPermissions(can_send_messages=False)}
+                if minutes > 0:
+                    kwargs['until_date'] = datetime.now() + timedelta(minutes=minutes)
+                await bot.restrict_chat_member(**kwargs)
+            elif action == 'kick':
+                await bot.ban_chat_member(
+                    chat_id=int(chat_id), user_id=user_id,
+                    until_date=datetime.now() + timedelta(seconds=60))
+            elif action == 'ban':
+                await bot.ban_chat_member(chat_id=int(chat_id), user_id=user_id)
+            elif action == 'unban':
+                await bot.unban_chat_member(
+                    chat_id=int(chat_id), user_id=user_id, only_if_banned=True)
+            else:
+                return self._fail('Unsupported member action')
+        except Exception as exc:
+            return self._fail(f'{type(exc).__name__}: {exc}', 502)
+        return self._ok(action=action, user_id=user_id, chat_id=chat_id)
+
+    async def group_message_action(self, request):
+        chat_id = str(request.match_info['chat_id'])
+        try:
+            message_id = int(request.match_info['message_id'])
+        except ValueError:
+            return self._fail('message_id must be numeric')
+        body = await self._json(request)
+        actor, allowed, error = await self._group_actor_scope(body)
+        if error:
+            return self._fail(error)
+        if chat_id not in allowed:
+            return self._fail('Group outside your scope')
+        action = str(body.get('action') or '').casefold()
+        if action not in ('pin', 'unpin', 'delete'):
+            return self._fail('Unsupported message action')
+        bot = getattr(self.application, 'bot', None)
+        if bot is None:
+            return self._fail('Telegram bot is not available', 503)
+        try:
+            if action == 'pin':
+                await bot.pin_chat_message(chat_id=int(chat_id),
+                                           message_id=message_id)
+            elif action == 'unpin':
+                await bot.unpin_chat_message(chat_id=int(chat_id),
+                                             message_id=message_id)
+            else:
+                await bot.delete_message(chat_id=int(chat_id),
+                                         message_id=message_id)
+        except Exception as exc:
+            return self._fail(f'{type(exc).__name__}: {exc}', 502)
+        if action == 'delete':
+            await self.db.log_moderation(actor, f'group_message_delete:{message_id}')
+        return self._ok(action=action, chat_id=chat_id, message_id=message_id)
 
     # ---- statistics / logs / files / commands ----
 
@@ -2009,6 +2145,8 @@ class DashboardServer:
             ('POST', '/api/groups', self.groups),
             ('GET', '/api/groups/{chat_id}', self.group_detail),
             ('POST', '/api/groups/{chat_id}', self.group_detail),
+            ('POST', '/api/groups/{chat_id}/members/{user_id}', self.group_member_action),
+            ('POST', '/api/groups/{chat_id}/messages/{message_id}', self.group_message_action),
             ('GET', '/api/commands', self.commands),
             ('POST', '/api/commands', self.commands),
             ('GET', '/api/commands/history', self.command_history),

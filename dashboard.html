@@ -209,10 +209,15 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
  .composer{left:10px;right:10px;bottom:12px}.ch{padding:14px 14px 8px}.pill span{display:none}.pill{padding:0 13px}
 }
 @media(prefers-reduced-motion:reduce){*{transition-duration:.01ms!important}}
+/* enlarged settings panel (toggle in the panel header) */
+body.drawer-big .drawer{width:min(880px,94vw)!important}
+body.drawer-big .drawer>*{min-width:0}
+body.drawer-big #settingsContent{padding:10px 30px 30px}
+body.drawer-big .toggle-grid{grid-template-columns:1fr 1fr 1fr}
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 18.5V20M10 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM20 20v-1.5a3.5 3.5 0 0 0-2.5-3.3M15.5 4.2a3.5 3.5 0 0 1 0 6.6"/></symbol><symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol><symbol id="i-db" viewBox="0 0 24 24"><path d="M5 5c0-1.1 3.1-2 7-2s7 .9 7 2-3.1 2-7 2-7-.9-7-2zM5 5v7c0 1.1 3.1 2 7 2s7-.9 7-2V5M5 12v7c0 1.1 3.1 2 7 2s7-.9 7-2v-7"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></symbol><symbol id="i-chip" viewBox="0 0 24 24"><path d="M8 8h8v8H8zM4 10h2M4 14h2M18 10h2M18 14h2M10 4v2M14 4v2M10 18v2M14 18v2"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM4 17l5-5 4 4 3-3 4 4"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></symbol><symbol id="i-plane" viewBox="0 0 24 24"><path d="M21 4L3 11l6 2.5L11.5 20 14 15l7-11zM9 13.5L21 4"/></symbol><symbol id="i-timer" viewBox="0 0 24 24"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l2.5 1.5M9.5 2.5h5"/></symbol><symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4"/></symbol><symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol><symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol><symbol id="i-term" viewBox="0 0 24 24"><path d="M5 8l4 4-4 4M12 16h7"/></symbol><symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM9 5v14"/></symbol></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 18.5V20M10 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM20 20v-1.5a3.5 3.5 0 0 0-2.5-3.3M15.5 4.2a3.5 3.5 0 0 1 0 6.6"/></symbol><symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol><symbol id="i-db" viewBox="0 0 24 24"><path d="M5 5c0-1.1 3.1-2 7-2s7 .9 7 2-3.1 2-7 2-7-.9-7-2zM5 5v7c0 1.1 3.1 2 7 2s7-.9 7-2V5M5 12v7c0 1.1 3.1 2 7 2s7-.9 7-2v-7"/></symbol><symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4"/></symbol><symbol id="i-chip" viewBox="0 0 24 24"><path d="M8 8h8v8H8zM4 10h2M4 14h2M18 10h2M18 14h2M10 4v2M14 4v2M10 18v2M14 18v2"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM4 17l5-5 4 4 3-3 4 4"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></symbol><symbol id="i-plane" viewBox="0 0 24 24"><path d="M21 4L3 11l6 2.5L11.5 20 14 15l7-11zM9 13.5L21 4"/></symbol><symbol id="i-timer" viewBox="0 0 24 24"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l2.5 1.5M9.5 2.5h5"/></symbol><symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4"/></symbol><symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></symbol><symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol><symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol><symbol id="i-term" viewBox="0 0 24 24"><path d="M5 8l4 4-4 4M12 16h7"/></symbol><symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM9 5v14"/></symbol><symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol></svg>
 <div id="app">
   <nav class="rail glass" aria-label="Sections">
     <div class="rail-top"><div class="logo">SC</div><b class="brand lbl">SirChatalot</b></div>
@@ -260,7 +265,7 @@ pre.logs{background:rgba(0,0,0,.35);border-radius:16px;padding:12px;max-height:2
   </main>
 
   <aside class="drawer glass" id="settingsPanel">
-    <div class="dh"><h2 id="settingsTitle">Overview</h2><button class="iconbtn" data-toggle="drawer" title="Close"><svg class="i" viewBox="0 0 24 24"><use href="#i-close"/></svg></button></div>
+    <div class="dh"><h2 id="settingsTitle">Overview</h2><div class="row" style="gap:6px"><button class="iconbtn" data-action="drawer-expand" title="Expand panel" aria-pressed="false"><svg class="i" viewBox="0 0 24 24"><use href="#i-expand"/></svg></button><button class="iconbtn" data-toggle="drawer" title="Close"><svg class="i" viewBox="0 0 24 24"><use href="#i-close"/></svg></button></div></div>
     <div id="settingsContent"><div class="empty">Loading…</div></div>
   </aside>
 </div>
@@ -981,7 +986,7 @@ async function showSystem(){
 }
 /* ---- groups ---- */
 let groupSelected=null;
-const GROUP_KEYS=['bot_muted','links_allowed','link_removal','abuse_removal','fraud_removal','bot_removal'];
+const GROUP_KEYS=['bot_muted','links_allowed','link_removal','abuse_removal','fraud_removal','bot_removal','flood_enabled'];
 function groupSettingsFields(prefix,s){
   s=s||{};
   return `${field('Reply mode',`<select id="${prefix}mode"><option value="all" ${s.group_mode==='all'?'selected':''}>All messages</option><option value="mentions" ${s.group_mode!=='all'?'selected':''}>Mentions / replies only</option></select>`)}
@@ -990,12 +995,21 @@ function groupSettingsFields(prefix,s){
     ${field('Welcome message',`<input id="${prefix}welcome" value="${esc(s.welcome_message||'')}">`)}
     ${field('Goodbye message',`<input id="${prefix}goodbye" value="${esc(s.goodbye_message||'')}">`)}
     ${field('Notes',`<textarea id="${prefix}notes" rows="2">${esc(s.notes||'')}</textarea>`)}
-    ${boolRows(prefix,s,GROUP_KEYS)}`;
+    ${boolRows(prefix,s,GROUP_KEYS)}
+    <div class="row">
+      <div style="flex:1;min-width:140px">${field('Flood limit (messages)',`<input id="${prefix}floodLimit" type="number" min="1" max="100" value="${esc(s.flood_limit??8)}">`)}</div>
+      <div style="flex:1;min-width:140px">${field('Flood window (seconds)',`<input id="${prefix}floodWindow" type="number" min="1" max="300" value="${esc(s.flood_window_seconds??10)}">`)}</div>
+    </div>
+    ${field('Blocked keywords (one per line)',`<textarea id="${prefix}blockedKeywords" rows="3">${esc((s.blocked_keywords||[]).join('\n'))}</textarea>`,'Messages containing these words are deleted in this group.')}
+    `;
 }
 function readGroupSettings(prefix){
   const out={group_mode:$('#'+prefix+'mode').value,name:$('#'+prefix+'name').value.trim(),
     join_link:$('#'+prefix+'join').value.trim(),welcome_message:$('#'+prefix+'welcome').value,
-    goodbye_message:$('#'+prefix+'goodbye').value,notes:$('#'+prefix+'notes').value};
+    goodbye_message:$('#'+prefix+'goodbye').value,notes:$('#'+prefix+'notes').value,
+    flood_limit:Number($('#'+prefix+'floodLimit').value)||8,
+    flood_window_seconds:Number($('#'+prefix+'floodWindow').value)||10,
+    blocked_keywords:linesOf($('#'+prefix+'blockedKeywords').value)};
   for(const k of GROUP_KEYS) out[k]=$('#'+prefix+k).checked;
   return out;
 }
@@ -1017,6 +1031,7 @@ async function showGroups(){
     ${field('Group ids (comma separated, blank = all authorised groups)',`<input id="bcGroups" placeholder="-100123, -100456">`)}
     ${field('User ids (Master only)',`<input id="bcUsers" placeholder="123456789">`)}
     <label class="row"><input type="checkbox" id="bcAllUsers"> Broadcast to all known users (Master only)</label>
+    ${field('Auto-delete after (seconds, 0 = keep)','<input id="bcDeleteAfter" type="number" min="0" value="0">')}
     <button class="btn red wide" data-action="broadcast-send">SEND BROADCAST</button>
     <div id="bcResult" class="hint" style="margin-top:8px"></div>
     ${field('Recent broadcasts','<div id="broadcastLog"><div class="empty">Loading…</div></div>')}
@@ -1025,6 +1040,11 @@ async function showGroups(){
     <div class="row"><input id="schHour" type="number" min="0" max="23" placeholder="hour"><input id="schMinute" type="number" min="0" max="59" placeholder="minute"></div>
     ${field('Group ids (blank = verified groups)',`<input id="schGroups" placeholder="-100123">`)}
     <label class="row"><input type="checkbox" id="schVerified" checked> Verified groups only</label>
+    ${field('Date (blank = daily, otherwise one-time)','<input id="schDate" type="date">')}
+    ${field('Media type',`<select id="schKind"><option value="text">Text only</option><option value="photo">Photo</option><option value="video">Video</option><option value="document">Document</option></select>`)}
+    ${field('file_id / public URL (media only)','<input id="schMedia" placeholder="AgAC… or https://…">')}
+    ${field('Auto-delete after (seconds, 0 = keep)','<input id="schDeleteAfter" type="number" min="0" value="0">')}
+    <label class="row"><input type="checkbox" id="schNotify"> Notify admin after sending</label>
     <button class="btn red wide" data-action="schedule-add">ADD SCHEDULE</button>`);
   try{
     const d=await api('/api/groups');
@@ -1046,9 +1066,31 @@ async function loadGroupDetail(chatId){
       ${groupSettingsFields('g_',s)}
       <button class="btn red wide" data-action="group-save" data-chat="${esc(chatId)}">SAVE GROUP</button>
       <div class="divider"></div><h3>Owners</h3>
-      ${(g.owner_ids||[]).length?g.owner_ids.map(id=>`<div class="list-item"><span>${esc(id)}</span></div>`).join(''):'<div class="empty">No owners</div>'}
+      ${(g.owner_ids||[]).length?g.owner_ids.map(id=>`<div class="list-item"><span>${esc(id)}</span><button class="btn sm red" data-action="group-owner-remove" data-chat="${esc(chatId)}" data-owner="${esc(id)}" title="Remove owner">✕</button></div>`).join(''):'<div class="empty">No owners</div>'}
       ${field('Add owner id',`<input id="ownerAdd" placeholder="123456789">`)}
-      <button class="btn wide" data-action="group-owner-add" data-chat="${esc(chatId)}">ADD OWNER</button>`;
+      <button class="btn wide" data-action="group-owner-add" data-chat="${esc(chatId)}">ADD OWNER</button>
+      <div class="divider"></div><h3>Members</h3>
+      <div class="hint">${(g.member_ids||[]).length} known member(s)${(g.whitelist_ids||[]).length?' · '+(g.whitelist_ids||[]).length+' whitelisted':''}</div>
+      ${(g.whitelist_ids||[]).length?g.whitelist_ids.map(id=>`<div class="list-item"><span>${esc(id)} <span class="badge lime">whitelisted</span></span></div>`).join(''):''}
+      <h3>User moderation</h3>
+      ${field('User id','<input id="gmUser" placeholder="123456789">')}
+      ${field('Mute minutes (0 = indefinite)','<input id="gmMinutes" type="number" min="0" value="10">')}
+      <div class="row">
+        <button class="btn sm" data-action="group-member" data-mact="warn" data-chat="${esc(chatId)}">Warn</button>
+        <button class="btn sm" data-action="group-member" data-mact="mute" data-chat="${esc(chatId)}">Mute</button>
+        <button class="btn sm" data-action="group-member" data-mact="kick" data-chat="${esc(chatId)}">Kick</button>
+        <button class="btn sm red" data-action="group-member" data-mact="ban" data-chat="${esc(chatId)}">Ban</button>
+        <button class="btn sm" data-action="group-member" data-mact="unban" data-chat="${esc(chatId)}">Unban</button>
+        <button class="btn sm lime" data-action="group-member" data-mact="whitelist_add" data-chat="${esc(chatId)}">Whitelist</button>
+        <button class="btn sm ghost" data-action="group-member" data-mact="whitelist_remove" data-chat="${esc(chatId)}">Unwhitelist</button>
+      </div>
+      <h3>Message management</h3>
+      ${field('Message id','<input id="gmMsgId" placeholder="123">')}
+      <div class="row">
+        <button class="btn sm" data-action="group-message" data-mact="pin" data-chat="${esc(chatId)}">Pin</button>
+        <button class="btn sm" data-action="group-message" data-mact="unpin" data-chat="${esc(chatId)}">Unpin</button>
+        <button class="btn sm red" data-action="group-message" data-mact="delete" data-chat="${esc(chatId)}">Delete message</button>
+      </div>`;
   }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
 }
 
@@ -1059,7 +1101,7 @@ function renderBroadcastLog(history){
 function renderSchedules(schedules){
   const box=$('#scheduleList'); if(!box) return;
   box.innerHTML=(schedules&&schedules.length)?schedules.map(s=>`<div class="list-item" style="display:block">
-    <div class="row"><b>${String(s.hour).padStart(2,'0')}:${String(s.minute||0).padStart(2,'0')}</b>
+    <div class="row"><b>${s.date?esc(s.date):'Daily'} ${String(s.hour).padStart(2,'0')}:${String(s.minute||0).padStart(2,'0')}</b>${s.kind&&s.kind!=='text'?'<span class="badge">'+esc(s.kind)+'</span>':''}
     <span class="badge ${s.enabled?'lime':'red'}">${s.enabled?'on':'off'}</span></div>
     <div class="hint">${esc(s.text)}</div>
     <div class="row" style="margin-top:6px"><button class="btn sm" data-action="schedule-toggle" data-id="${esc(s.id)}" data-enabled="${s.enabled?'0':'1'}">${s.enabled?'Disable':'Enable'}</button>
@@ -1075,7 +1117,8 @@ async function sendBroadcast(){
   const ids=(v)=>String(v||'').split(',').map(x=>x.trim()).filter(Boolean);
   const body={kind:$('#bcKind').value,text:$('#bcText').value,media:$('#bcMedia').value.trim(),
     group_ids:ids($('#bcGroups').value),user_ids:ids($('#bcUsers').value),
-    all_users:$('#bcAllUsers').checked};
+    all_users:$('#bcAllUsers').checked,
+    delete_after_seconds:Number($('#bcDeleteAfter').value)||0};
   const box=$('#bcResult');
   try{
     const r=await post('/api/broadcasts',body);
@@ -1089,7 +1132,10 @@ async function addSchedule(){
   if(!Number.isFinite(hour)||hour<0||hour>23){ toast('Enter an hour between 0 and 23',true); return; }
   const body={hour,minute:Number.isFinite(minute)?minute:0,text:$('#schText').value.trim(),
     group_ids:String($('#schGroups').value).split(',').map(x=>x.trim()).filter(Boolean),
-    verified_only:$('#schVerified').checked};
+    verified_only:$('#schVerified').checked,
+    date:$('#schDate').value,kind:$('#schKind').value,media:$('#schMedia').value.trim(),
+    delete_after_seconds:Number($('#schDeleteAfter').value)||0,
+    notify_admin:$('#schNotify').checked};
   if(!body.text){ toast('Enter a message',true); return; }
   await post('/api/schedule',body); $('#schText').value=''; toast('Schedule saved'); await loadGroupExtras();
 }
@@ -1125,6 +1171,7 @@ document.addEventListener('click', async (ev)=>{
   try{
     if(a==='shared-media-open'){ openSharedMedia(); return; }
     if(a==='shared-media-close'||(a==='shared-media-backdrop'&&ev.target===act)){ closeSharedMedia(); return; }
+    if(a==='drawer-expand'){ const on=document.body.classList.toggle('drawer-big'); act.setAttribute('aria-pressed',String(on)); act.title=on?'Shrink panel':'Expand panel'; return; }
     if(a==='reload'){ await post('/api/reload'); toast('Services reloaded'); refreshAll(); return; }
     if(a==='users-refresh'){ await refreshUsers(); return; }
     if(a==='send'){ await sendMessage(); return; }
@@ -1294,6 +1341,16 @@ document.addEventListener('click', async (ev)=>{
     if(a==='group-mute'){ await post('/api/groups/'+encodeURIComponent(act.dataset.chat),{settings:{bot_muted:act.dataset.muted==='1'}}); toast('Group updated'); await showGroups(); return; }
     if(a==='group-owner-add'){ const id=$('#ownerAdd').value.trim(); if(!id){ toast('Owner id is required',true); return; }
       await post('/api/groups/'+encodeURIComponent(act.dataset.chat),{action:'owner_add',owner_id:Number(id)}); toast('Owner added'); await loadGroupDetail(act.dataset.chat); return; }
+    if(a==='group-owner-remove'){ await post('/api/groups/'+encodeURIComponent(act.dataset.chat),{action:'owner_remove',owner_id:Number(act.dataset.owner)}); toast('Owner removed'); await loadGroupDetail(act.dataset.chat); return; }
+    if(a==='group-member'){ const uid=$('#gmUser').value.trim(); if(!/^\d+$/.test(uid)){ toast('Enter a numeric user id',true); return; }
+      const mact=act.dataset.mact, body={action:mact};
+      if(mact==='mute') body.minutes=Number($('#gmMinutes').value)||0;
+      const r=await post('/api/groups/'+encodeURIComponent(act.dataset.chat)+'/members/'+encodeURIComponent(uid),body);
+      toast(mact==='warn'?('Warning recorded ('+(r.warnings||0)+' total)'):'Done: '+mact);
+      await loadGroupDetail(act.dataset.chat); return; }
+    if(a==='group-message'){ const mid=$('#gmMsgId').value.trim(); if(!/^\d+$/.test(mid)){ toast('Enter a numeric message id',true); return; }
+      await post('/api/groups/'+encodeURIComponent(act.dataset.chat)+'/messages/'+encodeURIComponent(mid),{action:act.dataset.mact});
+      toast('Done: '+act.dataset.mact); return; }
     if(a==='broadcast-send'){ await sendBroadcast(); return; }
     if(a==='schedule-add'){ await addSchedule(); return; }
     if(a==='schedule-del'){ await del('/api/schedule/'+encodeURIComponent(act.dataset.id)); toast('Schedule removed'); await loadGroupExtras(); return; }

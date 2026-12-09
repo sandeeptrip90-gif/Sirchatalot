@@ -55,8 +55,8 @@ body.users-hidden .users{width:0;opacity:0;margin-right:-12px;visibility:hidden;
 .ph h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.4px}
 .count{font-size:12px;color:var(--m);background:rgba(255,255,255,.07);border-radius:99px;padding:2px 9px}
 .live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(95,227,161,.15);margin-left:auto}
-.seg{display:flex;margin:12px 18px 6px;padding:3px;border-radius:14px;background:rgba(0,0,0,.28)}
-.seg button{flex:1;height:32px;border-radius:11px;color:var(--m);font-weight:550;font-size:13px;transition:.25s}
+.seg{display:flex;flex-wrap:wrap;gap:4px;margin:12px 18px 6px;padding:4px;border-radius:14px;background:rgba(0,0,0,.28)}
+.seg button{flex:1 1 auto;min-width:88px;height:34px;padding:0 10px;border-radius:11px;color:var(--m);font-weight:550;font-size:13px;white-space:nowrap;transition:.25s}
 .seg button.on{background:rgba(255,255,255,.12);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.25)}
 .tab{display:flex;flex-direction:column;flex:1;min-height:0}
 .searchrow{display:flex;gap:8px;padding:10px 18px 8px}
@@ -127,13 +127,14 @@ body:not(.drawer-open) .drawer{width:0;opacity:0;margin-left:-12px;visibility:hi
 .dh{display:flex;align-items:center;justify-content:space-between;padding:20px 20px 8px 26px}
 .dh h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.4px}
 #settingsContent{flex:1;min-height:0;overflow:auto;padding:10px 22px 26px;overscroll-behavior:contain}
-#settingsContent h3{margin:6px 0 10px;font-size:13px;font-weight:600;color:var(--m);letter-spacing:.1px}
+#settingsContent h3{margin:22px 0 8px;font-size:13px;font-weight:600;color:var(--m);letter-spacing:.1px}
+#settingsContent h3:first-child{margin-top:2px}
 
 /* controls */
 input,textarea,select{width:100%;background:rgba(0,0,0,.26);border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);border-radius:15px;padding:11px 14px;outline:none;transition:box-shadow .2s;color-scheme:dark}
 input:focus,textarea:focus,select:focus{box-shadow:inset 0 0 0 1.5px var(--acc)}
 input::placeholder,textarea::placeholder{color:var(--m2)}
-textarea{resize:vertical;min-height:110px;line-height:1.5}
+textarea{resize:vertical;min-height:64px;line-height:1.55}
 input[type=checkbox]{appearance:none;-webkit-appearance:none;width:42px;height:26px;padding:0;border-radius:99px;background:rgba(255,255,255,.16);box-shadow:none;position:relative;flex:none;cursor:pointer;transition:background .25s}
 input[type=checkbox]::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.35);transition:transform .35s var(--ease)}
 input[type=checkbox]:checked{background:var(--acc2)}
@@ -147,11 +148,24 @@ input[type=checkbox]:focus-visible,button:focus-visible,.nav-item:focus-visible{
 .btn.red,.btn.lime{background:linear-gradient(150deg,#8494ff,#5568ef);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 10px 24px -12px rgba(85,104,239,.9);color:#fff}
 .btn.red.sm,.btn.red[data-kind=banlist],[data-action=user-clear]{background:rgba(255,122,122,.13);color:var(--bad);box-shadow:inset 0 0 0 1px rgba(255,122,122,.25)}
 .btn.ghost{background:transparent}
-.row{display:flex;gap:10px;align-items:center}.row>*{min-width:0}
-label.row{padding:9px 0;cursor:pointer}
-.field{margin:14px 0}.field label{display:block;font-size:13px;font-weight:600;margin-bottom:7px;color:var(--m)}
-.hint{font-size:12px;color:var(--m2);margin-top:6px;line-height:1.5}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>*{min-width:0}
+label.row{padding:8px 10px;margin:0;border-radius:12px;background:rgba(255,255,255,.03);cursor:pointer;font-size:13px}
+label.row:hover{background:rgba(255,255,255,.06)}
+.field{margin:12px 0}.field>label{display:block;font-size:13px;font-weight:600;margin-bottom:6px;color:var(--m)}
+.hint{font-size:12px;color:var(--m2);margin-top:6px;line-height:1.55}
 .divider{height:1px;background:rgba(255,255,255,.07);margin:20px 0 16px}
+.toggle-grid{display:grid;grid-template-columns:1fr;gap:6px;margin:8px 0 12px}
+@media(min-width:560px){.toggle-grid{grid-template-columns:1fr 1fr}}
+.slider-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}
+.slider-head>label{margin:0;font-size:13px;font-weight:600;color:var(--m)}
+.slider-head output{min-width:48px;padding:2px 10px;border-radius:99px;text-align:center;font-size:12px;font-weight:650;color:var(--acc);background:rgba(123,140,255,.13)}
+input[type=range]{appearance:none;-webkit-appearance:none;width:100%;height:26px;padding:0;background:transparent;box-shadow:none;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:99px;background:rgba(255,255,255,.14)}
+input[type=range]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:20px;height:20px;margin-top:-7px;border-radius:50%;background:linear-gradient(150deg,#8f9dff,#5568ef);box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 4px 10px rgba(0,0,0,.45)}
+input[type=range]::-moz-range-track{height:6px;border-radius:99px;background:rgba(255,255,255,.14)}
+input[type=range]::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;background:linear-gradient(150deg,#8f9dff,#5568ef);box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 4px 10px rgba(0,0,0,.45)}
+#settingsContent .btn.wide{margin-top:14px}
+#settingsContent .btn+.btn.wide{margin-top:8px}
 .kv{display:flex;justify-content:space-between;gap:14px;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.06)}
 .kv b{font-weight:500;color:var(--m)}.kv span{text-align:right;word-break:break-word}
 .list-item{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px 14px;margin-bottom:8px;border-radius:18px;background:rgba(255,255,255,.05);box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);word-break:break-word}
@@ -542,7 +556,12 @@ let personaTab='persona';
 let personaPaneRenderId=0;
 const linesOf = (v)=>String(v||'').split('\n').map(x=>x.trim()).filter(Boolean);
 const joinLines = (v)=>Array.isArray(v)?v.join('\n'):'';
-const boolRows = (prefix, src, keys)=>keys.map(k=>`<label class="row"><input type="checkbox" id="${prefix}${k}" ${src&&src[k]?'checked':''}> ${esc(k.replaceAll('_',' '))}</label>`).join('');
+const boolRows = (prefix, src, keys)=>'<div class="toggle-grid">'+keys.map(k=>`<label class="row"><input type="checkbox" id="${prefix}${k}" ${src&&src[k]?'checked':''}> ${esc(k.replaceAll('_',' '))}</label>`).join('')+'</div>';
+const sliderField = (label,id,min,max,step,value,hint='',unit='')=>{
+  const v=value===undefined||value===null||value===''?min:Number(value);
+  return `<div class="field"><div class="slider-head"><label for="${id}">${esc(label)}</label><output id="${id}Out" for="${id}">${esc(v)}${esc(unit)}</output></div>
+    <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${esc(v)}" oninput="document.getElementById('${id}Out').textContent=this.value+'${esc(unit)}'">${hint?'<div class="hint">'+esc(hint)+'</div>':''}</div>`;
+};
 async function showBehaviour(){
   setPanel('Bot Behaviour',`<div class="seg" style="margin:0 0 12px;flex-wrap:wrap">${PERSONA_TABS.map(([k,l])=>`<button type="button" class="${personaTab===k?'on':''}" data-action="persona-tab" data-ptab="${k}" aria-selected="${personaTab===k}">${l}</button>`).join('')}</div><div id="personaPane"><div class="empty">Loading…</div></div>`);
   await renderPersonaPane();
@@ -567,13 +586,106 @@ async function renderPersonaPane(){
       : selectedTab==='learning' ? learningForm(d) : selectedTab==='personal' ? personalForm(d) : promptConfigForm();
   }catch(e){ if(isCurrent()) pane.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
 }
+const COMPLETE_PROMPT_EXAMPLE = `Bot name: [Bot name]
+Age: [optional age]
+Preferred language: [e.g. English]
+
+Base persona:
+You are [Bot name], the [role] assistant for [Company name]. Your tone is [tone]. Answer clearly and briefly, stay on the operator's approved topics, and never invent company details, prices, guarantees or policies.
+
+Company:
+Name: [Company name]
+About / role: [what the company does]
+Join link: [https://example.com/join]
+Platform link: [https://example.com]
+End goal: [what the bot should achieve, e.g. answer questions and collect interest]
+Notes: [support hours, escalation rules, policies]
+Facts:
+- [verified fact 1]
+- [verified fact 2]
+
+Private chat instructions:
+[Instructions that apply only in one-to-one chats.]
+
+Group chat instructions:
+[Instructions that apply only in groups.]
+
+Keyword responses:
+price: [reply to messages containing the word price]
+support: [reply to messages containing the word support]
+
+Fallback:
+[What to say when the answer is not in the saved facts or documents.]
+
+Response style:
+Name: [Style name]
+Description: [short description]
+Instructions: [how replies should read]
+
+Welcome messages:
+[Welcome to {bot}, {name}!]
+
+Left messages:
+[Goodbye, {name}!]
+
+Private chat welcome:
+[Hi {name}, welcome. How can I help?]
+
+Learning:
+Lessons:
+- [approved lesson]
+Links: allow
+Allowed links:
+- [https://allowed.example.com]
+Blocked links:
+- [https://blocked.example.com]
+
+Behaviour:
+Group reply mode: mentions
+Max emojis: 1
+Ignore bots: yes
+Ignore stickers: yes
+Ignore link-only messages: yes
+Ignore acknowledgements: yes
+Ignore endings: yes
+Acknowledgements: ok, thanks, yes, no
+Endings: bye, goodbye, see you
+Quality filter: on
+Quality max emojis: 1
+Strip Markdown tables: yes
+Quality max characters: 1800
+
+Personal chat:
+First DM welcome: [Hi {name}, welcome. Ask me anything.]
+Mirror the user's language naturally: yes
+Learning from corrections: yes
+Personalised replies: yes
+Isolated private memory: yes
+No group join pressure: yes
+Full-memory note: [note added when a user enables full memory]
+
+Runtime:
+Response style: [Style name]
+Smart history compaction: on
+Moderation: off
+Keep recent messages: 8
+Compaction threshold: 0.75
+Image size: 512
+Send end-user id: yes
+Maximum session length: [number, or leave blank]`;
+
 function promptConfigForm(){
-  return `<div class="hint">Describe the identity, personality, response style, company facts, learning rules, or preferences you want changed. Unmentioned settings will stay as they are.</div>
-    ${field('Complete bot instructions', '<textarea id="promptConfigInput" rows="10" placeholder="Describe the bot you want…"></textarea>')}
+  return `<div class="hint">One prompt can set every persona, behaviour, learning, personal-chat and runtime value. Paste your own text or load the complete example, replace every [bracketed] part, then generate a preview.</div>
+    <div class="row" style="gap:8px;margin:10px 0 2px">
+      <button type="button" class="btn sm" data-action="prompt-config-example">LOAD COMPLETE EXAMPLE</button>
+      <button type="button" class="btn sm ghost" data-action="prompt-config-clear">CLEAR</button>
+    </div>
+    ${field('Complete bot instructions', '<textarea id="promptConfigInput" rows="16" placeholder="Describe the bot you want…"></textarea>')}
+    <div class="hint">Covers: identity, company, scope prompts, keywords, fallback, styles, welcome messages, lessons, links, group behaviour, answer quality, personal chat and runtime limits.</div>
     <button type="button" class="btn wide" data-action="prompt-config-generate">GENERATE PREVIEW</button>
     <div id="promptConfigReview" class="hidden"><div class="divider"></div><h3>Review generated changes</h3>
       <div class="hint">Edit this JSON if needed. Only included fields will be applied.</div>
-      ${field('Settings preview (editable JSON)', '<textarea id="promptConfigPreview" rows="14" spellcheck="false"></textarea>')}
+      ${field('Settings preview (editable JSON)', '<textarea id="promptConfigPreview" rows="16" spellcheck="false"></textarea>')}
       <button type="button" class="btn red wide" data-action="prompt-config-apply">APPLY APPROVED CHANGES</button></div>`;
 }
 function personaForm(d){
@@ -603,15 +715,20 @@ function personaForm(d){
 }
 function behaviourForm(d){
   const b=d.behaviour, q=b.quality||{};
-  return `${field('Group reply mode',`<select id="bMode"><option value="all" ${b.reply_mode==='all'?'selected':''}>All messages</option><option value="mentions" ${b.reply_mode!=='all'?'selected':''}>Mentions / replies only</option></select>`)}
-    ${field('Max emojis',`<input id="bEmojis" type="number" min="0" value="${esc(b.max_emojis)}">`)}
+  return `<h3>Group replies</h3>
+    ${field('Group reply mode',`<select id="bMode"><option value="all" ${b.reply_mode==='all'?'selected':''}>All messages</option><option value="mentions" ${b.reply_mode!=='all'?'selected':''}>Mentions / replies only</option></select>`,'Mentions mode answers only messages that mention the bot or reply to it.')}
+    ${sliderField('Max emojis per reply','bEmojis',0,10,1,b.max_emojis,'0 disables emojis.')}
+    <h3>Ignore filters</h3>
     ${boolRows('b_',b,['ignore_bots','ignore_stickers','ignore_link_only','ignore_acknowledgements','ignore_endings'])}
-    ${field('Acknowledgements (one per line)',`<textarea id="bAck" rows="3">${esc(joinLines(b.acknowledgements))}</textarea>`)}
-    ${field('Endings (one per line)',`<textarea id="bEnd" rows="2">${esc(joinLines(b.endings))}</textarea>`)}
-    ${field('Quality max emojis',`<input id="bQualityEmojis" type="number" min="0" value="${esc(q.max_emojis??b.max_emojis)}">`)}
-    <label class="row"><input type="checkbox" id="bStripTables" ${q.strip_markdown_tables!==false?'checked':''}> Strip Markdown tables</label>
-    ${field('Quality max characters',`<input id="bChars" type="number" min="0" value="${esc(q.max_characters||0)}">`)}
-    <label class="row"><input type="checkbox" id="bQuality" ${q.enabled!==false?'checked':''}> Quality filter</label>
+    ${field('Acknowledgements (one per line)',`<textarea id="bAck" rows="3">${esc(joinLines(b.acknowledgements))}</textarea>`,'Short messages treated as acknowledgements, not questions.')}
+    ${field('Endings (one per line)',`<textarea id="bEnd" rows="2">${esc(joinLines(b.endings))}</textarea>`,'Short messages treated as conversation endings.')}
+    <h3>Answer quality</h3>
+    <div class="toggle-grid">
+      <label class="row"><input type="checkbox" id="bQuality" ${q.enabled!==false?'checked':''}> Quality filter</label>
+      <label class="row"><input type="checkbox" id="bStripTables" ${q.strip_markdown_tables!==false?'checked':''}> Strip Markdown tables</label>
+    </div>
+    ${sliderField('Quality max emojis','bQualityEmojis',0,10,1,q.max_emojis??b.max_emojis,'Applied after the reply is generated.')}
+    ${sliderField('Quality max characters','bChars',0,8000,50,q.max_characters||0,'0 means no character limit.')}
     <button type="button" class="btn red wide" data-action="persona-save" data-part="behaviour">SAVE BEHAVIOUR</button>`;
 }
 function learningForm(d){
@@ -626,18 +743,21 @@ function learningForm(d){
 }
 function personalForm(d){
   const p=d.personal||{};
-  return `${field('First DM welcome',`<textarea id="pcWelcome" rows="3">${esc(p.first_dm_welcome||'')}</textarea>`)}
+  return `<h3>First private message</h3>
+    ${field('First DM welcome',`<textarea id="pcWelcome" rows="3">${esc(p.first_dm_welcome||'')}</textarea>`,'Supports {name} and {bot}. Leave blank to use the prewritten private welcome.')}
+    <h3>Conversation preferences</h3>
     ${boolRows('pc_',p,['use_hinglish','natural_hinglish','learning_from_corrections','personalised_replies','isolated_private_memory','no_group_join_pressure'])}
-    ${field('Full-memory note',`<textarea id="pcFull" rows="2">${esc(p.full_memory_note||'')}</textarea>`)}
+    ${field('Full-memory note',`<textarea id="pcFull" rows="2">${esc(p.full_memory_note||'')}</textarea>`,'Added only when full memory is enabled for the user.')}
     <button type="button" class="btn red wide" data-action="persona-save" data-part="personal">SAVE PERSONAL CHAT</button>`;
 }
 async function renderRuntimeBehaviour(pane,isCurrent=()=>true){
   const d=await api('/api/behaviour');
   if(!isCurrent()) return;
   const styles=d.styles||{};
-  pane.innerHTML=`${field('Persona / System Prompt',`<textarea id="sysPrompt" rows="5">${esc(d.system_message)}</textarea>`)}
-    <button type="button" class="btn red wide" data-action="behaviour-save">SAVE PERSONALITY</button>
-    ${field('Response style', `<select id="styleSel"><option value="">Default</option>${Object.entries(styles).map(([k,v])=>`<option value="${esc(k)}" ${k===d.admin_style?'selected':''}>${esc(k)} — ${esc(typeof v==='object'?(v.description||''):v)}</option>`).join('')}</select>`)}
+  pane.innerHTML=`<h3>Identity</h3>
+    ${field('Base persona instructions',`<textarea id="sysPrompt" rows="5">${esc(d.master_prompt||'')}</textarea>`,'The same value as Base persona instructions on the Persona tab.')}
+    ${field('Response style', `<select id="styleSel"><option value="">Default</option>${Object.entries(styles).map(([k,v])=>`<option value="${esc(k)}" ${k===d.admin_style?'selected':''}>${esc(k)} — ${esc(typeof v==='object'?(v.description||''):v)}</option>`).join('')}</select>`,'Selects the saved style used by this admin test chat.')}
+    <button type="button" class="btn red wide" data-action="behaviour-save">SAVE IDENTITY</button>
     <div class="divider"></div><h3>Response style definitions</h3>
     <div class="hint">Edit the saved descriptions and system instructions, or add a style. Renaming a style carries existing user selections to its new name.</div>
     <div id="styleDefinitionList">${Object.entries(styles).map(([name,style])=>responseStyleRow(name,style)).join('')||'<div class="empty">No response styles</div>'}</div>
@@ -647,18 +767,20 @@ async function renderRuntimeBehaviour(pane,isCurrent=()=>true){
     <button type="button" class="btn wide" data-action="style-definition-add">ADD RESPONSE STYLE</button>
     <button type="button" class="btn red wide" data-action="style-definitions-save">SAVE RESPONSE STYLES</button>
     <div class="divider"></div><h3>Conversation</h3>
-    <label class="row"><input type="checkbox" id="behSummary" ${d.chat.summarize_too_long?'checked':''}> Smart history compaction</label>
-    <label class="row"><input type="checkbox" id="behModeration" ${d.chat.moderation?'checked':''}> Moderation</label>
-    ${field('Keep recent messages',`<input id="behKeep" type="number" min="2" value="${esc(d.chat.keep_recent_messages)}">`)}
-    ${field('Compaction threshold',`<input id="behCompact" type="number" min="0.1" max="1" step="0.05" value="${esc(d.chat.compact_threshold)}">`)}
-    ${field('Image size',`<input id="behImage" type="number" min="1" value="${esc(d.chat.image_size)}">`)}
-    ${field('End user ID',`<input id="behEndUser" value="${esc(d.chat.end_user_id||'')}">`)}
-    ${field('Maximum session length',`<input id="behSessionLength" type="number" min="1" value="${esc(d.chat.max_session_length??'')}">`,'Leave blank for no maximum.')}
+    <div class="toggle-grid">
+      <label class="row"><input type="checkbox" id="behSummary" ${d.chat.summarize_too_long?'checked':''}> Smart history compaction</label>
+      <label class="row"><input type="checkbox" id="behModeration" ${d.chat.moderation?'checked':''}> Moderation</label>
+      <label class="row"><input type="checkbox" id="behEndUser" ${d.chat.end_user_id?'checked':''}> Send end-user id to the model provider</label>
+    </div>
+    ${sliderField('Keep recent messages verbatim','behKeep',2,40,1,d.chat.keep_recent_messages,'Used when smart history compaction is enabled.')}
+    ${sliderField('Compaction threshold','behCompact',0.1,1,0.05,d.chat.compact_threshold,'Fraction of the model history budget that triggers compaction.')}
+    ${field('Image size (px)',`<input id="behImage" type="number" min="1" value="${esc(d.chat.image_size)}">`,'Longest side used for generated images.')}
+    ${field('Maximum session length',`<input id="behSessionLength" type="number" min="1" value="${esc(d.chat.max_session_length??'')}">`,'Messages per session. Leave blank for no maximum.')}
     <button type="button" class="btn red wide" data-action="behaviour-save">SAVE RUNTIME SETTINGS</button>
     <div class="divider"></div><h3>Feature toggles</h3><div id="featureToggles">Loading…</div>`;
   const f=await api('/api/features');
   if(!isCurrent()) return;
-  $('#featureToggles').innerHTML=Object.entries(f.features).map(([k,v])=>`<label class="row"><input type="checkbox" data-feature="${k}" ${v?'checked':''}> ${esc(k)}</label>`).join('');
+  $('#featureToggles').innerHTML='<div class="toggle-grid">'+Object.entries(f.features).map(([k,v])=>`<label class="row"><input type="checkbox" data-feature="${k}" ${v?'checked':''}> ${esc(k)}</label>`).join('')+'</div>';
 }
 let styleRowCounter=0;
 function responseStyleRow(name,style={}){
@@ -1043,7 +1165,7 @@ document.addEventListener('click', async (ev)=>{
       const payload={system_message:$('#sysPrompt').value,style:$('#styleSel').value,
         summarize_too_long:$('#behSummary').checked,moderation:$('#behModeration').checked,
         keep_recent_messages:Number($('#behKeep').value),compact_threshold:Number($('#behCompact').value),
-        image_size:Number($('#behImage').value),end_user_id:$('#behEndUser').value.trim()||null,
+        image_size:Number($('#behImage').value),end_user_id:$('#behEndUser').checked,
         max_session_length:$('#behSessionLength').value.trim()===''?null:Number($('#behSessionLength').value)};
       await post('/api/behaviour',payload); personaTab='runtime'; toast('Runtime settings saved'); await loadSection('behaviour'); return; }
     if(a==='style-definition-add'){
@@ -1096,6 +1218,17 @@ document.addEventListener('click', async (ev)=>{
     }
     if(a==='persona-tab'){ selectPersonaTab(act.dataset.ptab); await renderPersonaPane(); return; }
     if(a==='persona-save'){ await savePersonaPart(act.dataset.part); return; }
+    if(a==='prompt-config-example'){
+      const input=$('#promptConfigInput');
+      input.value=COMPLETE_PROMPT_EXAMPLE;
+      input.focus(); input.scrollIntoView({block:'nearest'});
+      toast('Example loaded — replace every [bracketed] value'); return;
+    }
+    if(a==='prompt-config-clear'){
+      $('#promptConfigInput').value='';
+      $('#promptConfigPreview').value='';
+      $('#promptConfigReview').classList.add('hidden'); return;
+    }
     if(a==='prompt-config-generate'){
       const prompt=$('#promptConfigInput').value.trim();
       if(!prompt){ toast('Paste bot instructions first',true); return; }
@@ -1126,8 +1259,10 @@ document.addEventListener('click', async (ev)=>{
       }
       act.disabled=true; act.textContent='SAVING…';
       try{
-        if(patch.runtime) await post('/api/behaviour',patch.runtime);
+        // Persona first so a style created by this prompt exists before the
+        // runtime selection refers to it.
         if(Object.keys(payload).length) await post('/api/persona',payload);
+        if(patch.runtime) await post('/api/behaviour',patch.runtime);
         cache.persona=null; $('#promptConfigPreview').value='';
         $('#promptConfigReview').classList.add('hidden');
         toast('Approved settings saved'); await renderPersonaPane();

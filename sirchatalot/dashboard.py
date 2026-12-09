@@ -1133,11 +1133,11 @@ class DashboardServer:
                   'Put general personality instructions in master_prompt only when they are not represented by another returned field; never repeat the same instruction in both places. '
                   'Allowed top-level keys: persona, behaviour, learning, personal, runtime. '
                   'persona fields: name, age, language, master_prompt, company{name,role,join_link,platform_link,end_goal,notes,facts}, system_prompts{private,group}, keyword_responses (object of text replies), fallback, styles (object keyed by style name with description and system_message; use null only to remove a specifically named style), prewritten_messages{welcome,left,dm_welcome}. '
-                  'behaviour fields: reply_mode,max_emojis,ignore_bots,ignore_stickers,ignore_link_only,ignore_acknowledgements,ignore_endings,acknowledgements,endings,quality{enabled,max_emojis,strip_markdown_tables,max_characters}. '
-                  'learning fields: lessons (array of {text}), allowed_links, blocked_links, link_policy. '
+                  'behaviour fields: reply_mode (all|mentions), max_emojis (integer 0-10), ignore_bots, ignore_stickers, ignore_link_only, ignore_acknowledgements, ignore_endings, acknowledgements (array of strings), endings (array of strings), quality{enabled, max_emojis (integer 0-10), strip_markdown_tables, max_characters (integer 0-8000; 0 = no limit)}. '
+                  'learning fields: lessons (array of {text}), allowed_links, blocked_links, link_policy (allow|block). '
                   'personal fields: first_dm_welcome,use_hinglish,natural_hinglish,learning_from_corrections,personalised_replies,isolated_private_memory,no_group_join_pressure,full_memory_note. '
-                  'runtime fields: style, only choose an existing style name from this list: '
-                  + json.dumps(list(configured_styles)) + '. '
+                  'runtime fields: style (only an existing style name from this list, or null: '
+                  + json.dumps(list(configured_styles)) + '), summarize_too_long (bool), moderation (bool), keep_recent_messages (integer 2-40), compact_threshold (number 0.1-1), image_size (integer > 0), end_user_id (bool), max_session_length (integer > 0 or null). '
                   'Omit every unspecified field. Use correct JSON types; facts, acknowledgements, endings, links and messages are arrays of strings.')
         try:
             result, _ = await services.registry.complete(ADMIN_CHAT_USER_ID, [
@@ -1161,9 +1161,31 @@ class DashboardServer:
             if not isinstance(patch, dict):
                 raise ValueError('Expected JSON object')
             patch = patch.get('patch', patch)
+            # Smaller models sometimes flatten persona fields to the top level
+            # instead of nesting them under "persona". The meaning is
+            # unambiguous, so fold them back before validation.
+            persona_only = {
+                'name', 'age', 'language', 'master_prompt', 'company',
+                'system_prompts', 'keyword_responses', 'fallback', 'styles',
+                'prewritten_messages',
+            }
+            if isinstance(patch, dict):
+                moved = {key: patch.pop(key) for key in list(patch)
+                         if key in persona_only}
+                if moved:
+                    persona_patch = patch.get('persona')
+                    if not isinstance(persona_patch, dict):
+                        persona_patch = {}
+                        patch['persona'] = persona_patch
+                    for key, value in moved.items():
+                        persona_patch.setdefault(key, value)
+            runtime_defaults = {
+                key: value for key, value in self.cfg.chat.model_dump().items()
+                if key != 'system_message'}
+            runtime_defaults['style'] = ''
             defaults = {'persona': DEFAULT_PERSONA, 'behaviour': DEFAULT_BEHAVIOUR,
                         'learning': DEFAULT_LEARNING, 'personal': DEFAULT_PERSONAL,
-                        'runtime': {'style': ''}}
+                        'runtime': runtime_defaults}
 
             def validate(value, default, path):
                 if path == 'runtime.style' and value is None:
@@ -1197,13 +1219,20 @@ class DashboardServer:
                     return {key: validate(item, default[key], f'{path}.{key}')
                             for key, item in value.items()}
                 if isinstance(default, list):
+                    # Models frequently return one item as a bare string. It is
+                    # unambiguous, so normalise it instead of rejecting a valid
+                    # instruction the operator wrote.
+                    if isinstance(value, str):
+                        value = [{'text': value}] if path.endswith('.lessons') else [value]
                     if not isinstance(value, list):
                         raise ValueError(f'{path} must be an array')
                     if default:
                         sample = default[0]
                         return [validate(item, sample, path) for item in value]
                     if path.endswith('.lessons'):
-                        return [validate(item, {'text': ''}, path) for item in value]
+                        items = [{'text': item} if isinstance(item, str) else item
+                                 for item in value]
+                        return [validate(item, {'text': ''}, path) for item in items]
                     if not all(isinstance(item, str) for item in value):
                         raise ValueError(f'{path} must contain strings')
                     return value
@@ -1216,8 +1245,26 @@ class DashboardServer:
                 elif isinstance(default, int):
                     if isinstance(value, bool) or not isinstance(value, int):
                         raise ValueError(f'{path} must be an integer')
+                elif isinstance(default, float):
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        raise ValueError(f'{path} must be a number')
                 elif isinstance(default, str) and not isinstance(value, str):
                     raise ValueError(f'{path} must be text')
+                ranges = {
+                    'behaviour.max_emojis': (0, 10),
+                    'behaviour.quality.max_emojis': (0, 10),
+                    'behaviour.quality.max_characters': (0, 8000),
+                    'runtime.keep_recent_messages': (2, 40),
+                    'runtime.compact_threshold': (0.1, 1.0),
+                }
+                if value is not None and path in ranges:
+                    low, high = ranges[path]
+                    if not low <= value <= high:
+                        raise ValueError(f'{path} is out of range')
+                if (value is not None and path in
+                        ('runtime.image_size', 'runtime.max_session_length')):
+                    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                        raise ValueError(f'{path} must be a positive integer')
                 return value
 
             if not isinstance(patch, dict) or not patch:
@@ -1229,7 +1276,14 @@ class DashboardServer:
                 clean[section] = validate(values, defaults[section], section)
             if 'runtime' in clean:
                 style = clean['runtime'].get('style')
-                if style not in configured_styles and style not in (None, ''):
+                # A single prompt may create a style and select it in the same
+                # patch, so accept styles introduced by this preview too.
+                new_styles = {
+                    name for name, value in
+                    (clean.get('persona', {}).get('styles') or {}).items()
+                    if value is not None}
+                available = set(configured_styles) | new_styles
+                if style not in available and style not in (None, ''):
                     raise ValueError('Unknown response style')
             return self._ok(patch=clean)
         except Exception as exc:

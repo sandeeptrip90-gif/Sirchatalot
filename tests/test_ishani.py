@@ -935,6 +935,22 @@ def test_dashboard_admin_chat_has_no_fixed_bot_name():
     assert "appendResponseSkeleton('Assistant')" in html
 
 
+def test_prompt_setup_has_complete_example_and_sliders():
+    '''Prompt Setup ships a full neutral example and range controls.'''
+    with open('dashboard.html', 'r', encoding='utf-8') as f:
+        html = f.read()
+    assert 'COMPLETE_PROMPT_EXAMPLE' in html
+    assert 'data-action="prompt-config-example"' in html
+    assert 'type="range"' in html
+    for section in ('Base persona:', 'Company:', 'Response style:',
+                    'Welcome messages:', 'Learning:', 'Behaviour:',
+                    'Personal chat:', 'Runtime:'):
+        assert section in html
+    # a style created by the prompt must be saved before it is selected
+    assert (html.index("await post('/api/persona',payload)") <
+            html.index("await post('/api/behaviour',patch.runtime)"))
+
+
 def test_websearch_command_in_command_specs():
     '''websearch command exists in COMMAND_SPECS (renamed from search).'''
     from sirchatalot.commands import COMMAND_SPECS

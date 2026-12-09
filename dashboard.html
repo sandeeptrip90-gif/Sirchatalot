@@ -1240,6 +1240,8 @@ document.addEventListener('click', async (ev)=>{
       promptConfigText=$('#promptConfigInput').value;
       if(!prompt){ toast('Paste bot instructions first',true); return; }
       act.disabled=true; act.textContent='UPDATING…';
+      const startedAt=Date.now();
+      const tick=setInterval(()=>{ act.textContent='UPDATING… '+Math.round((Date.now()-startedAt)/1000)+'s'; },1000);
       try{
         const result=await post('/api/persona/prompt-preview',{prompt});
         const changes=result.patch||{};
@@ -1247,7 +1249,7 @@ document.addEventListener('click', async (ev)=>{
         $('#promptConfigPreview').value=JSON.stringify(changes,null,2);
         $('#promptConfigReview').classList.remove('hidden');
         toast('Review the detected changes before applying');
-      }finally{ act.disabled=false; act.textContent='UPDATE'; }
+      }finally{ clearInterval(tick); act.disabled=false; act.textContent='UPDATE'; }
       return;
     }
     if(a==='prompt-config-apply'){

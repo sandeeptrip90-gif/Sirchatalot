@@ -1141,24 +1141,49 @@ class DashboardServer:
                   'Omit every unspecified field. Use correct JSON types; facts, acknowledgements, endings, links and messages are arrays of strings. '
                   'Copy EVERY explicitly stated setting into its matching field, even when it appears in its own section of the instruction: include system_prompts when private or group instructions are stated, allowed_links when allowed links are listed, blocked_links when blocked links are listed, and set natural_hinglish separately from use_hinglish (a mirror-the-language instruction means natural_hinglish).')
         try:
-            result, _ = await services.registry.complete(ADMIN_CHAT_USER_ID, [
-                {'role': 'system', 'content': schema},
-                {'role': 'user', 'content': prompt},
-            ], primary=await services.registry.engine_for_user(ADMIN_CHAT_USER_ID))
-            raw = result.message.get('content') or ''
-            if isinstance(raw, list):
-                raw = ''.join(str(part.get('text') or '') if isinstance(part, dict) else str(part)
-                              for part in raw)
-            raw = str(raw).strip()
-            if raw.startswith('```'):
-                raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw, flags=re.IGNORECASE).strip()
-            try:
-                patch = json.loads(raw)
-            except json.JSONDecodeError:
-                start, end = raw.find('{'), raw.rfind('}')
-                if start < 0 or end <= start:
-                    raise
-                patch = json.loads(raw[start:end + 1])
+            # Bounded extraction: without a token cap this model keeps
+            # generating past the JSON (measured 2833 tokens for a ~950-token
+            # patch), which is what made UPDATE take over a minute. The cap
+            # bounds the worst case, the closing-fence stop sequence ends
+            # generation right after the JSON, and raw_decode below tolerates
+            # any trailing junk that still slips through.
+            # One retry when the model returns undecodable JSON: a malformed
+            # first attempt is common, and failing outright after a long
+            # generation helps nobody.
+            patch = None
+            parse_error = None
+            for _attempt in range(2):
+                result, _ = await services.registry.complete(ADMIN_CHAT_USER_ID, [
+                    {'role': 'system', 'content': schema},
+                    {'role': 'user', 'content': prompt},
+                ], primary=await services.registry.engine_for_user(ADMIN_CHAT_USER_ID),
+                   max_tokens=2048, stop=[chr(10) + '```'])
+                raw = result.message.get('content') or ''
+                if isinstance(raw, list):
+                    raw = ''.join(str(part.get('text') or '') if isinstance(part, dict) else str(part)
+                                  for part in raw)
+                raw = str(raw).strip()
+                if raw.startswith('```'):
+                    raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw, flags=re.IGNORECASE).strip()
+                try:
+                    patch = json.loads(raw)
+                except json.JSONDecodeError:
+                    # Models often continue past the JSON object (a repeated
+                    # object or trailing prose). Decode the first complete
+                    # object and ignore the rest instead of slicing to the
+                    # last brace.
+                    start = raw.find('{')
+                    if start < 0:
+                        parse_error = json.JSONDecodeError('No JSON object found', raw, 0)
+                        continue
+                    try:
+                        patch, _ = json.JSONDecoder().raw_decode(raw[start:])
+                    except json.JSONDecodeError as exc:
+                        parse_error = exc
+                        continue
+                break
+            if patch is None:
+                raise parse_error or ValueError('Expected JSON object')
             if not isinstance(patch, dict):
                 raise ValueError('Expected JSON object')
             patch = patch.get('patch', patch)
@@ -1185,6 +1210,15 @@ class DashboardServer:
                         runtime_patch = {}
                         patch['runtime'] = runtime_patch
                     runtime_patch.setdefault('style', style_name)
+                # The quality block is likewise sometimes flattened to the
+                # top level instead of behaviour.quality.
+                if isinstance(patch.get('quality'), dict):
+                    quality_patch = patch.pop('quality')
+                    behaviour_patch = patch.get('behaviour')
+                    if not isinstance(behaviour_patch, dict):
+                        behaviour_patch = {}
+                        patch['behaviour'] = behaviour_patch
+                    behaviour_patch.setdefault('quality', quality_patch)
                 if moved:
                     persona_patch = patch.get('persona')
                     if not isinstance(persona_patch, dict):

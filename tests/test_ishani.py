@@ -968,6 +968,7 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert 'esc(promptConfigText)' in html
     assert '>UPDATE</button>' in html
     assert 'GENERATE PREVIEW' not in html
+    assert "act.textContent='UPDATING… '" in html
 
 
 def test_websearch_command_in_command_specs():

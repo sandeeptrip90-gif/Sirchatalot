@@ -152,6 +152,68 @@ async def test_prompt_preview_returns_only_valid_partial_settings(client, dashbo
     assert await db.get_setting('persona')
 
 
+async def test_prompt_preview_retries_once_and_folds_quality(client, dashboard,
+                                                             monkeypatch):
+    '''Undecodable first output is retried; flattened quality is folded.'''
+    server, _, _ = dashboard
+    service = server._services()
+    outputs = [
+        '{"patch": {"persona": {"name": "unterminated',
+        json.dumps({'patch': {
+            'behaviour': {'max_emojis': 3},
+            'quality': {'enabled': True, 'max_characters': 900},
+        }}),
+    ]
+
+    class Result:
+        def __init__(self, content):
+            self.message = {'content': content}
+
+    async def complete(*args, **kwargs):
+        return Result(outputs.pop(0)), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Limit replies to 900 characters.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['behaviour']['quality'] == {
+        'enabled': True, 'max_characters': 900}
+    assert outputs == []
+
+
+async def test_prompt_preview_ignores_trailing_junk_after_json(client, dashboard,
+                                                                monkeypatch):
+    '''A second object/prose after the patch must not fail the preview.'''
+    server, _, _ = dashboard
+    service = server._services()
+    first = json.dumps({'patch': {'persona': {'name': 'Aria'},
+                                  'runtime': {'keep_recent_messages': 9}}})
+
+    class Result:
+        message = {'content': (first + chr(10) + first + chr(10) + '```' + chr(10)
+                               + 'trailing } junk')}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Aria, keep 9 recent messages.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['persona']['name'] == 'Aria'
+    assert preview['patch']['runtime']['keep_recent_messages'] == 9
+
+
 async def test_prompt_preview_controls_all_runtime_settings(client, dashboard,
                                                             monkeypatch):
     server, _, cfg = dashboard
@@ -165,7 +227,10 @@ async def test_prompt_preview_controls_all_runtime_settings(client, dashboard,
     class Result:
         message = {'content': json.dumps({'patch': {'runtime': runtime}})}
 
+    calls = []
+
     async def complete(*args, **kwargs):
+        calls.append(kwargs)
         return Result(), None
 
     async def engine_for_user(*args, **kwargs):
@@ -178,6 +243,10 @@ async def test_prompt_preview_controls_all_runtime_settings(client, dashboard,
                                   headers=headers())
     assert status == 200
     assert preview['patch']['runtime'] == runtime
+    # bounded extraction so UPDATE cannot run away generating past the JSON
+    assert calls and calls[0].get('max_tokens') == 2048
+    assert 'temperature' not in calls[0]
+    assert calls[0].get('stop') == [chr(10) + '```']
     status, _ = await jpost(client, '/api/behaviour', preview['patch']['runtime'],
                             headers=headers())
     assert status == 200

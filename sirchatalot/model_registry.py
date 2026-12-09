@@ -44,7 +44,10 @@ class ModelRegistry:
 
     async def complete(self, user_id: int, messages: list, tools: list | None = None,
                        tool_choice: str | None = None, end_user: str | None = None,
-                       primary: LLMEngine | None = None):
+                       primary: LLMEngine | None = None,
+                       max_tokens: int | None = None,
+                       temperature: float | None = None,
+                       stop: list | None = None):
         '''
         Complete with the user's model, falling back along fallback_chain on
         retriable API errors. Returns (ChatResult, spec actually used).
@@ -60,8 +63,15 @@ class ModelRegistry:
             msgs = sanitize_for(messages, eng.spec)
             t = tools if (tools and eng.spec.tools) else None
             try:
+                extra = {}
+                if max_tokens is not None:
+                    extra['max_tokens'] = max_tokens
+                if temperature is not None:
+                    extra['temperature'] = temperature
+                if stop:
+                    extra['stop'] = stop
                 result = await eng.complete(msgs, tools=t, tool_choice=tool_choice if t else None,
-                                            end_user=end_user)
+                                            end_user=end_user, **extra)
                 if name != chain[0]:
                     logger.warning(f'Fell back from {chain[0]} to {name} for user {user_id}')
                 return result, eng.spec

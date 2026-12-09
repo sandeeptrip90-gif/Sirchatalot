@@ -395,7 +395,7 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler('memory', handlers.memory_command))
     application.add_handler(CommandHandler('tools', handlers.tools_command))
 
-    for name in ('pdf', 'document', 'details', 'search', 'panel', 'stop',
+    for name in ('pdf', 'document', 'details', 'websearch', 'panel', 'stop',
                  'learn', 'assigngroup', 'unassigngroup', 'assign',
                  'verifygroup', 'owners', 'fullmemory', 'memoryusers',
                  'webtoken', 'accept', 'registergroup', 'mygroups',

@@ -968,86 +968,6 @@ async function addSchedule(){
   await post('/api/schedule',body); $('#schText').value=''; toast('Schedule saved'); await loadGroupExtras();
 }
 
-/* ---- command center ---- */
-let cmdSelected=null, cmdCache={}, pendingCmd=null;
-async function showCommands(){
-  setPanel('Command Center',`<div class="hint">All 22 commands share the same executor as Telegram. Enable/disable, edit, run and audit them here.</div>
-    <div id="cmdCards" style="margin-top:10px"><div class="empty">Loading…</div></div>
-    <div class="divider"></div><div id="cmdDetail"></div>
-    <div class="divider"></div><h3>Execution history</h3><div id="cmdHistory"><div class="empty">Loading…</div></div>
-    <div class="divider"></div><h3>Invitations</h3><div id="cmdInvites"><div class="empty">Loading…</div></div>`);
-  try{
-    const d=await api('/api/commands');
-    cmdCache={}; d.commands.forEach(c=>cmdCache[c.name]=c);
-    $('#cmdCards').innerHTML=d.commands.map(c=>`<div class="list-item" style="display:block;cursor:pointer" data-action="cmd-select" data-name="${esc(c.name)}">
-      <div class="row"><b>/${esc(c.name)}</b><span class="badge">${esc(c.category)}</span>${c.sensitive?'<span class="badge red">sensitive</span>':''}<span class="badge ${c.enabled?'lime':'red'}">${c.enabled?'on':'off'}</span></div>
-      <div class="hint">${esc(c.description)}</div>
-      <label class="row" style="padding:4px 0"><input type="checkbox" data-cmd-enabled="${esc(c.name)}" ${c.enabled?'checked':''}> enabled</label></div>`).join('');
-    renderCmdHistory(d.history); renderInvites(d.invitations);
-    if(cmdSelected) await loadCommandDetail(cmdSelected);
-  }catch(e){ $('#cmdCards').innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
-}
-function renderCmdHistory(history){
-  const box=$('#cmdHistory'); if(!box) return;
-  box.innerHTML=(history&&history.length)?history.slice(0,40).map(h=>`<div class="list-item" style="display:block">
-    <div class="row"><b>/${esc(h.command)}</b><span class="badge ${h.ok?'lime':'red'}">${h.ok?'ok':'failed'}</span><span class="badge">${esc(h.origin||'')}</span></div>
-    <div class="hint">${esc(h.actor_name||h.actor_id||'')} · ${esc(h.ts||'')}</div>
-    <div class="hint">${esc((h.text||'').slice(0,220))}</div></div>`).join(''):'<div class="empty">No executions yet</div>';
-}
-function renderInvites(invites){
-  const box=$('#cmdInvites'); if(!box) return;
-  box.innerHTML=(invites&&invites.length)?invites.map(i=>`<div class="list-item" style="display:block">
-    <div class="row"><b>${esc(i.invitee_username||i.invitee_id||'invite')}</b><span class="badge ${i.accepted?'lime':'red'}">${i.accepted?'accepted':'pending'}</span></div>
-    <div class="hint">group ${esc(i.group_id||'—')} · expires ${esc(i.expires_at||'—')}</div></div>`).join(''):'<div class="empty">No invitations</div>';
-}
-async function loadCommandDetail(name){
-  const box=$('#cmdDetail'); if(!box) return;
-  const spec=cmdCache[name]||{};
-  try{
-    const d=await api('/api/commands/'+encodeURIComponent(name));
-    const s=d.command;
-    box.innerHTML=`<h3>/${esc(name)}</h3>
-      <div class="hint">${esc(spec.usage||s.usage)} · scope ${esc(spec.scope||'')}</div>
-      ${field('Description',`<input id="cdDesc" value="${esc(s.description)}">`)}
-      ${field('Usage',`<input id="cdUsage" value="${esc(s.usage)}">`)}
-      <label class="row"><input type="checkbox" id="cdEnabled" ${s.enabled?'checked':''}> Enabled</label>
-      <h3>Roles (cannot exceed the mandatory minimum)</h3>
-      ${(spec.mandatory_roles||[]).map(r=>`<label class="row"><input type="checkbox" data-cd-role="${esc(r)}" ${s.roles.includes(r)?'checked':''}> ${esc(r)}</label>`).join('')}
-      ${field('Config (JSON)',`<textarea id="cdConfig" rows="3">${esc(JSON.stringify(s.config||{},null,2))}</textarea>`)}
-      <button class="btn red wide" data-action="cmd-save" data-name="${esc(name)}">SAVE COMMAND</button>
-      <button class="btn wide" data-action="cmd-reset" data-name="${esc(name)}">RESET DEFAULTS</button>
-      <div class="divider"></div><h3>Run</h3>
-      ${(spec.args||[]).map(a=>field(a,`<input id="run_${esc(a)}" placeholder="${esc(a)}">`)).join('')}
-      ${field('Arguments / text',`<input id="runArgs" placeholder="${esc(spec.args_help||'')}">`)}
-      <div class="row"><input id="runChatId" placeholder="chat id (optional)"><select id="runChatType"><option value="private">private</option><option value="group">group</option></select></div>
-      <label class="row"><input type="checkbox" id="runConfirm"> Confirm sensitive action</label>
-      <button class="btn red wide" data-action="cmd-run" data-name="${esc(name)}">RUN COMMAND</button>
-      <div id="cmdResult" class="hint" style="margin-top:8px"></div>`;
-  }catch(e){ box.innerHTML='<div class="empty">'+esc(e.message)+'</div>'; }
-}
-async function runCommand(name, body){
-  try{
-    const r=await post('/api/commands/'+encodeURIComponent(name)+'/run',body);
-    const box=$('#cmdResult');
-    if(r.needs_confirmation){
-      pendingCmd={name,body};
-      if(box) box.innerHTML=md(r.text)+'<div style="margin-top:8px"><button class="btn sm red" data-action="cmd-confirm">CONFIRM &amp; RUN</button></div>';
-      else toast(r.text,true);
-    }else{
-      pendingCmd=null;
-      if(box) box.innerHTML='<b>'+(r.ok?'OK':'Failed')+'</b><br>'+md(r.text||'');
-      toast(r.ok?'Command executed':'Command failed',!r.ok);
-    }
-    await refreshCmdHistory();
-  }catch(e){ toast(e.message,true); }
-}
-async function refreshCmdHistory(){
-  try{
-    const h=await api('/api/commands/history'); renderCmdHistory(h.history);
-    const inv=await api('/api/invitations'); renderInvites(inv.invitations);
-  }catch(e){}
-}
-
 const sections={overview:showOverview,chat:showChatSettings,users:showUsers,models:showModels,rag:showRag,behaviour:showBehaviour,
   memory:showMemory,groups:showGroups,tools:showTools,web:showWeb,image:showImage,audio:showAudio,telegram:showTelegram,rate:showRate,
   stats:showStats,files:showFiles,access:showAccess,system:showSystem};
@@ -1236,18 +1156,6 @@ document.addEventListener('click', async (ev)=>{
     if(a==='schedule-toggle'){ const enabled=act.dataset.enabled==='1';
       const d=await api('/api/schedule'); const s=(d.schedules||[]).find(x=>x.id===act.dataset.id);
       if(s){ await post('/api/schedule',{...s,enabled}); toast(enabled?'Schedule enabled':'Schedule disabled'); await loadGroupExtras(); } return; }
-    if(a==='cmd-select'){ cmdSelected=act.dataset.name; await showCommands(); return; }
-    if(a==='cmd-save'){ const roles=$$('[data-cd-role]').filter(x=>x.checked).map(x=>x.dataset.cdRole);
-      let config={}; try{ config=JSON.parse($('#cdConfig').value||'{}'); }catch(e){ toast('Config must be valid JSON',true); return; }
-      await post('/api/commands/'+encodeURIComponent(act.dataset.name),{description:$('#cdDesc').value,usage:$('#cdUsage').value,enabled:$('#cdEnabled').checked,roles,config});
-      cmdSelected=act.dataset.name; toast('Command saved'); await showCommands(); return; }
-    if(a==='cmd-reset'){ await post('/api/commands/'+encodeURIComponent(act.dataset.name),{reset:true}); cmdSelected=act.dataset.name; toast('Command reset'); await showCommands(); return; }
-    if(a==='cmd-run'){ const name=act.dataset.name; const spec=cmdCache[name]||{};
-      const per=(spec.args||[]).map(x=>($('#run_'+x)?$('#run_'+x).value.trim():'')).filter(Boolean);
-      const raw=$('#runArgs').value.trim(); const args=raw?raw.split(/\s+/):per;
-      const chat=$('#runChatId').value.trim(); const type=$('#runChatType').value;
-      await runCommand(name,{args,text:raw||per.join(' '),chat_id:chat||undefined,chat_type:type,confirmed:$('#runConfirm').checked}); return; }
-    if(a==='cmd-confirm'){ if(!pendingCmd) return; await runCommand(pendingCmd.name,{...pendingCmd.body,confirmed:true}); return; }
     if(a==='memory-add'){ const text=$('#memText').value.trim(); if(!text) return;
       await post('/api/memory',{content:text}); $('#memText').value=''; toast('Memory saved'); await loadSection('memory'); return; }
     if(a==='memory-del'){ await del('/api/memory',{id:Number(act.dataset.id)}); await loadSection('memory'); return; }
@@ -1313,9 +1221,6 @@ document.addEventListener('change', async (ev)=>{
   const t=ev.target;
   try{
     if(t.matches('[data-feature]')){ await post('/api/features',{[t.dataset.feature]:t.checked}); toast('Feature updated'); await loadSection(section); }
-    else if(t.matches('[data-cmd-enabled]')){ const name=t.dataset.cmdEnabled;
-      await post('/api/commands/'+encodeURIComponent(name),{enabled:t.checked});
-      toast('Command '+(t.checked?'enabled':'disabled')); cmdSelected=name; await showCommands(); }
     else if(t.matches('[data-tool]')){ await post('/api/tools',{name:t.dataset.tool,enabled:t.checked}); toast('Tool updated'); }
     else if(t.matches('[data-web-engine]')){
       const engines=Object.fromEntries($$('[data-web-engine]').map(input=>[input.dataset.webEngine,input.checked]));

@@ -43,10 +43,22 @@ define a fallback chain that is tried automatically when the primary model error
 
 ## Commands
 
+The Telegram command menu and customer-facing `/help` expose exactly these three
+commands:
+
 | Command | Description |
 |---|---|
 | `/start` | Start the conversation |
 | `/help` | Show help |
+| `/websearch <query>` | Search the web |
+
+Normal users interact primarily through natural-language messages. The
+following chat commands remain available to authorized users but are not
+advertised in the Telegram menu; management and configuration live in the
+dashboard:
+
+| Command | Description |
+|---|---|
 | `/retry` | Regenerate the answer to your last message |
 | `/undo` | Remove the last exchange from the history |
 | `/delete` | Delete the whole chat history |
@@ -59,7 +71,7 @@ define a fallback chain that is tried automatically when the primary model error
 | `/statistics` | Usage statistics and approximate cost |
 | `/limit` | Check your rate limit |
 
-The command menu is registered in Telegram automatically at startup.
+The three-command menu is registered in Telegram automatically at startup.
 
 ## Web Control Center
 
@@ -81,7 +93,7 @@ Open `http://<host>:<port>/` — the dashboard opens directly with **no token or
 login form**. Every `/api/*` route is likewise open, so expose the port only on
 a trusted network or behind your own authenticated reverse proxy.
 
-The dashboard's 17 sections cover overview, users, models, RAG, personality,
+The dashboard's 18 sections cover overview, AI chat, users, models, RAG, personality, groups,
 memory, tools/MCP, web search, image/audio, Telegram settings, rate limits,
 statistics/logs, files/commands, access control and system settings. The chat
 panel is an **administrator-only test session** (user id `0`) that uses the same

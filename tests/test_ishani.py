@@ -735,6 +735,13 @@ async def test_telegram_adapter_runs_all_22_commands(db):
     center, persona, groups, cfg = make_center(db)
     services = Services(cfg=cfg, db=db, registry=None, chat=None,
                         persona=persona, groups=groups, commands=center)
+
+    class FakeWebSearch:
+        async def search(self, query):
+            return [{'title': f'Result: {query}', 'link': 'https://example.com',
+                     'snippet': 'snippet'}]
+
+    services.web_search = FakeWebSearch()
     center.services = services
     await db.upsert_file('999', 'guide.txt', 'Test', True)
     await db.put_document('999', 'guide.txt', b'hello', 'text/plain')
@@ -888,11 +895,11 @@ def test_command_center_absent_from_dashboard_html():
         html = f.read()
     # No nav item for commands
     assert 'data-section="commands"' not in html
-    # No section mapping for commands
+    # No section mapping or unreachable Command Center UI remains
     assert '"commands":showCommands' not in html
     assert "commands:'Command Center'" not in html
-    # The showCommands function may remain as dead code but is not reachable
-    # from navigation
+    assert 'Command Center' not in html
+    assert 'showCommands' not in html
 
 
 def test_websearch_command_in_command_specs():
@@ -903,3 +910,57 @@ def test_websearch_command_in_command_specs():
     spec = COMMAND_SPECS['websearch']
     assert spec.usage == '/websearch <query>'
     assert 'Search the web' in spec.description
+
+
+async def test_websearch_command_uses_existing_search_engine(db):
+    '''/websearch is implemented and reuses Services.web_search.'''
+    center, persona, groups, cfg = make_center(db)
+    calls = []
+
+    class FakeWebSearch:
+        async def search(self, query):
+            calls.append(query)
+            return [{'title': 'Acme', 'link': 'https://acme.test',
+                     'snippet': 'Acme does things'}]
+
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center,
+                        web_search=FakeWebSearch())
+    center.services = services
+    result = await center.execute('websearch', ctx(42, args=['acme']))
+    assert result.ok
+    assert calls == ['acme']
+    assert 'https://acme.test' in result.text
+
+
+async def test_customer_help_is_exactly_three_commands(db):
+    '''Normal-user /help lists only /start, /help and /websearch.'''
+    center, *_ = make_center(db)
+    result = await center.execute('help', ctx(42))
+    commands = [line.split(' - ', 1)[0].strip()
+                for line in result.text.splitlines()
+                if line.strip().startswith('/')]
+    assert commands == ['/start', '/help', '/websearch']
+
+
+def test_websearch_handler_registered():
+    '''PTB gets a CommandHandler for /websearch (not the old /search).'''
+    from telegram.ext import CommandHandler
+
+    from sirchatalot.app import register_handlers
+
+    class FakeApplication:
+        def __init__(self):
+            self.handlers = []
+
+        def add_handler(self, handler):
+            self.handlers.append(handler)
+
+    application = FakeApplication()
+    register_handlers(application)
+    commands = set()
+    for handler in application.handlers:
+        if isinstance(handler, CommandHandler):
+            commands |= set(handler.commands)
+    assert 'websearch' in commands
+    assert 'search' not in commands

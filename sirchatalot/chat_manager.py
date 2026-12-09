@@ -109,8 +109,13 @@ class ChatManager:
         if common_files:
             lines.append('## Common files:')
             lines += [f'- {f["filename"]}: {f["summary"] or ""}' for f in common_files]
-        lines.append('---\nUse semantic search to find information in the files '
-                     'when you think it can be there.')
+        lines.append(
+            '---\nUse semantic search to find information in the files when you '
+            'think it can be there. Before answering factual questions about the '
+            'company, its offerings, pricing, benefits, policies, processes or '
+            'eligibility, search the uploaded documents and treat only relevant '
+            'results as verified. If the answer is not found, say it is not '
+            'confirmed instead of inventing details.')
         return '\n'.join(lines)
 
     async def _prepare_history(self, user_id: int, spec=None, *,

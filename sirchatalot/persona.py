@@ -76,6 +76,7 @@ DEFAULT_LEARNING = {
     'allowed_links': [],
     'blocked_links': [],
     'link_policy': 'allow',            # allow | block
+    'auto_learn': True,                  # learn automatically from chats
 }
 
 DEFAULT_PERSONAL = {

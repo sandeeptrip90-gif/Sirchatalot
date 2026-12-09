@@ -1132,10 +1132,11 @@ class DashboardServer:
         configured_styles = (await self._persona_store().get_persona()).get('styles') or {}
         schema = ('Return only a JSON object named patch. Include only explicitly stated settings. '
                   'Put general personality instructions in master_prompt only when they are not represented by another returned field; never repeat the same instruction in both places. '
-                  'Allowed top-level keys: persona, behaviour, learning, personal, runtime. '
+                  'Allowed top-level keys: persona, behaviour, learning, personal, groups, runtime. '
                   'persona fields: name, age, language, master_prompt, company{name,role,join_link,platform_link,end_goal,notes,facts}, system_prompts{private,group}, keyword_responses (object of text replies), fallback, styles (object keyed by style name with description and system_message; use null only to remove a specifically named style), prewritten_messages{welcome,left,dm_welcome}. '
                   'behaviour fields: reply_mode (all|mentions), max_emojis (integer 0-10), ignore_bots, ignore_stickers, ignore_link_only, ignore_acknowledgements, ignore_endings, acknowledgements (array of strings), endings (array of strings), quality{enabled, max_emojis (integer 0-10), strip_markdown_tables, max_characters (integer 0-8000; 0 = no limit)}. '
-                  'learning fields: lessons (array of {text}), allowed_links, blocked_links, link_policy (allow|block). '
+                  'learning fields: lessons (array of {text}), allowed_links, blocked_links, link_policy (allow|block), auto_learn (true to learn automatically from chats). '
+                  'groups fields (global group defaults): group_mode (all|mentions), bot_muted, links_allowed, link_removal, abuse_removal, fraud_removal, bot_removal, flood_enabled, flood_limit (integer 1-100), flood_window_seconds (integer 1-300), blocked_keywords (array of strings), name, join_link, welcome_message, goodbye_message, notes. '
                   'personal fields: first_dm_welcome,use_hinglish,natural_hinglish,learning_from_corrections,personalised_replies,isolated_private_memory,no_group_join_pressure,full_memory_note. '
                   'runtime fields: style (only an existing style name from this list, or null: '
                   + json.dumps(list(configured_styles)) + '), summarize_too_long (bool), moderation (bool), keep_recent_messages (integer 2-40), compact_threshold (number 0.1-1), image_size (integer > 0), end_user_id (bool), max_session_length (integer > 0 or null). '
@@ -1233,6 +1234,7 @@ class DashboardServer:
             runtime_defaults['style'] = ''
             defaults = {'persona': DEFAULT_PERSONA, 'behaviour': DEFAULT_BEHAVIOUR,
                         'learning': DEFAULT_LEARNING, 'personal': DEFAULT_PERSONAL,
+                        'groups': DEFAULT_GROUP_SETTINGS,
                         'runtime': runtime_defaults}
 
             # Extraction from a language model is not a strict parser. Models
@@ -1282,6 +1284,8 @@ class DashboardServer:
                 'behaviour.quality.max_characters': (0, 8000),
                 'runtime.keep_recent_messages': (2, 40),
                 'runtime.compact_threshold': (0.1, 1.0),
+                'groups.flood_limit': (1, 100),
+                'groups.flood_window_seconds': (1, 300),
             }
 
             def validate(value, default, path):

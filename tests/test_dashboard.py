@@ -287,6 +287,45 @@ async def test_learning_run_endpoint(client, dashboard):
     assert body['history'][0]['count'] == 1
 
 
+async def test_prompt_preview_groups_and_auto_learn(client, dashboard, monkeypatch):
+    server, db, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'learning': {'auto_learn': False},
+            'groups': {'welcome_message': 'Hi {name}, welcome!',
+                       'flood_enabled': True, 'flood_limit': 5,
+                       'blocked_keywords': ['spam']},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Set group welcome and flood limit 5.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['learning'] == {'auto_learn': False}
+    assert preview['patch']['groups']['flood_limit'] == 5
+    assert preview['patch']['groups']['blocked_keywords'] == ['spam']
+
+    # the dashboard applies the groups section as global group defaults
+    status, _ = await jpost(client, '/api/groups',
+                            {'global': True, 'settings': preview['patch']['groups']},
+                            headers=headers())
+    assert status == 200
+    _, groups = await jget(client, '/api/groups', headers=headers())
+    assert groups['defaults']['welcome_message'] == 'Hi {name}, welcome!'
+    assert groups['defaults']['flood_limit'] == 5
+    assert groups['defaults']['blocked_keywords'] == ['spam']
+
+
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(
         client, dashboard, monkeypatch):
     server, db, _ = dashboard

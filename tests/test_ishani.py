@@ -850,6 +850,20 @@ async def test_auto_learning_extracts_and_dedupes(db):
     assert await service.run_once() == 0
 
 
+async def test_auto_learning_respects_disabled_setting(db):
+    from sirchatalot.learning_loop import LearningService
+    persona = PersonaStore(db)
+    await persona.save_learning({'auto_learn': False})
+    engine = _FakeLearningEngine(['["Should not be learned at all"]'])
+    service = LearningService(persona, engine)
+    service.collect(1, 'User says something memorable here today',
+                    'Noted, reply text goes here', 'private')
+    assert await service.run_once() == 0
+    assert service.pending == 0
+    assert engine.outputs == ['["Should not be learned at all"]']
+    assert (await persona.get_learning())['lessons'] == []
+
+
 async def test_auto_learning_consolidates_when_list_grows(db):
     from sirchatalot.learning_loop import LearningService
     persona = PersonaStore(db)
@@ -1192,6 +1206,7 @@ def test_prompt_setup_has_complete_example_and_sliders():
         assert section in html
     # a style created by the prompt must be saved before it is selected
     assert (html.index("await post('/api/persona',payload)") <
+            html.index("await post('/api/groups',{global:true") <
             html.index("await post('/api/behaviour',patch.runtime)"))
     # the prompt stays visible across pane re-renders until edited/cleared,
     # and the generate action is labelled UPDATE
@@ -1208,7 +1223,9 @@ def test_prompt_setup_has_complete_example_and_sliders():
                    'blockedKeywords', 'id="schDate"', 'bcDeleteAfter',
                    'group-owner-remove', 'data-action="lesson-edit"',
                    'LEARN FROM RECENT CHATS NOW', '/api/learning/run',
-                   '/api/learning/history', 'id="learningHistory"', 'scroll-box'):
+                   '/api/learning/history', 'id="learningHistory"', 'scroll-box',
+                   'Groups (global defaults):', 'Auto-learn from chats: on',
+                   'id="lAutoLearn"'):
         assert marker in html
 
 

@@ -188,6 +188,10 @@ class LearningService:
         if not self._buffer or self.engine is None or self.persona is None:
             return 0
         async with self._lock:
+            current = await self.persona.get_learning()
+            if not current.get('auto_learn', True):
+                self._buffer.clear()
+                return 0
             turns = []
             while self._buffer and len(turns) < max_turns:
                 turns.append(self._buffer.popleft())

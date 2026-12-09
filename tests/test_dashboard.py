@@ -261,6 +261,41 @@ async def test_prompt_preview_normalises_single_string_lists(client, dashboard,
         {'text': 'Be brief'}, {'text': 'Stay polite'}]
 
 
+async def test_prompt_preview_folds_singular_style_key(client, dashboard,
+                                                        monkeypatch):
+    '''Styles flattened as top-level "style" still land in persona.styles.'''
+    server, _, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'name': 'Aria',
+            'system_prompts': {'private': 'Be brief privately.',
+                               'group': 'Be brief in groups.'},
+            'style': {'Warm': {'description': 'Warm',
+                               'system_message': 'Be warm.'}},
+            'runtime': {'style': 'Warm'},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Aria with Warm style.'},
+                                  headers=headers())
+    assert status == 200
+    persona = preview['patch']['persona']
+    assert persona['system_prompts'] == {'private': 'Be brief privately.',
+                                         'group': 'Be brief in groups.'}
+    assert persona['styles']['Warm']['system_message'] == 'Be warm.'
+    assert preview['patch']['runtime'] == {'style': 'Warm'}
+
+
 async def test_prompt_preview_coerces_loose_model_output(client, dashboard,
                                                          monkeypatch):
     '''A clear prompt must not fail because the model returned loose types.'''

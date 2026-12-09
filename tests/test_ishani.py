@@ -944,7 +944,7 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert 'type="range"' in html
     for section in ('Base persona:', 'Company:', 'Response style:',
                     'Welcome messages:', 'Learning:', 'Behaviour:',
-                    'Personal chat:', 'Runtime:'):
+                    'Personal chat:', 'Runtime:', 'Use Hinglish:'):
         assert section in html
     # a style created by the prompt must be saved before it is selected
     assert (html.index("await post('/api/persona',payload)") <

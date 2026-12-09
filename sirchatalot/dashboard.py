@@ -1138,7 +1138,8 @@ class DashboardServer:
                   'personal fields: first_dm_welcome,use_hinglish,natural_hinglish,learning_from_corrections,personalised_replies,isolated_private_memory,no_group_join_pressure,full_memory_note. '
                   'runtime fields: style (only an existing style name from this list, or null: '
                   + json.dumps(list(configured_styles)) + '), summarize_too_long (bool), moderation (bool), keep_recent_messages (integer 2-40), compact_threshold (number 0.1-1), image_size (integer > 0), end_user_id (bool), max_session_length (integer > 0 or null). '
-                  'Omit every unspecified field. Use correct JSON types; facts, acknowledgements, endings, links and messages are arrays of strings.')
+                  'Omit every unspecified field. Use correct JSON types; facts, acknowledgements, endings, links and messages are arrays of strings. '
+                  'Copy EVERY explicitly stated setting into its matching field, even when it appears in its own section of the instruction: include system_prompts when private or group instructions are stated, allowed_links when allowed links are listed, blocked_links when blocked links are listed, and set natural_hinglish separately from use_hinglish (a mirror-the-language instruction means natural_hinglish).')
         try:
             result, _ = await services.registry.complete(ADMIN_CHAT_USER_ID, [
                 {'role': 'system', 'content': schema},
@@ -1172,6 +1173,18 @@ class DashboardServer:
             if isinstance(patch, dict):
                 moved = {key: patch.pop(key) for key in list(patch)
                          if key in persona_only}
+                # Models also flatten the styles registry under the singular
+                # key "style". A dict there can only mean the registry; a
+                # plain string can only mean the runtime style selection.
+                if isinstance(patch.get('style'), dict):
+                    moved.setdefault('styles', patch.pop('style'))
+                elif isinstance(patch.get('style'), str):
+                    style_name = patch.pop('style')
+                    runtime_patch = patch.get('runtime')
+                    if not isinstance(runtime_patch, dict):
+                        runtime_patch = {}
+                        patch['runtime'] = runtime_patch
+                    runtime_patch.setdefault('style', style_name)
                 if moved:
                     persona_patch = patch.get('persona')
                     if not isinstance(persona_patch, dict):

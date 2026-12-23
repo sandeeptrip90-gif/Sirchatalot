@@ -7538,7 +7538,9 @@ class DashboardServer:
         # now keep it for 60s and then revalidate cheaply (304).
         etag = '"' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:16] + '"'
         headers = {'Cache-Control': 'private, max-age=60', 'ETag': etag}
-        if request.headers.get('If-None-Match') == etag:
+        # aiohttp/edges may serve it back as a weak validator (W/"..."), so
+        # compare the token itself rather than the exact header form.
+        if etag in (request.headers.get('If-None-Match') or ''):
             return web.Response(status=304, headers=headers)
         return web.Response(text=text, content_type='text/html', headers=headers)
 

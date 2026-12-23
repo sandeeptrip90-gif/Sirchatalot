@@ -391,7 +391,7 @@ async def test_dashboard_html_etag_revalidation(client):
     etag = response.headers.get('ETag')
     assert etag
     assert 'max-age=60' in response.headers.get('Cache-Control', '')
-    again = await client.get('/', headers={'If-None-Match': etag})
+    again = await client.get('/', headers={'If-None-Match': 'W/' + etag})
     assert again.status == 304
 
 

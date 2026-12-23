@@ -2892,7 +2892,7 @@ async def test_dashboard_images_status_requires_auth_probe(db):
             return 404, {'detail': 'not found'}
 
         server._invokeai_call = ok_call
-        good = await (await http.get('/api/images/status')).json()
+        good = await (await http.get('/api/images/status?force=1')).json()
         assert good['connected'] is True and good['authenticated'] is True
 
 

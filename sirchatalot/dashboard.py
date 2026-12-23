@@ -267,6 +267,18 @@ class DashboardServer:
         self._invokeai_disc_cache: dict = {}
         self._invokeai_client = None
         self._invokeai_jobs: dict = {}
+        # Short-TTL response caches for expensive list endpoints. These
+        # rebuild from several Mongo collections on every call (~3s and a
+        # cross-ocean round-trip each); the dashboard numbers only need
+        # 30s freshness (same budget as /api/status counts).
+        self._user_ids_cache: tuple | None = None
+        self._stats_cache: tuple | None = None
+        self._templates_cache: tuple | None = None
+        # InvokeAI status (discovery + probe calls to the tunnel) and the
+        # Settings live model-test are cached so frontend polling does not
+        # re-download the OpenAPI spec / re-probe endpoints every tick.
+        self._invokeai_status_cache: tuple | None = None
+        self._model_test_cache: dict = {}
         # Bounded LRU cache for campaign/generated images (raw + resized
         # thumbnails) so the saved-campaigns grid doesn't re-fetch from
         # InvokeAI or re-decode base64 uploads on every page load.
@@ -368,6 +380,13 @@ class DashboardServer:
         return [doc async for doc in cursor]
 
     async def _user_ids(self) -> set[str]:
+        # Cached for 30s: this fans out to four collections and backs the
+        # users/status/statistics endpoints, but the identity set changes
+        # slowly. (The users payload itself is NOT cached, so per-user
+        # fields like can_dm stay fresh.)
+        if self._user_ids_cache is not None \
+                and time.monotonic() - self._user_ids_cache[0] < 30:
+            return set(self._user_ids_cache[1])
         # Identity sources only: a profile, a chat history, a memory, or
         # a recorded group membership/ownership. The stats collection is
         # deliberately NOT a source — it is a counter, not evidence of a
@@ -391,7 +410,9 @@ class DashboardServer:
         except Exception:
             logger.debug('Could not collect group member ids', exc_info=True)
         # Filter to positive numeric IDs only (real Telegram users)
-        return {i for i in ids if i.isdigit() and int(i) > 0}
+        result = {i for i in ids if i.isdigit() and int(i) > 0}
+        self._user_ids_cache = (time.monotonic(), set(result))
+        return result
 
     async def _overrides_update(self, **changes):
         data = await load_overrides(self.db)
@@ -1270,8 +1291,15 @@ class DashboardServer:
     async def _invokeai_discover(self, base: str) -> dict | None:
         now = time.time()
         cached = self._invokeai_disc_cache.get(base)
-        if cached and now - cached[0] < 60:
-            return cached[1]
+        if cached:
+            # A successful discovery (full OpenAPI spec download) is reused
+            # for 10 minutes; failures retry after 60s so a just-started
+            # server is picked up quickly. Was 60s for both, which meant
+            # re-downloading the whole spec every minute while Settings
+            # was open.
+            ttl = 600 if cached[1] else 60
+            if now - cached[0] < ttl:
+                return cached[1]
         disc = None
         session = self._invokeai_session()
         for suffix in ('/openapi.json', '/api/openapi.json'):
@@ -1689,6 +1717,20 @@ class DashboardServer:
     async def images_status(self, request):
         base, disc, configured = await self._invokeai_resolve()
         token = (await self.db.get_meta('invokeai_auth_token') or '').strip()
+        # The Settings page polls this every tick; the probe round-trips to
+        # the InvokeAI tunnel each time. Cache the whole result for 30s
+        # (force=1 bypasses for the manual Test button).
+        cache_key = (base, configured, token[-4:] if token else '')
+        if str(request.query.get('force') or '') not in ('1', 'true') \
+                and self._invokeai_status_cache is not None \
+                and self._invokeai_status_cache[1] == cache_key \
+                and time.monotonic() - self._invokeai_status_cache[0] < 30:
+            return self._ok(**self._invokeai_status_cache[2])
+
+        def finish(payload):
+            self._invokeai_status_cache = (
+                time.monotonic(), cache_key, dict(payload))
+            return self._ok(**payload)
         data = {'connected': bool(disc), 'server_url': configured,
                 'base_url': base if disc else None,
                 'auth_required': bool(disc and disc.get('auth_required')),
@@ -1707,7 +1749,7 @@ class DashboardServer:
                 'InvokeAI is running locally, check the server URL in '
                 'Settings → Image generation (InvokeAI), then retry.')
             data['authenticated'] = False
-            return self._ok(**data)
+            return finish(data)
         # "Live" must mean usable, not merely reachable: the public
         # OpenAPI document answers even when every real API call is
         # rejected (401). Probe an authenticated endpoint (workflows
@@ -1750,7 +1792,7 @@ class DashboardServer:
                 'then retry.' if auth_failed else
                 f'InvokeAI API probe failed at {base}. '
                 'Check the server, then retry.')
-            return self._ok(**data)
+            return finish(data)
         if disc.get('queue_summary'):
             try:
                 st, qd = await self._invokeai_call(
@@ -1763,7 +1805,7 @@ class DashboardServer:
                         if isinstance(qd.get(k), (int, float))} or None
             except Exception:
                 pass
-        return self._ok(**data)
+        return finish(data)
 
     async def images_settings(self, request):
         body = await self._json(request)
@@ -1783,6 +1825,7 @@ class DashboardServer:
                 'invokeai_image_model',
                 str(body.get('image_model') or '').strip())
         self._invokeai_disc_cache.clear()
+        self._invokeai_status_cache = None
         token = (await self.db.get_meta('invokeai_auth_token') or '').strip()
         return self._ok(
             server_url=(await self.db.get_meta(
@@ -4536,6 +4579,10 @@ class DashboardServer:
         '''Verify an OpenAI-compatible endpoint/model without saving it.'''
         import aiohttp
         body = await self._json(request)
+        # The Settings live indicator auto-tests with an empty body every
+        # tick; cache those results (explicit tests always run fresh).
+        auto_test = not (body.get('base_url') or body.get('model')
+                         or body.get('api_key'))
         base_url = str(body.get('base_url', '')).strip().rstrip('/')
         model_id = str(body.get('model', '')).strip()
         key = str(body.get('api_key', '')).strip()
@@ -4556,6 +4603,11 @@ class DashboardServer:
         parsed = urlsplit(base_url)
         if not model_id or parsed.scheme not in ('http', 'https') or not parsed.netloc:
             return self._fail('A valid endpoint URL and model name are required')
+        cache_key = (base_url, model_id, (key or '')[-4:])
+        if auto_test:
+            hit = self._model_test_cache.get(cache_key)
+            if hit and time.monotonic() - hit[0] < 90:
+                return self._ok(**hit[1])
         headers = {}
         if key and key != 'not-needed':
             headers['Authorization'] = f'Bearer {key}'
@@ -4567,14 +4619,20 @@ class DashboardServer:
                     data = await response.json()
                     status = response.status
         except Exception as exc:
-            return self._ok(ok=False, connected=False, model=model_id,
-                            base_url=base_url,
-                            error=f'Could not reach the endpoint ({type(exc).__name__})')
+            payload = {'ok': False, 'connected': False, 'model': model_id,
+                       'base_url': base_url,
+                       'error': f'Could not reach the endpoint ({type(exc).__name__})'}
+            if auto_test:
+                self._model_test_cache[cache_key] = (time.monotonic(), payload)
+            return self._ok(**payload)
         ids = [m.get('id') for m in (data.get('data') or [])
                if isinstance(m, dict)]
-        return self._ok(ok=True, connected=status < 400, http_status=status,
-                        models=ids, model=model_id, base_url=base_url,
-                        found=model_id in ids)
+        payload = {'ok': True, 'connected': status < 400, 'http_status': status,
+                   'models': ids, 'model': model_id, 'base_url': base_url,
+                   'found': model_id in ids}
+        if auto_test:
+            self._model_test_cache[cache_key] = (time.monotonic(), payload)
+        return self._ok(**payload)
 
     # ---- media storage (any S3-compatible API, configured from the UI) ----
 
@@ -6562,9 +6620,14 @@ class DashboardServer:
         media sends that media with its caption text.'''
         coll = self._templates_coll()
         if request.method == 'GET':
+            if self._templates_cache is not None \
+                    and time.monotonic() - self._templates_cache[0] < 30:
+                return self._ok(templates=self._templates_cache[1])
             docs = [doc async for doc in coll.find({}).sort('updated_at', -1)
                     .limit(200)]
-            return self._ok(templates=[self._template_view(d) for d in docs])
+            views = [self._template_view(d) for d in docs]
+            self._templates_cache = (time.monotonic(), views)
+            return self._ok(templates=views)
         body = await self._json(request)
         name = str(body.get('name') or '').strip()[:120]
         text = str(body.get('text') or '')[:4000]
@@ -6637,6 +6700,7 @@ class DashboardServer:
                                'media_size': 0, 'kind': 'text'})
             await coll.update_one({'_id': tid}, {'$set': update})
             doc = await coll.find_one({'_id': tid})
+            self._templates_cache = None
             return self._ok(template=self._template_view(doc or existing))
         tid = secrets.token_hex(8)
         while await coll.find_one({'_id': tid}):
@@ -6660,6 +6724,7 @@ class DashboardServer:
                 tid, media_upload['filename'], media_upload['content_type'],
                 base64.b64decode(media_upload['data'])))
         await coll.insert_one(doc)
+        self._templates_cache = None
         return self._ok(template=self._template_view(doc))
 
     async def broadcast_template_delete(self, request):
@@ -6667,6 +6732,7 @@ class DashboardServer:
         coll = self._templates_coll()
         doc = await coll.find_one({'_id': tid})
         result = await coll.delete_one({'_id': tid})
+        self._templates_cache = None
         if result.deleted_count:
             await self._delete_template_media_object(doc)
         return self._ok(deleted=bool(result.deleted_count))
@@ -7168,6 +7234,9 @@ class DashboardServer:
     # ---- statistics / logs / files / commands ----
 
     async def statistics(self, request):
+        if self._stats_cache is not None \
+                and time.monotonic() - self._stats_cache[0] < 30:
+            return self._ok(**self._stats_cache[1])
         totals = {k: 0 for k in ('messages_sent', 'voice_messages_sent',
                                  'speech2text_seconds', 'prompt_tokens',
                                  'completion_tokens', 'images_generated',
@@ -7186,16 +7255,18 @@ class DashboardServer:
             users.append({'id': uid, 'messages': doc.get('messages_sent', 0),
                           'cost': doc.get('cost_usd', 0)})
         users.sort(key=lambda u: u['messages'], reverse=True)
-        return self._ok(
-            totals=totals,
-            users=len(audience),
-            documents=await self.db.collection('files').count_documents({}),
-            chunks=await self.db.count_chunks(),
-            memories=await self.db.collection('memories').count_documents({}),
-            conversations=await self.db.collection('chat_history').count_documents({}),
-            rate_events=await self.db.collection('rate_events').count_documents({}),
-            top_users=users[:10],
-        )
+        payload = {
+            'totals': totals,
+            'users': len(audience),
+            'documents': await self.db.collection('files').count_documents({}),
+            'chunks': await self.db.count_chunks(),
+            'memories': await self.db.collection('memories').count_documents({}),
+            'conversations': await self.db.collection('chat_history').count_documents({}),
+            'rate_events': await self.db.collection('rate_events').count_documents({}),
+            'top_users': users[:10],
+        }
+        self._stats_cache = (time.monotonic(), payload)
+        return self._ok(**payload)
 
     async def logs(self, request):
         lines = []
@@ -7461,25 +7532,40 @@ class DashboardServer:
         self._page_cache[key] = (mtime, text)
         return text
 
+    def _page_response(self, request, text: str):
+        # ETag revalidation: the page is ~380KB (~95KB gzipped on the wire)
+        # and was re-downloaded in full on every load (no-store). Browsers
+        # now keep it for 60s and then revalidate cheaply (304).
+        etag = '"' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:16] + '"'
+        headers = {'Cache-Control': 'private, max-age=60', 'ETag': etag}
+        if request.headers.get('If-None-Match') == etag:
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=text, content_type='text/html', headers=headers)
+
     async def index(self, request):
         text = self._read_page(Path(self.path))
         if text is None:
             return web.Response(text='dashboard.html not found', status=404)
-        return web.Response(text=text, content_type='text/html',
-                            headers={'Cache-Control': 'no-store'})
+        return self._page_response(request, text)
 
     async def telegram_page(self, request):
-        return await self._serve_page('telegram.html')
+        return await self._serve_page('telegram.html', request)
 
     async def behaviour_page(self, request):
-        return await self._serve_page('behaviour.html')
+        return await self._serve_page('behaviour.html', request)
 
-    async def _serve_page(self, name: str):
+    async def _serve_page(self, name: str, request=None):
         text = self._read_page(Path(self.path).parent / name)
         if text is None:
             return web.Response(text=f'{name} not found', status=404)
-        return web.Response(text=text, content_type='text/html',
-                            headers={'Cache-Control': 'no-store'})
+        if request is None:
+            etag = '"' + hashlib.sha256(
+                text.encode('utf-8')).hexdigest()[:16] + '"'
+            return web.Response(
+                text=text, content_type='text/html',
+                headers={'Cache-Control': 'private, max-age=60',
+                         'ETag': etag})
+        return self._page_response(request, text)
 
     # ---- lifecycle / routing ----
 

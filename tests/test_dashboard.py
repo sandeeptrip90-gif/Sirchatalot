@@ -340,6 +340,126 @@ async def test_put_document_falls_back_to_gridfs_when_storage_fails(
     assert await db.get_document('owner1', 'note.txt') == b'hello gridfs'
 
 
+async def test_users_and_statistics_use_short_cache(client, dashboard,
+                                                    monkeypatch):
+    '''The expensive identity fan-out (_user_ids) is cached for 30s, and the
+    statistics payload too, so repeated dashboard loads do not rebuild
+    them from Mongo every time.'''
+    server, _, _ = dashboard
+    calls = {'ids_from': 0}
+    original = server._ids_from
+
+    async def counting(*args, **kwargs):
+        calls['ids_from'] += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(server, '_ids_from', counting)
+    s1, _ = await jget(client, '/api/users')
+    s2, _ = await jget(client, '/api/users')
+    assert (s1, s2) == (200, 200)
+    assert calls['ids_from'] == 3  # one real fan-out, second call cached
+    s3, _ = await jget(client, '/api/statistics')
+    s4, _ = await jget(client, '/api/statistics')
+    assert (s3, s4) == (200, 200)
+    assert calls['ids_from'] == 3  # statistics payload cached as well
+
+
+async def test_templates_list_cache_invalidates_on_save(client, dashboard):
+    '''GET /api/broadcast-templates is cached for 30s; saving a template via
+    the API invalidates it immediately.'''
+    server, db, _ = dashboard
+    await jpost(client, '/api/broadcast-templates',
+                {'name': 'Cache A', 'text': 'one'}, headers=headers())
+    _s, first = await jget(client, '/api/broadcast-templates')
+    assert [t['name'] for t in first['templates']] == ['Cache A']
+    await server._templates_coll().insert_one({
+        '_id': 'direct99', 'name': 'Direct', 'text': 'x', 'kind': 'text',
+        'buttons': []})
+    _s, cached = await jget(client, '/api/broadcast-templates')
+    assert [t['name'] for t in cached['templates']] == ['Cache A']
+    await jpost(client, '/api/broadcast-templates',
+                {'name': 'Cache B', 'text': 'two'}, headers=headers())
+    _s, fresh = await jget(client, '/api/broadcast-templates')
+    assert 'Direct' in [t['name'] for t in fresh['templates']]
+
+
+async def test_dashboard_html_etag_revalidation(client):
+    '''The dashboard page carries an ETag + short private cache so repeat
+    loads revalidate (304) instead of re-downloading ~380KB.'''
+    response = await client.get('/')
+    assert response.status == 200
+    etag = response.headers.get('ETag')
+    assert etag
+    assert 'max-age=60' in response.headers.get('Cache-Control', '')
+    again = await client.get('/', headers={'If-None-Match': etag})
+    assert again.status == 304
+
+
+async def test_invokeai_discovery_success_cached_10_minutes(dashboard):
+    '''A successful OpenAPI discovery is reused for 10 minutes (was 60s,
+    re-downloading the whole spec every minute while Settings was open).'''
+    import time as _time
+
+    server, _, _ = dashboard
+    disc = {'generate': '/api/v1/images:generate'}
+    server._invokeai_disc_cache['http://x'] = (_time.time() - 70, disc)
+    assert await server._invokeai_discover('http://x') is disc
+
+
+async def test_model_test_auto_result_cached(client, dashboard, monkeypatch):
+    '''The Settings live indicator auto-tests every tick; identical auto
+    tests within 90s reuse the cached result, explicit tests run fresh.'''
+    import types
+
+    import aiohttp
+
+    server, _, _ = dashboard
+    service = server._services()
+    calls = {'n': 0}
+
+    async def spec_for_user(*args, **kwargs):
+        return types.SimpleNamespace(base_url='http://127.0.0.1:9/v1',
+                                     model='m1', api_key='k')
+
+    class Resp:
+        status = 200
+
+        async def json(self):
+            return {'data': [{'id': 'm1'}]}
+
+    class Ctx:
+        async def __aenter__(self):
+            return Resp()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class FakeSession:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def get(self, *args, **kwargs):
+            calls['n'] += 1
+            return Ctx()
+
+    monkeypatch.setattr(service.registry, 'spec_for_user', spec_for_user)
+    monkeypatch.setattr(aiohttp, 'ClientSession', FakeSession)
+    s1, d1 = await jpost(client, '/api/models/test', {})
+    s2, d2 = await jpost(client, '/api/models/test', {})
+    assert s1 == s2 == 200 and d1['connected'] and d2['connected']
+    assert calls['n'] == 1
+    s3, d3 = await jpost(client, '/api/models/test',
+                         {'base_url': 'http://127.0.0.1:9/v1', 'model': 'm1'})
+    assert s3 == 200 and d3['connected']
+    assert calls['n'] == 2
+
+
 async def test_prompt_preview_retries_once_and_folds_quality(client, dashboard,
                                                              monkeypatch):
     '''Undecodable first output is retried; flattened quality is folded.'''

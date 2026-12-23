@@ -1201,6 +1201,9 @@ function audSkeletonHtml(){
   <div class="grid g3" style="margin-top:14px">${stat.repeat(3)}</div>`;
 }
 async function loadAudienceData(){
+  /* Throttle: revisiting the Audience tab within a minute reuses the
+     already-loaded users/groups instead of re-downloading both lists. */
+  if(state._audienceLoaded&&state._audienceLoadedAt&&Date.now()-state._audienceLoadedAt<60000)return;
   /* Light refresh for the Audience page: only the endpoints it actually
      renders (vs the full 10-endpoint loadCore), fired in parallel. */
   const results=await Promise.allSettled([api('/api/users'),api('/api/groups'),api('/api/status')]);
@@ -1212,7 +1215,7 @@ async function loadAudienceData(){
     state.groupsSyncing=!!results[1].value.syncing;
   }
   if(results[2].status==='fulfilled'){state.status=results[2].value;state.apiDown=false;hydrateBot();}
-  if(results[0].status==='fulfilled'&&results[1].status==='fulfilled')state._audienceLoaded=true;
+  if(results[0].status==='fulfilled'&&results[1].status==='fulfilled'){state._audienceLoaded=true;state._audienceLoadedAt=Date.now();}
   const live=new Set(activeGroups().map(g=>String(g.chat_id)));
   [...state.bc.groups].forEach(id=>{if(!live.has(id))state.bc.groups.delete(id)});
 }
@@ -1796,7 +1799,7 @@ function pollImageJob(skel){
         showImgError(e.message||'Lost connection while checking generation status.','job');
       }
     }
-  },2500);
+  },4000);
 }
 const IMG_SIZE_KEY='sirchatalot.imgSize';
 function clampImgDim(v,def){
@@ -1890,8 +1893,9 @@ async function loadInvokeaiSettingsHint(){
   clearInterval(state.invStatusTimer);
   state.invStatusTimer=setInterval(async()=>{
     if(!document.querySelector('#invLivePill')){clearInterval(state.invStatusTimer);return;}
+    if(document.visibilityState!=='visible')return;
     try{syncInvLive((await api('/api/images/status')).connected);}catch(e){syncInvLive(false);}
-  },15000);
+  },60000);
   try{
     const d=await api('/api/images/status');
     syncInvLive(d.connected);renderInvTestResult(d);
@@ -2346,7 +2350,7 @@ function startCampPoll(){
       state.camp.pollFails++;
       if(state.camp.pollFails>4){stopCampPoll();toast('Lost connection while checking campaign status',true);}
     }
-  },2500);
+  },4000);
 }
 async function loadCurrentCamp(){
   if(!state.camp.id)return null;
@@ -4540,7 +4544,7 @@ async function renderSettings(){
   </div>`;
   renderAdmins();loadInvokeaiSettingsHint();loadStorageSettings();loadSettingsLive();attachModelFormDraft();loadMtprotoSettings();
   clearInterval(state.settingsLiveTimer);
-  state.settingsLiveTimer=setInterval(()=>{if(!document.querySelector('#botLivePill')){clearInterval(state.settingsLiveTimer);return;}loadSettingsLive();},60000);
+  state.settingsLiveTimer=setInterval(()=>{if(!document.querySelector('#botLivePill')){clearInterval(state.settingsLiveTimer);return;}if(document.visibilityState!=='visible')return;loadSettingsLive();},120000);
 }
 function renderAdmins(){
   const box=$('#adminList');if(!box)return;

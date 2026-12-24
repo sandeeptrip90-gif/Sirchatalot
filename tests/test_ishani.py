@@ -5349,7 +5349,9 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert '/api/auth/telegram' not in html
     assert 'id="loginOverlay"' not in html
     assert 'data-act="show-login"' not in html
-    assert 'id="botSwitcher"' in html
+    assert 'id="botSwitcherWrap"' in html
+    assert 'uc-row' in html and 'botRowsHtml' in html
+    assert 'id="botSwitcher"' not in html
     assert '/api/bots/switch' in html
     assert 'id="newBotToken"' in html
     assert 'bot-switcher-hero' in html

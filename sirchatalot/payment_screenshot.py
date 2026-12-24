@@ -258,6 +258,7 @@ class IndianDataGenerator:
             'gpay_dark': '%B %d, %Y %I:%M %p',
             'phonepe': '%d %B %Y at %I:%M %p',
             'slice': "%d %b '%y, %I:%M %p",
+            'pop': '%a, %d %b %Y • %I:%M %p',
             'supermoney': '%b %d at %I:%M %p',
             'payzapp': '%d %B %Y, %I:%M %p',
             'navi': '%d %b %Y, %I:%M %p',
@@ -531,10 +532,77 @@ class _SliceModifier:
         return self.soup.decode(formatter='html') if self.soup else ''
 
 
+class _PopModifier:
+    app_name = 'pop'
+    data_style = 'pop'
+
+    def __init__(self, html_template: Path):
+        self.html_template = Path(html_template)
+        self.html_source = self.html_template.read_text(encoding='utf-8')
+        self.soup: BeautifulSoup | None = None
+
+    def reset(self) -> None:
+        self.soup = BeautifulSoup(self.html_source, 'html.parser')
+
+    def _set_class_text(self, class_name: str, text: str) -> None:
+        if self.soup is None:
+            return
+        node = self.soup.select_one(f'.{class_name}')
+        if node is not None:
+            node.string = str(text)
+
+    def _fix_asset_urls(self) -> None:
+        if self.soup is None:
+            return
+        base = self.html_template.parent.resolve()
+        for img in self.soup.select('img[src]'):
+            src = img.get('src', '')
+            if not src or src.startswith(('http://', 'https://', 'data:', 'file:')):
+                continue
+            path = (base / src).resolve()
+            if path.is_file():
+                img['src'] = path.as_uri()
+
+    @staticmethod
+    def _initials(name: str) -> str:
+        parts = [p for p in str(name).strip().split() if p]
+        if not parts:
+            return 'U'
+        if len(parts) == 1:
+            return parts[0][:2].upper()
+        return (parts[0][0] + parts[-1][0]).upper()
+
+    @staticmethod
+    def _ref_datetime(data: dict[str, Any]) -> str:
+        '''Reference style: `Mon, 03 Aug 2026 • 5:43 PM`.'''
+        dt = data.get('datetime')
+        if dt is None:
+            return str(data.get('datetime_formatted') or '')
+        hour12 = dt.hour % 12 or 12
+        ampm = 'AM' if dt.hour < 12 else 'PM'
+        return (f"{dt.strftime('%a')}, {dt.day:02d} {dt.strftime('%b')} "
+                f"{dt.year} • {hour12}:{dt.minute:02d} {ampm}")
+
+    def modify(self, data: dict[str, Any]) -> str:
+        self.reset()
+        amount = int(data['amount'])
+        self._set_class_text('amount', f'₹{amount:,}')
+        self._set_class_text('receiver_name', data['receiver_name'])
+        self._set_class_text('avatar_initials',
+                             self._initials(str(data['receiver_name'])))
+        self._set_class_text('receiver_upi', data['receiver_upi'])
+        self._set_class_text('utr', data['utr'])
+        self._set_class_text('datetime_formatted', self._ref_datetime(data))
+        self._fix_asset_urls()
+        return self.soup.decode(formatter='html') if self.soup else ''
+
+
 def _pick_modifier(template_path: Path):
     haystack = f'{template_path.stem} {template_path.parent.name}'.lower()
     if 'slice' in haystack:
         return _SliceModifier(template_path)
+    if 'pop' in haystack:
+        return _PopModifier(template_path)
     return _GPayModifier(template_path)
 
 
@@ -543,6 +611,8 @@ def _snapshot_caption(template_path: Path, data: dict[str, Any]) -> str:
     haystack = f'{template_path.stem} {template_path.parent.name}'.lower()
     if 'slice' in haystack:
         return f'slice · ₹{amount:,}'
+    if 'pop' in haystack:
+        return f'pop · ₹{amount:,}'
     if 'gpay' in haystack or 'google' in haystack:
         return f'Google Pay · ₹{amount:,}.00'
     return f"{data.get('receiver_bank', 'Payment')} · ₹{amount:,}"
@@ -563,6 +633,9 @@ def _template_meta(path: Path) -> dict[str, Any]:
     elif 'slice' in stem:
         app = 'Slice'
         label = 'Slice'
+    elif 'pop' in stem:
+        app = 'Pop'
+        label = 'Pop'
     return {
         'id': rel[:-5] if rel.endswith('.html') else rel,
         'path': rel,

@@ -18,6 +18,7 @@ db/cfg/application (see DashboardServer properties).
 from __future__ import annotations
 
 import asyncio
+import inspect
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -48,6 +49,46 @@ class _NoopWatchdog:
 class _NoopRunner:
     async def cleanup(self) -> None:
         pass
+
+
+async def _shutdown_application(app) -> None:
+    '''Tear down a manually-started secondary Application the same way
+    run_polling would: updater.stop -> app.stop -> post_stop -> shutdown ->
+    post_shutdown (which stops scheduler/learning/MCP and closes the bot DB).
+    Application.shutdown() alone does NOT run the callbacks we registered.'''
+    if app is None:
+        return
+    try:
+        updater = getattr(app, 'updater', None)
+        if updater is not None and getattr(updater, 'running', False):
+            await updater.stop()
+    except Exception:
+        logger.debug('Could not stop updater', exc_info=True)
+    try:
+        if getattr(app, 'running', False):
+            await app.stop()
+    except Exception:
+        logger.debug('Could not stop application', exc_info=True)
+    post_stop = getattr(app, 'post_stop', None)
+    if post_stop is not None:
+        try:
+            result = post_stop(app)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            logger.debug('post_stop failed', exc_info=True)
+    try:
+        await app.shutdown()
+    except Exception:
+        logger.debug('Could not shut down application', exc_info=True)
+    post_shutdown = getattr(app, 'post_shutdown', None)
+    if post_shutdown is not None:
+        try:
+            result = post_shutdown(app)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            logger.warning('post_shutdown failed for secondary bot', exc_info=True)
 
 
 @dataclass
@@ -134,44 +175,35 @@ class BotManager:
     async def ensure_primary_bot(self) -> dict | None:
         '''Seed the primary bot record once (migration of the existing
         single bot into the registry). Safe to call on every request.'''
-        if self._primary_ensured:
-            try:
-                return await self.coll().find_one({'_id': PRIMARY_BOT_ID})
-            except Exception:
-                return self.runtimes.get(PRIMARY_BOT_ID).record \
-                    if PRIMARY_BOT_ID in self.runtimes else None
         try:
             doc = await self.coll().find_one({'_id': PRIMARY_BOT_ID})
             if doc:
-                # Backfill identity/token if the first seed ran before the
-                # real Application existed.
+                # Backfill identity/token/owner if the first seed ran before
+                # the real Application or dashboard overrides existed.
+                patch = {}
                 if not doc.get('telegram_bot_id') or not doc.get('token_encrypted'):
                     tg_id, username = await self._primary_bot_identity()
                     token = (getattr(self.primary_cfg.telegram, 'token', '') or '').strip() \
                         if self.primary_cfg is not None else ''
-                    patch = {}
                     if tg_id and not doc.get('telegram_bot_id'):
                         patch['telegram_bot_id'] = tg_id
                     if username and not doc.get('username'):
                         patch['username'] = username
                     if token and not doc.get('token_encrypted'):
                         patch['token_encrypted'] = _encrypt_value(token)
-                    if patch:
-                        patch['updated_at'] = datetime.now(timezone.utc)
-                        await self.coll().update_one(
-                            {'_id': PRIMARY_BOT_ID}, {'$set': patch})
-                        doc = {**doc, **patch}
+                admins = self._primary_admin_ids()
+                if admins and str(doc.get('owner_id') or '') in ('', 'operator'):
+                    patch['owner_id'] = str(admins[0])
+                if patch:
+                    patch['updated_at'] = datetime.now(timezone.utc)
+                    await self.coll().update_one(
+                        {'_id': PRIMARY_BOT_ID}, {'$set': patch})
+                    doc = {**doc, **patch}
                 self._primary_ensured = True
                 return doc
             token = (getattr(self.primary_cfg.telegram, 'token', '') or '').strip() \
                 if self.primary_cfg is not None else ''
-            admins = []
-            tg = getattr(self.primary_cfg, 'telegram', None) if self.primary_cfg else None
-            if tg is not None:
-                if getattr(tg, 'admin_id', None) is not None:
-                    admins.append(int(tg.admin_id))
-                admins += [int(v) for v in (getattr(tg, 'admin_ids', None) or [])
-                           if v is not None]
+            admins = self._primary_admin_ids()
             tg_id, username = await self._primary_bot_identity()
             now = datetime.now(timezone.utc)
             doc = {
@@ -192,6 +224,19 @@ class BotManager:
         except Exception:
             logger.debug('Could not seed primary bot record', exc_info=True)
             return None
+
+    def _primary_admin_ids(self) -> list[int]:
+        tg = getattr(self.primary_cfg, 'telegram', None) \
+            if self.primary_cfg is not None else None
+        admins = []
+        if tg is None:
+            return admins
+        if getattr(tg, 'admin_id', None) is not None:
+            admins.append(int(tg.admin_id))
+        for value in getattr(tg, 'admin_ids', None) or []:
+            if value is not None and int(value) not in admins:
+                admins.append(int(value))
+        return admins
 
     async def get_record(self, bot_id: str) -> dict | None:
         if not bot_id:
@@ -277,13 +322,19 @@ class BotManager:
             while True:
                 await asyncio.sleep(10)
                 app = runtime.application
-                if app is None or not getattr(app, 'running', False):
+                updater = getattr(app, 'updater', None) if app is not None else None
+                if app is None or not getattr(app, 'running', False) \
+                        or (updater is not None
+                            and not getattr(updater, 'running', False)):
                     break
         except asyncio.CancelledError:
             raise
         if runtime.status == 'active':
             runtime.status = 'stopped'
             await self._set_status(runtime.bot_id, 'stopped')
+        if self.runtimes.get(runtime.bot_id) is runtime:
+            self.runtimes.pop(runtime.bot_id, None)
+        await _shutdown_application(runtime.application)
 
     async def start_bot(self, record: dict) -> BotRuntime:
         bot_id = str(record.get('_id') or '')
@@ -317,7 +368,8 @@ class BotManager:
         cfg.telegram.token = token
         bot_db = Database(db_name=str(record.get('db_name') or ''))
         application = build_application(cfg, bot_db, _NoopWatchdog(),
-                                        shared_bot_data={})
+                                        shared_bot_data={},
+                                        enable_dashboard=False)
         runtime = BotRuntime(bot_id, dict(record), cfg=cfg, db=bot_db,
                              application=application, status='starting')
         self.runtimes[bot_id] = runtime
@@ -338,6 +390,8 @@ class BotManager:
             runtime.error = f'{type(exc).__name__}: {exc}'[:300]
             await self._set_status(bot_id, 'error', runtime.error)
             logger.warning('Bot %s failed to start', bot_id, exc_info=True)
+            await _shutdown_application(application)
+            self.runtimes.pop(bot_id, None)
             raise
         runtime.status = 'active'
         runtime.error = ''
@@ -358,20 +412,7 @@ class BotManager:
                 runtime.task = None
             app = runtime.application
             if app is not None:
-                try:
-                    if getattr(app, 'updater', None) is not None and app.updater.running:
-                        await app.updater.stop()
-                except Exception:
-                    logger.debug('Could not stop updater for bot %s', bot_id, exc_info=True)
-                try:
-                    if getattr(app, 'running', False):
-                        await app.stop()
-                except Exception:
-                    logger.debug('Could not stop application for bot %s', bot_id, exc_info=True)
-                try:
-                    await app.shutdown()
-                except Exception:
-                    logger.debug('Could not shut down application for bot %s', bot_id, exc_info=True)
+                await _shutdown_application(app)
         await self._set_status(bot_id, 'stopped')
 
     async def delete_bot(self, bot_id: str) -> None:

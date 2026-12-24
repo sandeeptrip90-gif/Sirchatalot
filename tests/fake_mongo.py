@@ -318,6 +318,7 @@ class FakeMongoClient:
         self.docs = {}
         self.gridfs = {}
         self.databases = {}
+        self.dropped_databases = []
         self.admin = FakeAdmin(self)
         self.ping_ok = True
         self.fail_next_ping = False
@@ -329,6 +330,10 @@ class FakeMongoClient:
         if name not in self.databases:
             self.databases[name] = FakeAsyncDatabase(name, self)
         return self.databases[name]
+
+    async def drop_database(self, name):
+        self.dropped_databases.append(str(name))
+        self.databases.pop(str(name), None)
 
     def close(self):
         self.close_count += 1

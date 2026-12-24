@@ -475,6 +475,61 @@ async def test_bots_list_seeds_primary_bot(client, dashboard):
     assert status == 400 and 'primary' in body['error']
 
 
+async def test_primary_bot_owner_backfills_from_admin_id(dashboard):
+    '''When the admin Telegram ID becomes available after the primary record
+    was seeded as "operator", ensure_primary_bot claims it for that admin.'''
+    server, db, cfg = dashboard
+    await db.collection('platform_bots').insert_one({
+        '_id': 'primary', 'owner_id': 'operator', 'name': 'Primary bot',
+        'telegram_bot_id': 42, 'username': 'jazz', 'token_encrypted': 'x',
+        'db_name': db.db_name, 'is_primary': True, 'status': 'active'})
+    cfg.telegram.admin_id = 777
+    cfg.telegram.admin_ids = [777]
+    record = await server._bot_manager.ensure_primary_bot()
+    assert record['owner_id'] == '777'
+    stored = await server._bot_manager.get_record('primary')
+    assert stored['owner_id'] == '777'
+
+
+async def test_delete_bot_removes_record_and_drops_its_database(client, dashboard):
+    '''Deleting a bot stops its runtime, removes the registry record and
+    drops the bot's dedicated database.'''
+    server, db, _cfg = dashboard
+    await db.collection('platform_bots').insert_one({
+        '_id': 'del1', 'owner_id': '777', 'name': 'Temp', 'username': 'tempbot',
+        'telegram_bot_id': 555, 'token_encrypted': 'x',
+        'db_name': 'sirchatalot_bdel1', 'is_primary': False,
+        'status': 'stopped'})
+    status, data = await jdelete(client, '/api/bots/del1')
+    assert status == 200 and data['deleted'] is True
+    assert await server._bot_manager.get_record('del1') is None
+    fake_client = server._bot_manager.control_db._client
+    assert 'sirchatalot_bdel1' in fake_client.dropped_databases
+
+
+async def test_short_ttl_caches_are_scoped_per_bot(dashboard):
+    '''Image/response caches are namespaced by the active bot so identical
+    ids across bot databases never leak bytes or counts.'''
+    from sirchatalot.dashboard import _current_bot_id
+    server, _db, _cfg = dashboard
+    tok_a = _current_bot_id.set('botA')
+    try:
+        server._image_cache_put('gen:x', {'data': b'A', 'ctype': 'image/png'})
+        assert server._image_cache_get('gen:x')['data'] == b'A'
+        tok_b = _current_bot_id.set('botB')
+        try:
+            assert server._image_cache_get('gen:x') is None
+            server._image_cache_put('gen:x', {'data': b'B', 'ctype': 'image/png'})
+            assert server._image_cache_get('gen:x')['data'] == b'B'
+            server._image_cache_drop_prefix('gen:')
+            assert server._image_cache_get('gen:x') is None
+        finally:
+            _current_bot_id.reset(tok_b)
+        assert server._image_cache_get('gen:x')['data'] == b'A'
+    finally:
+        _current_bot_id.reset(tok_a)
+
+
 async def test_create_bot_verifies_token_starts_and_auto_switches(
         client, dashboard, monkeypatch):
     '''Create bot: token verified via getMe, record stored with encrypted

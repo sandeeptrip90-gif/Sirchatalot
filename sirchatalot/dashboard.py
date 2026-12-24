@@ -293,6 +293,11 @@ class DashboardServer:
             return manager.runtimes.get(bot_id)
         return None
 
+    def _cache_bot_key(self) -> str:
+        '''Cache namespace for the request's active bot so short-lived
+        response caches never leak data across bots.'''
+        return str(_current_bot_id.get() or PRIMARY_BOT_ID)
+
     def _control_db(self):
         '''The primary/control database (platform users/bots registry) —
         never scoped to the selected bot.'''
@@ -312,8 +317,8 @@ class DashboardServer:
         self.started_at = time.time()
         self._runner = None
         self._site = None
-        self._fallback_center = None
-        self._bot_username_cache = ''
+        self._fallback_centers: dict = {}
+        self._bot_username_cache: dict = {}
         self._ai_images: dict = {}
         # Short-lived uploads for broadcasts (in-memory, dropped after send).
         self._broadcast_media: dict = {}
@@ -329,9 +334,10 @@ class DashboardServer:
         # rebuild from several Mongo collections on every call (~3s and a
         # cross-ocean round-trip each); the dashboard numbers only need
         # 30s freshness (same budget as /api/status counts).
-        self._user_ids_cache: tuple | None = None
-        self._stats_cache: tuple | None = None
-        self._templates_cache: tuple | None = None
+        self._user_ids_cache: dict = {}
+        self._stats_cache: dict = {}
+        self._templates_cache: dict = {}
+        self._status_cache: dict = {}
         # InvokeAI status (discovery + probe calls to the tunnel) and the
         # Settings live model-test are cached so frontend polling does not
         # re-download the OpenAPI spec / re-probe endpoints every tick.
@@ -369,11 +375,14 @@ class DashboardServer:
         if center is not None:
             center.services = services
             return center
-        if self._fallback_center is None:
-            self._fallback_center = CommandCenter(
+        scope = self._cache_bot_key()
+        fallback = self._fallback_centers.get(scope)
+        if fallback is None or fallback.db is not self.db or fallback.cfg is not self.cfg:
+            fallback = CommandCenter(
                 self.cfg, self.db, PersonaStore(self.db), GroupStore(self.db),
                 services=services)
-        return self._fallback_center
+            self._fallback_centers[scope] = fallback
+        return fallback
 
     def _persona_store(self):
         services = self._services()
@@ -451,9 +460,10 @@ class DashboardServer:
         # users/status/statistics endpoints, but the identity set changes
         # slowly. (The users payload itself is NOT cached, so per-user
         # fields like can_dm stay fresh.)
-        if self._user_ids_cache is not None \
-                and time.monotonic() - self._user_ids_cache[0] < 30:
-            return set(self._user_ids_cache[1])
+        scope = self._cache_bot_key()
+        cached = self._user_ids_cache.get(scope)
+        if cached is not None and time.monotonic() - cached[0] < 30:
+            return set(cached[1])
         # Identity sources only: a profile, a chat history, a memory, or
         # a recorded group membership/ownership. The stats collection is
         # deliberately NOT a source — it is a counter, not evidence of a
@@ -478,7 +488,7 @@ class DashboardServer:
             logger.debug('Could not collect group member ids', exc_info=True)
         # Filter to positive numeric IDs only (real Telegram users)
         result = {i for i in ids if i.isdigit() and int(i) > 0}
-        self._user_ids_cache = (time.monotonic(), set(result))
+        self._user_ids_cache[scope] = (time.monotonic(), set(result))
         return result
 
     async def _overrides_update(self, **changes):
@@ -549,16 +559,16 @@ class DashboardServer:
 
     # ---- status / config ----
 
-    # Dashboard status counters are cached for 30s: the endpoint runs
-    # several collection scans + a ping, and the UI polls it often.
+    # Dashboard status counters are cached for 30s per bot: the endpoint
+    # runs several collection scans + a ping, and the UI polls it often.
     # On a cross-ocean DB link (Oregon -> Mumbai) each uncached call
     # cost seconds; counts are display-only, so 30s staleness is fine.
-    _status_cache: dict = {}
 
     async def status(self, request):
         from sirchatalot.app import bot_commands
         now = time.monotonic()
-        cached = self._status_cache.get('counts')
+        scope = self._cache_bot_key()
+        cached = self._status_cache.get(scope)
         if cached is not None and now - cached[0] < 30.0:
             counts = cached[1]
             healthy = cached[2]
@@ -579,7 +589,7 @@ class DashboardServer:
                 'memories': memories,
                 'conversations': conversations,
             }
-            self._status_cache['counts'] = (now, counts, healthy)
+            self._status_cache[scope] = (now, counts, healthy)
         model = (await self._services().registry.spec_for_user(ADMIN_CHAT_USER_ID)).name \
             if self._services() else self.cfg.default_model
         return self._ok(
@@ -1787,7 +1797,8 @@ class DashboardServer:
         # The Settings page polls this every tick; the probe round-trips to
         # the InvokeAI tunnel each time. Cache the whole result for 30s
         # (force=1 bypasses for the manual Test button).
-        cache_key = (base, configured, token[-4:] if token else '')
+        cache_key = (self._cache_bot_key(), base, configured,
+                     token[-4:] if token else '')
         if str(request.query.get('force') or '') not in ('1', 'true') \
                 and self._invokeai_status_cache is not None \
                 and self._invokeai_status_cache[1] == cache_key \
@@ -2394,13 +2405,20 @@ class DashboardServer:
     _IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024
     _IMAGE_CACHE_MAX_ITEMS = 240
 
+    def _image_cache_scoped_key(self, key):
+        # Keyed per active bot so identical ids (campaign/generated image)
+        # from different bot databases never serve each other's bytes.
+        return f'{self._cache_bot_key()}|{key}'
+
     def _image_cache_get(self, key):
+        key = self._image_cache_scoped_key(key)
         item = self._image_cache.get(key)
         if item is not None:
             self._image_cache.move_to_end(key)
         return item
 
     def _image_cache_put(self, key, item):
+        key = self._image_cache_scoped_key(key)
         size = len(item.get('data') or b'')
         old = self._image_cache.pop(key, None)
         if old is not None:
@@ -2415,6 +2433,7 @@ class DashboardServer:
             self._image_cache_bytes -= len(dropped.get('data') or b'')
 
     def _image_cache_drop_prefix(self, prefix: str):
+        prefix = self._image_cache_scoped_key(prefix)
         for key in [k for k in self._image_cache
                     if str(k).startswith(prefix)]:
             dropped = self._image_cache.pop(key, None)
@@ -4670,7 +4689,7 @@ class DashboardServer:
         parsed = urlsplit(base_url)
         if not model_id or parsed.scheme not in ('http', 'https') or not parsed.netloc:
             return self._fail('A valid endpoint URL and model name are required')
-        cache_key = (base_url, model_id, (key or '')[-4:])
+        cache_key = (self._cache_bot_key(), base_url, model_id, (key or '')[-4:])
         if auto_test:
             hit = self._model_test_cache.get(cache_key)
             if hit and time.monotonic() - hit[0] < 90:
@@ -6300,14 +6319,14 @@ class DashboardServer:
         bot = getattr(self.application, 'bot', None)
         if bot is None:
             return self._fail('Telegram bot is not ready', 503)
-        bot_username = getattr(self, '_bot_username_cache', '') \
+        bot_username = self._bot_username_cache.get(self._cache_bot_key(), '') \
             or getattr(bot, 'username', '') or ''
         if not bot_username and hasattr(bot, 'get_me'):
             try:
                 me = await asyncio.wait_for(bot.get_me(), timeout=5)
                 bot_username = getattr(me, 'username', '') or ''
                 if bot_username:
-                    self._bot_username_cache = bot_username
+                    self._bot_username_cache[self._cache_bot_key()] = bot_username
             except Exception:
                 bot_username = ''
         markup = None
@@ -6356,7 +6375,7 @@ class DashboardServer:
             return self._fail('Telegram bot is not ready', 503)
         # Resolve bot identity once (username for the button, id to
         # exclude the bot itself from the mentions).
-        bot_username = getattr(self, '_bot_username_cache', '') \
+        bot_username = self._bot_username_cache.get(self._cache_bot_key(), '') \
             or getattr(bot, 'username', '') or ''
         bot_id = getattr(bot, 'id', None)
         if (not bot_username or bot_id is None) and hasattr(bot, 'get_me'):
@@ -6365,7 +6384,7 @@ class DashboardServer:
                 bot_username = bot_username or getattr(me, 'username', '') or ''
                 bot_id = bot_id if bot_id is not None else getattr(me, 'id', None)
                 if bot_username:
-                    self._bot_username_cache = bot_username
+                    self._bot_username_cache[self._cache_bot_key()] = bot_username
             except Exception:
                 pass
         raw_ids = (list(group.get('member_ids') or [])
@@ -7051,13 +7070,14 @@ class DashboardServer:
         media sends that media with its caption text.'''
         coll = self._templates_coll()
         if request.method == 'GET':
-            if self._templates_cache is not None \
-                    and time.monotonic() - self._templates_cache[0] < 30:
-                return self._ok(templates=self._templates_cache[1])
+            scope = self._cache_bot_key()
+            cached = self._templates_cache.get(scope)
+            if cached is not None and time.monotonic() - cached[0] < 30:
+                return self._ok(templates=cached[1])
             docs = [doc async for doc in coll.find({}).sort('updated_at', -1)
                     .limit(200)]
             views = [self._template_view(d) for d in docs]
-            self._templates_cache = (time.monotonic(), views)
+            self._templates_cache[scope] = (time.monotonic(), views)
             return self._ok(templates=views)
         body = await self._json(request)
         name = str(body.get('name') or '').strip()[:120]
@@ -7131,7 +7151,7 @@ class DashboardServer:
                                'media_size': 0, 'kind': 'text'})
             await coll.update_one({'_id': tid}, {'$set': update})
             doc = await coll.find_one({'_id': tid})
-            self._templates_cache = None
+            self._templates_cache.clear()
             return self._ok(template=self._template_view(doc or existing))
         tid = secrets.token_hex(8)
         while await coll.find_one({'_id': tid}):
@@ -7155,7 +7175,7 @@ class DashboardServer:
                 tid, media_upload['filename'], media_upload['content_type'],
                 base64.b64decode(media_upload['data'])))
         await coll.insert_one(doc)
-        self._templates_cache = None
+        self._templates_cache.clear()
         return self._ok(template=self._template_view(doc))
 
     async def broadcast_template_delete(self, request):
@@ -7163,7 +7183,7 @@ class DashboardServer:
         coll = self._templates_coll()
         doc = await coll.find_one({'_id': tid})
         result = await coll.delete_one({'_id': tid})
-        self._templates_cache = None
+        self._templates_cache.clear()
         if result.deleted_count:
             await self._delete_template_media_object(doc)
         return self._ok(deleted=bool(result.deleted_count))
@@ -7665,9 +7685,10 @@ class DashboardServer:
     # ---- statistics / logs / files / commands ----
 
     async def statistics(self, request):
-        if self._stats_cache is not None \
-                and time.monotonic() - self._stats_cache[0] < 30:
-            return self._ok(**self._stats_cache[1])
+        scope = self._cache_bot_key()
+        cached = self._stats_cache.get(scope)
+        if cached is not None and time.monotonic() - cached[0] < 30:
+            return self._ok(**cached[1])
         totals = {k: 0 for k in ('messages_sent', 'voice_messages_sent',
                                  'speech2text_seconds', 'prompt_tokens',
                                  'completion_tokens', 'images_generated',
@@ -7696,7 +7717,7 @@ class DashboardServer:
             'rate_events': await self.db.collection('rate_events').count_documents({}),
             'top_users': users[:10],
         }
-        self._stats_cache = (time.monotonic(), payload)
+        self._stats_cache[scope] = (time.monotonic(), payload)
         return self._ok(**payload)
 
     async def logs(self, request):
@@ -7848,7 +7869,7 @@ class DashboardServer:
         await self._overrides_update(telegram=tg)
         if token_update:
             self.cfg.telegram.token = token_update
-            self._bot_username_cache = ''
+            self._bot_username_cache.pop(self._cache_bot_key(), None)
         if 'admin_id' in body or 'admin_ids' in body:
             notifier = self.application.bot_data.get('error_notifier')
             if notifier is not None:
@@ -7877,14 +7898,14 @@ class DashboardServer:
 
     async def _telegram_ok(self, **extra):
         token = self.cfg.telegram.token or ''
-        bot_username = getattr(self, '_bot_username_cache', '')
+        bot_username = self._bot_username_cache.get(self._cache_bot_key(), '')
         bot = getattr(self.application, 'bot', None)
         if token and not bot_username and bot is not None and hasattr(bot, 'get_me'):
             try:
                 me = await asyncio.wait_for(bot.get_me(), timeout=3)
                 bot_username = getattr(me, 'username', '') or ''
                 if bot_username:
-                    self._bot_username_cache = bot_username
+                    self._bot_username_cache[self._cache_bot_key()] = bot_username
             except Exception:
                 bot_username = ''
         payload = dict(

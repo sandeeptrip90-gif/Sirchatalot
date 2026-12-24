@@ -578,7 +578,7 @@ def build_application(cfg: AppConfig, db: Database,
                       shared_bot_data: dict | None = None,
                       early_app: _EarlyApplication | None = None,
                       dashboard: 'DashboardServer | None' = None,
-                      bot_manager=None) -> Application:
+                      bot_manager=None, enable_dashboard: bool = True) -> Application:
     '''Build a ready-to-poll Application. Called again on every reconnect, so
     everything bound to the event loop (HTTP clients, DB, MCP) is created here
     and torn down in post_shutdown.'''
@@ -598,7 +598,8 @@ def build_application(cfg: AppConfig, db: Database,
         # Handlers that need services already tolerate services=None
         # (they return "starting" errors), so opening the port early is
         # safe; settings/services still come up right after.
-        await dashboard_server.start()
+        if dashboard_server is not None:
+            await dashboard_server.start()
         await db.connect()
         # persisted dashboard settings must be applied before services exist
         await apply_overrides(cfg, db)
@@ -654,7 +655,8 @@ def build_application(cfg: AppConfig, db: Database,
             await learning_service.stop()
         if scheduler is not None:
             await scheduler.stop()
-        await dashboard_server.stop()
+        if dashboard_server is not None:
+            await dashboard_server.stop()
         if mcp_manager is not None:
             await mcp_manager.stop()
         await db.close()
@@ -686,9 +688,9 @@ def build_application(cfg: AppConfig, db: Database,
         application.bot_data = shared_bot_data
     if early_app is not None:
         early_app.bind(application)
-    dashboard_server = dashboard or DashboardServer(
-        db, cfg, early_app if early_app is not None else application,
-        bot_manager=bot_manager)
+    dashboard_server = dashboard or (
+        DashboardServer(db, cfg, early_app if early_app is not None else application,
+                        bot_manager=bot_manager) if enable_dashboard else None)
     register_handlers(application)
     error_notifier = ErrorNotifier(cfg.telegram.admin_id, cfg.telegram.admin_ids)
     application.bot_data['error_notifier'] = error_notifier

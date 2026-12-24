@@ -1,0 +1,902 @@
+'''Payment Screenshot feature.
+
+Generates realistic Indian UPI payment receipt snapshots from bundled HTML
+templates (Google Pay dark/light and Slice) and sends them through the
+SirChatalot Telegram bot.  Configuration is stored in MongoDB so it survives
+restarts; the dashboard exposes every former payment-bot command as a feature.
+'''
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import random
+import secrets
+import shutil
+import string
+import tempfile
+import uuid
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from bs4 import BeautifulSoup
+from PIL import Image
+
+from sirchatalot.logging_setup import get_logger
+
+logger = get_logger('payment_screenshot')
+
+CONFIG_KEY = 'payment_screenshot_config'
+BASE_DIR = Path(__file__).resolve().parent.parent
+ASSET_DIR = BASE_DIR / 'web' / 'payment_screenshot'
+TEMPLATES_DIR = ASSET_DIR / 'templates'
+RECEIPT_OVERLAY_IMAGE = ASSET_DIR / 'receipt_overlay.webp'
+BANK_LOGO_DIR = TEMPLATES_DIR / 'Bank logo'
+
+# Defaults mirror the former payment_receipt_bot/bot_config.json runtime values
+# (minus the standalone Telegram token, which SirChatalot already owns).
+DEFAULT_CONFIG: dict[str, Any] = {
+    'sending_mode': 'batch',
+    'delay_between_receipts': 4,
+    'amount_min': 1050,
+    'amount_max': 2075,
+    'amount_rounding': 'thousands',
+    'receiver_mode': 'custom',
+    'payer_mode': 'random',
+    'custom_receiver_name': 'Sk Mijanur Rahaman',
+    'receiver_upi_mode': 'custom',
+    'custom_receiver_upi': 'BHARATPE2P0T0H6F8J69310@unitype',
+    'custom_payer_name': '',
+    'custom_amount': 1050,
+    'utr_mode': 'random',
+    'custom_utr': '',
+    'datetime_mode': 'random',
+    'custom_datetime': '',
+    'data_realism_level': 3,
+    'banks_to_include': 'all',
+    'target_chat_id': '5599766250',
+}
+
+INDIAN_BANKS = {
+    'State Bank of India': {'code': 'SBI', 'utr_prefix': ['3', '4'],
+                            'upi_handles': ['@oksbi', '@sbi'], 'ifsc_prefix': 'SBIN'},
+    'HDFC Bank': {'code': 'HDFC', 'utr_prefix': ['5'],
+                  'upi_handles': ['@okhdfcbank', '@hdfcbank'], 'ifsc_prefix': 'HDFC'},
+    'ICICI Bank': {'code': 'ICICI', 'utr_prefix': ['6'],
+                   'upi_handles': ['@okicici', '@icici'], 'ifsc_prefix': 'ICIC'},
+    'Axis Bank': {'code': 'AXIS', 'utr_prefix': ['7'],
+                  'upi_handles': ['@axl', '@axis'], 'ifsc_prefix': 'UTIB'},
+    'Kotak Mahindra Bank': {'code': 'KOTAK', 'utr_prefix': ['8'],
+                            'upi_handles': ['@okaxis', '@kotak'], 'ifsc_prefix': 'KKBK'},
+    'Bank of Baroda': {'code': 'BOB', 'utr_prefix': ['2'],
+                       'upi_handles': ['@barodampay', '@bob'], 'ifsc_prefix': 'BARB'},
+    'Punjab National Bank': {'code': 'PNB', 'utr_prefix': ['1'],
+                             'upi_handles': ['@pnb', '@pnbpay'], 'ifsc_prefix': 'PUNB'},
+    'Canara Bank': {'code': 'CANARA', 'utr_prefix': ['9'],
+                    'upi_handles': ['@canarabank', '@canara'], 'ifsc_prefix': 'CNRB'},
+    'Union Bank of India': {'code': 'UNION', 'utr_prefix': ['0'],
+                            'upi_handles': ['@unionbank', '@ubi'], 'ifsc_prefix': 'UBIN'},
+    'Indian Bank': {'code': 'INDIAN', 'utr_prefix': ['35', '36'],
+                    'upi_handles': ['@ibl', '@indianbank'], 'ifsc_prefix': 'IDIB'},
+    'Yes Bank': {'code': 'YES', 'utr_prefix': ['55', '56'],
+                 'upi_handles': ['@ybl', '@yesbank'], 'ifsc_prefix': 'YESB'},
+    'IDFC First Bank': {'code': 'IDFC', 'utr_prefix': ['65', '66'],
+                        'upi_handles': ['@idfcfirstbank', '@idfc'], 'ifsc_prefix': 'IDFB'},
+    'Federal Bank': {'code': 'FEDERAL', 'utr_prefix': ['75', '76'],
+                     'upi_handles': ['@fedbank', '@federal'], 'ifsc_prefix': 'FDRL'},
+    'RBL Bank': {'code': 'RBL', 'utr_prefix': ['85', '86'],
+                 'upi_handles': ['@rbl', '@rblbank'], 'ifsc_prefix': 'RATN'},
+    'IndusInd Bank': {'code': 'INDUSIND', 'utr_prefix': ['95', '96'],
+                      'upi_handles': ['@indusind', '@indusindbank'], 'ifsc_prefix': 'INDB'},
+    'Paytm Payments Bank': {'code': 'PAYTM', 'utr_prefix': ['11', '12'],
+                            'upi_handles': ['@paytm', '@ptys'], 'ifsc_prefix': 'PBYB'},
+    'Airtel Payments Bank': {'code': 'AIRTEL', 'utr_prefix': ['13', '14'],
+                             'upi_handles': ['@airtel', '@airtelpb'], 'ifsc_prefix': 'APBL'},
+    'Jio Payments Bank': {'code': 'JIO', 'utr_prefix': ['15', '16'],
+                          'upi_handles': ['@jiopay', '@jio'], 'ifsc_prefix': 'JIOP'},
+    'Indian Overseas Bank': {'code': 'IOB', 'utr_prefix': ['17', '18'],
+                             'upi_handles': ['@iob', '@iobank'], 'ifsc_prefix': 'IOBA'},
+    'Central Bank of India': {'code': 'CENTRAL', 'utr_prefix': ['19', '20'],
+                              'upi_handles': ['@centralbank', '@cbi'], 'ifsc_prefix': 'CBIN'},
+}
+
+REGIONAL_NAMES = {
+    'North': {
+        'states': ['Delhi', 'Punjab', 'Haryana', 'UP', 'Rajasthan'],
+        'surnames': ['Sharma', 'Singh', 'Verma', 'Gupta', 'Agarwal', 'Malhotra',
+                     'Kumar', 'Yadav', 'Chauhan', 'Rajput'],
+        'first_names_male': ['Rajesh', 'Amit', 'Vikram', 'Rahul', 'Suresh',
+                             'Manoj', 'Sanjay', 'Pawan', 'Deepak', 'Anil'],
+        'first_names_female': ['Priya', 'Anjali', 'Neha', 'Pooja', 'Sunita',
+                               'Meena', 'Kavita', 'Rekha', 'Geeta', 'Sonia'],
+    },
+    'South': {
+        'states': ['Tamil Nadu', 'Karnataka', 'Kerala', 'Andhra', 'Telangana'],
+        'surnames': ['Iyer', 'Iyengar', 'Reddy', 'Nair', 'Menon', 'Gowda',
+                     'Pillai', 'Rao', 'Krishnan', 'Subramaniam'],
+        'first_names_male': ['Karthik', 'Arun', 'Venkatesh', 'Ramesh', 'Suresh',
+                             'Mohan', 'Krishna', 'Prasad', 'Murugan', 'Ganesh'],
+        'first_names_female': ['Lakshmi', 'Parvathi', 'Saraswati', 'Meenakshi',
+                               'Kavya', 'Divya', 'Swathi', 'Anitha', 'Radha', 'Padma'],
+    },
+    'West': {
+        'states': ['Maharashtra', 'Gujarat', 'Goa', 'Rajasthan'],
+        'surnames': ['Patil', 'Deshmukh', 'Shah', 'Mehta', 'Joshi', 'Desai',
+                     'Kulkarni', 'Pawar', 'Jadhav', 'More'],
+        'first_names_male': ['Sachin', 'Rohit', 'Viraj', 'Nilesh', 'Prashant',
+                             'Sandeep', 'Ashish', 'Ganesh', 'Mahesh', 'Prakash'],
+        'first_names_female': ['Sneha', 'Swati', 'Archana', 'Nisha', 'Pallavi',
+                               'Vaishali', 'Jyoti', 'Madhuri', 'Urmila', 'Shweta'],
+    },
+    'East': {
+        'states': ['West Bengal', 'Odisha', 'Bihar', 'Jharkhand', 'Assam'],
+        'surnames': ['Banerjee', 'Chatterjee', 'Das', 'Ghosh', 'Mukherjee', 'Roy',
+                     'Bose', 'Sen', 'Dutta', 'Chakraborty'],
+        'first_names_male': ['Soumya', 'Debashish', 'Anirban', 'Rajat', 'Sourav',
+                             'Arijit', 'Subham', 'Rahul', 'Amit', 'Sanjay'],
+        'first_names_female': ['Srabani', 'Ananya', 'Sohini', 'Riya', 'Piya',
+                               'Moumita', 'Sudeshna', 'Kalyani', 'Mitali', 'Tumpa'],
+    },
+}
+
+MOBILE_SCREENSHOT_VIEWPORT = {'width': 412, 'height': 915}
+MOBILE_VIEWPORTS = (
+    {'width': 390, 'height': 844},
+    {'width': 393, 'height': 873},
+    {'width': 412, 'height': 915},
+    {'width': 412, 'height': 892},
+    {'width': 360, 'height': 800},
+)
+MOBILE_PLAYWRIGHT_DEVICES = (
+    'iPhone 14', 'iPhone 13', 'Pixel 7', 'Galaxy S24', 'Galaxy S9+', 'Moto G4',
+)
+
+_LIGHT_BANK_LOGOS = (
+    {'name': 'Axis Bank', 'hints': ('axis',), 'clip': (50, 36, 1.85)},
+    {'name': 'Canara Bank', 'hints': ('canara',), 'clip': (10, 50, 2.55)},
+    {'name': 'Punjab National Bank', 'hints': ('punjab', 'pnb'), 'clip': (30, 50, 2.05)},
+    {'name': 'Indian Overseas Bank', 'hints': ('overseas', 'pinimg', 'google image'),
+     'clip': (50, 35, 2.15)},
+    {'name': 'ICICI Bank', 'hints': ('icici',), 'clip': (50, 50, 1.50)},
+    {'name': 'State Bank of India', 'hints': ('sbi',), 'clip': (50, 50, 1.22)},
+    {'name': 'UCO Bank', 'hints': ('uco',), 'clip': (50, 48, 1.95)},
+)
+
+
+def _kolkata_tz():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo('Asia/Kolkata')
+    except Exception:
+        return timezone(timedelta(hours=5, minutes=30))
+
+
+class IndianDataGenerator:
+    '''Creates realistic Indian banking / personal transaction data.'''
+
+    def __init__(self, realism_level: int = 3):
+        self.realism_level = realism_level
+        self.banks = list(INDIAN_BANKS.keys())
+
+    def generate_indian_name(self, gender: str | None = None,
+                             region: str | None = None) -> str:
+        gender = gender or random.choice(['male', 'female'])
+        region = region or random.choice(list(REGIONAL_NAMES.keys()))
+        region_data = REGIONAL_NAMES[region]
+        first_name = random.choice(
+            region_data['first_names_male' if gender == 'male' else 'first_names_female'])
+        surname = random.choice(region_data['surnames'])
+        if random.random() > 0.6:
+            return f'{first_name} {random.choice(string.ascii_uppercase)} {surname}'
+        return f'{first_name} {surname}'
+
+    def generate_bank(self, preferred_bank: str | None = None):
+        bank_name = preferred_bank if preferred_bank in INDIAN_BANKS else random.choice(self.banks)
+        return bank_name, INDIAN_BANKS[bank_name]
+
+    def generate_upi_id(self, name: str, bank_name: str | None = None) -> str:
+        if bank_name:
+            bank_details = INDIAN_BANKS.get(bank_name)
+        else:
+            _, bank_details = self.generate_bank()
+        if not bank_details:
+            _, bank_details = self.generate_bank()
+        name_part = ''.join(name.lower().split()).replace('.', '')
+        name_part += str(random.randint(100, 9999))
+        return f"{name_part}{random.choice(bank_details['upi_handles'])}"
+
+    def generate_utr(self, bank_name: str, length: int = 12) -> str:
+        bank_details = INDIAN_BANKS.get(bank_name)
+        if not bank_details:
+            return ''.join(random.choices(string.digits, k=length))
+        prefix = random.choice(bank_details['utr_prefix'])
+        return prefix + ''.join(random.choices(string.digits, k=length - len(prefix)))
+
+    def generate_ifsc(self, bank_name: str) -> str:
+        bank_details = INDIAN_BANKS.get(bank_name)
+        if not bank_details:
+            return 'XXXX0' + ''.join(random.choices(string.digits, k=5))
+        prefix = bank_details['ifsc_prefix']
+        return prefix + '0' + ''.join(random.choices(string.digits, k=10 - len(prefix)))
+
+    def generate_amount(self, min_amount: int = 1000, max_amount: int = 50000,
+                        rounding: str = 'thousands') -> int:
+        min_amount, max_amount = int(min_amount), int(max_amount)
+        if min_amount > max_amount:
+            min_amount, max_amount = max_amount, min_amount
+        step = 1000 if rounding == 'thousands' else 100
+        first = ((min_amount + step - 1) // step) * step
+        last = (max_amount // step) * step
+        if first > last:
+            return min(max_amount, max(min_amount, (min_amount + max_amount) // 2))
+        choices = (last - first) // step + 1
+        return first + random.randint(0, choices - 1) * step
+
+    def generate_datetime(self, custom_datetime: str | None = None) -> datetime:
+        if custom_datetime:
+            try:
+                return datetime.fromisoformat(str(custom_datetime))
+            except ValueError:
+                pass
+        now_ist = datetime.now(_kolkata_tz())
+        min_ago, max_ago = timedelta(minutes=5), timedelta(hours=3)
+        window = int((max_ago - min_ago).total_seconds())
+        return now_ist - max_ago + timedelta(seconds=random.randint(0, window))
+
+    def format_datetime_indian(self, dt: datetime | None = None,
+                               style: str = 'gpay') -> str:
+        dt = dt or self.generate_datetime()
+        formats = {
+            'gpay': '%d %b %Y, %I:%M %p',
+            'gpay_dark': '%B %d, %Y %I:%M %p',
+            'phonepe': '%d %B %Y at %I:%M %p',
+            'slice': "%d %b '%y, %I:%M %p",
+            'supermoney': '%b %d at %I:%M %p',
+            'payzapp': '%d %B %Y, %I:%M %p',
+            'navi': '%d %b %Y, %I:%M %p',
+        }
+        return dt.strftime(formats.get(style, formats['gpay']))
+
+    def generate_complete_transaction(self, config: dict[str, Any],
+                                      app: str = 'gpay') -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        if config.get('receiver_mode') == 'custom' and config.get('custom_receiver_name'):
+            receiver_name = str(config['custom_receiver_name']).strip()
+        else:
+            receiver_name = self.generate_indian_name()
+        data['receiver_name'] = receiver_name
+
+        if config.get('payer_mode') == 'custom' and config.get('custom_payer_name'):
+            payer_name = str(config['custom_payer_name']).strip()
+        else:
+            payer_name = self.generate_indian_name()
+        data['payer_name'] = payer_name
+
+        receiver_bank, _ = self.generate_bank()
+        payer_bank, _ = self.generate_bank()
+        data['receiver_bank'] = receiver_bank
+        data['payer_bank'] = payer_bank
+
+        if config.get('receiver_upi_mode') == 'custom' and config.get('custom_receiver_upi'):
+            data['receiver_upi'] = str(config['custom_receiver_upi']).strip()
+        else:
+            data['receiver_upi'] = self.generate_upi_id(receiver_name, receiver_bank)
+        data['payer_upi'] = self.generate_upi_id(payer_name, payer_bank)
+
+        custom_amount = config.get('custom_amount')
+        if custom_amount is not None and str(custom_amount).strip() != '':
+            amount = int(custom_amount)
+        else:
+            amount = self.generate_amount(
+                int(config.get('amount_min', 1000)),
+                int(config.get('amount_max', 50000)),
+                str(config.get('amount_rounding', 'thousands')),
+            )
+        data['amount'] = amount
+
+        if config.get('utr_mode') == 'custom' and config.get('custom_utr'):
+            utr = str(config['custom_utr']).zfill(12)[:12]
+        else:
+            utr = self.generate_utr(receiver_bank)
+        data['utr'] = utr
+        data['rrn'] = self.generate_utr(receiver_bank, length=12)
+
+        if config.get('datetime_mode') == 'custom' and config.get('custom_datetime'):
+            dt = self.generate_datetime(config['custom_datetime'])
+        else:
+            dt = self.generate_datetime()
+        data['datetime'] = dt
+        data['datetime_formatted'] = self.format_datetime_indian(dt, app)
+
+        data['receiver_ifsc'] = self.generate_ifsc(receiver_bank)
+        data['payer_ifsc'] = self.generate_ifsc(payer_bank)
+        data['receiver_account'] = 'XXXXXX' + str(random.randint(1000, 9999))
+        data['payer_account'] = 'XXXXXX' + str(random.randint(1000, 9999))
+        return data
+
+
+class _GPayModifier:
+    app_name = 'Google Pay'
+    data_style = 'gpay_dark'
+
+    def __init__(self, html_template: Path):
+        self.html_template = Path(html_template)
+        self._is_light = 'light' in self.html_template.stem.lower()
+        self.html_source = self.html_template.read_text(encoding='utf-8')
+        self.soup: BeautifulSoup | None = None
+
+    def reset(self) -> None:
+        self.soup = BeautifulSoup(self.html_source, 'html.parser')
+
+    def _set_class_text(self, class_name: str, text: str) -> None:
+        if self.soup is None:
+            return
+        node = self.soup.select_one(f'.{class_name}')
+        if node is not None:
+            node.string = str(text)
+
+    @staticmethod
+    def _avatar_seed(name: str) -> str:
+        parts = [p for p in str(name).strip().split() if p]
+        if not parts:
+            return 'U'
+        if len(parts) == 1:
+            return parts[0][:2].upper()
+        return (parts[0][0] + parts[-1][0]).upper()
+
+    def _set_avatar(self, name: str) -> None:
+        if self.soup is None:
+            return
+        img = self.soup.select_one('.avatar_img, .avatar img')
+        if img is None:
+            return
+        seed = self._avatar_seed(name)
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">'
+            '<circle cx="48" cy="48" r="48" fill="#8526b5"/>'
+            '<text x="48" y="59" text-anchor="middle" font-family="Arial, sans-serif" '
+            f'font-size="34" font-weight="600" fill="#ffffff">{seed}</text></svg>'
+        )
+        img['src'] = 'data:image/svg+xml;charset=utf-8,' + quote(svg, safe='')
+        img['alt'] = seed
+        img['width'] = '96'
+        img['height'] = '96'
+
+    def _fix_asset_urls(self) -> None:
+        if self.soup is None:
+            return
+        base = self.html_template.parent.resolve()
+        for img in self.soup.select('img[src]'):
+            src = img.get('src', '')
+            if not src or src.startswith(('http://', 'https://', 'data:', 'file:')):
+                continue
+            path = (base / src).resolve()
+            if path.is_file():
+                img['src'] = path.as_uri()
+
+    @staticmethod
+    def _find_logo_file(hints: tuple[str, ...]) -> Path | None:
+        if not BANK_LOGO_DIR.is_dir():
+            return None
+        files = [f for f in BANK_LOGO_DIR.iterdir() if f.is_file()]
+        for hint in hints:
+            needle = hint.lower()
+            for path in files:
+                if needle in path.name.lower():
+                    return path
+        return None
+
+    def _pick_light_bank(self) -> dict[str, Any] | None:
+        available = []
+        for bank in _LIGHT_BANK_LOGOS:
+            path = self._find_logo_file(tuple(bank['hints']))
+            if path is not None:
+                available.append({**bank, 'path': path})
+        return random.choice(available) if available else None
+
+    @staticmethod
+    def _generate_google_txn_id() -> str:
+        alphabet = string.ascii_letters + string.digits
+        return 'CI' + ''.join(secrets.choice(alphabet) for _ in range(10))
+
+    @staticmethod
+    def _apply_bank_clip(img, clip: tuple[float, float, float]) -> None:
+        x, y, zoom = clip
+        px = min(100.0, max(0.0, x + random.uniform(-4.5, 4.5)))
+        py = min(100.0, max(0.0, y + random.uniform(-4.5, 4.5)))
+        scale = min(2.9, max(1.08, zoom + random.uniform(-0.10, 0.14)))
+        img['style'] = f'object-position:{px:.1f}% {py:.1f}%;transform:scale({scale:.2f})'
+
+    def _set_light_bank(self, data: dict[str, Any]) -> None:
+        if self.soup is None:
+            return
+        bank = self._pick_light_bank()
+        if bank is None:
+            return
+        name, logo = bank['name'], self.soup.select_one('.bank-logo')
+        img = self.soup.select_one('.bank-logo img')
+        if logo is not None:
+            logo['aria-label'] = f'{name} logo'
+        if img is not None:
+            img['src'] = bank['path'].as_uri()
+            img['alt'] = name
+            self._apply_bank_clip(img, bank['clip'])
+        self._set_class_text('receiver_bank', name)
+        from_bank = self.soup.select_one('.from_bank')
+        if from_bank is not None:
+            from_bank.string = name
+        acct = self.soup.select_one('.bank-acct')
+        if acct is not None:
+            raw = str(data.get('receiver_account') or '')
+            digits = ''.join(ch for ch in raw if ch.isdigit())
+            last4 = digits[-4:] if len(digits) >= 4 else str(random.randint(1000, 9999))
+            acct.string = f'XXXXXXXXXX{last4}'
+
+    def modify(self, data: dict[str, Any]) -> str:
+        self.reset()
+        amount = int(data['amount'])
+        amount_text = f'{amount:,}.00'
+        if self._is_light:
+            if self.soup and self.soup.select_one('.rupee'):
+                self._set_class_text('amount', amount_text)
+            else:
+                self._set_class_text('amount', f'₹{amount_text}')
+            self._set_class_text('receiver_name', data['receiver_name'])
+            self._set_class_text('receiver_upi', data['receiver_upi'])
+            self._set_class_text('datetime_formatted', data['datetime_formatted'])
+            self._set_class_text('utr', data['utr'])
+            self._set_class_text('google_txn_id', self._generate_google_txn_id())
+            self._set_avatar(data['receiver_name'])
+            self._set_light_bank(data)
+            self._fix_asset_urls()
+        else:
+            self._set_class_text('amount', f'₹{amount_text}')
+            self._set_class_text('receiver_name', data['receiver_name'])
+            self._set_class_text('receiver_upi', data['receiver_upi'])
+            self._set_class_text('datetime_formatted', data['datetime_formatted'])
+            self._set_class_text('utr', data['utr'])
+        return self.soup.decode(formatter='html') if self.soup else ''
+
+
+class _SliceModifier:
+    app_name = 'slice'
+    data_style = 'slice'
+
+    def __init__(self, html_template: Path):
+        self.html_template = Path(html_template)
+        self.html_source = self.html_template.read_text(encoding='utf-8')
+        self.soup: BeautifulSoup | None = None
+
+    def reset(self) -> None:
+        self.soup = BeautifulSoup(self.html_source, 'html.parser')
+
+    def _set_class_text(self, class_name: str, text: str) -> None:
+        if self.soup is None:
+            return
+        node = self.soup.select_one(f'.{class_name}')
+        if node is not None:
+            node.string = str(text)
+
+    def _fix_asset_urls(self) -> None:
+        if self.soup is None:
+            return
+        base = self.html_template.parent.resolve()
+        for img in self.soup.select('img[src]'):
+            src = img.get('src', '')
+            if not src or src.startswith(('http://', 'https://', 'data:', 'file:')):
+                continue
+            path = (base / src).resolve()
+            if path.is_file():
+                img['src'] = path.as_uri()
+
+    def modify(self, data: dict[str, Any]) -> str:
+        self.reset()
+        amount = int(data['amount'])
+        self._set_class_text('amount', f'₹{amount:,}')
+        self._set_class_text('receiver_name', f"To {data['receiver_name']}")
+        self._set_class_text('receiver_upi', data['receiver_upi'])
+        self._set_class_text('datetime_formatted', data['datetime_formatted'])
+        self._set_class_text('payer_name', 'From slice savings')
+        payer_tail = str(data.get('payer_account', '') or data.get('payer_upi', ''))
+        digits = ''.join(ch for ch in payer_tail if ch.isdigit())
+        masked = f'xx{digits[-4:]}' if len(digits) >= 4 else payer_tail
+        self._set_class_text('payer_upi', masked)
+        rrn = data.get('rrn') or data.get('utr')
+        self._set_class_text('utr', f'RRN: {rrn}')
+        self._fix_asset_urls()
+        return self.soup.decode(formatter='html') if self.soup else ''
+
+
+def _pick_modifier(template_path: Path):
+    haystack = f'{template_path.stem} {template_path.parent.name}'.lower()
+    if 'slice' in haystack:
+        return _SliceModifier(template_path)
+    return _GPayModifier(template_path)
+
+
+def _snapshot_caption(template_path: Path, data: dict[str, Any]) -> str:
+    amount = int(data['amount'])
+    haystack = f'{template_path.stem} {template_path.parent.name}'.lower()
+    if 'slice' in haystack:
+        return f'slice · ₹{amount:,}'
+    if 'gpay' in haystack or 'google' in haystack:
+        return f'Google Pay · ₹{amount:,}.00'
+    return f"{data.get('receiver_bank', 'Payment')} · ₹{amount:,}"
+
+
+def _template_meta(path: Path) -> dict[str, Any]:
+    rel = path.relative_to(TEMPLATES_DIR).as_posix()
+    stem = path.stem.lower()
+    app, label = 'Payment', path.stem.replace('_', ' ').title()
+    if 'gpay' in stem or 'google' in stem:
+        app = 'Google Pay'
+        label = 'Google Pay · Light' if 'light' in stem else 'Google Pay · Dark'
+    elif 'slice' in stem:
+        app = 'Slice'
+        label = 'Slice'
+    return {
+        'id': rel[:-5] if rel.endswith('.html') else rel,
+        'path': rel,
+        'name': path.stem,
+        'app': app,
+        'label': label,
+    }
+
+
+def list_templates() -> list[dict[str, Any]]:
+    if not TEMPLATES_DIR.is_dir():
+        return []
+    return [_template_meta(p) for p in sorted(TEMPLATES_DIR.rglob('*.html'))]
+
+
+def resolve_template(template_id: str | None = None) -> dict[str, Any]:
+    templates = list_templates()
+    if not templates:
+        raise RuntimeError('No payment screenshot templates were found')
+    if not template_id:
+        return random.choice(templates)
+    wanted = str(template_id).strip().lower()
+    for meta in templates:
+        if wanted in {meta['id'].lower(), meta['path'].lower(),
+                      meta['name'].lower(), meta['app'].lower()}:
+            return meta
+    raise ValueError('Unknown payment screenshot template')
+
+
+def _clean_mode(value, field: str, choices: tuple[str, ...], fallback: str) -> str:
+    text = str(value if value is not None else fallback).strip().lower()
+    if text not in choices:
+        raise ValueError(f'{field} must be one of: {", ".join(choices)}')
+    return text
+
+
+def normalize_config(data: dict[str, Any], base: dict[str, Any] | None = None) -> dict[str, Any]:
+    '''Validate and normalize a partial/full configuration update.'''
+    cfg = {**DEFAULT_CONFIG, **(base or {})}
+    for key, value in (data or {}).items():
+        if key in DEFAULT_CONFIG:
+            cfg[key] = value
+
+    cfg['sending_mode'] = _clean_mode(
+        cfg.get('sending_mode'), 'sending_mode', ('batch', 'continuous'), 'batch')
+    cfg['receiver_mode'] = _clean_mode(
+        cfg.get('receiver_mode'), 'receiver_mode', ('random', 'custom'), 'random')
+    cfg['receiver_upi_mode'] = _clean_mode(
+        cfg.get('receiver_upi_mode'), 'receiver_upi_mode', ('random', 'custom'), 'random')
+    cfg['payer_mode'] = _clean_mode(
+        cfg.get('payer_mode'), 'payer_mode', ('random', 'custom'), 'random')
+    cfg['utr_mode'] = _clean_mode(
+        cfg.get('utr_mode'), 'utr_mode', ('random', 'custom'), 'random')
+    cfg['datetime_mode'] = _clean_mode(
+        cfg.get('datetime_mode'), 'datetime_mode', ('random', 'custom'), 'random')
+    cfg['amount_rounding'] = _clean_mode(
+        cfg.get('amount_rounding'), 'amount_rounding', ('thousands', 'hundreds'), 'thousands')
+
+    for key in ('custom_receiver_name', 'custom_receiver_upi',
+                'custom_payer_name', 'custom_utr', 'custom_datetime',
+                'banks_to_include', 'target_chat_id'):
+        cfg[key] = str(cfg.get(key) or '').strip()
+
+    try:
+        delay = int(cfg.get('delay_between_receipts'))
+    except (TypeError, ValueError):
+        raise ValueError('delay_between_receipts must be a whole number of seconds')
+    if delay < 0 or delay > 3600:
+        raise ValueError('delay_between_receipts must be between 0 and 3600 seconds')
+    cfg['delay_between_receipts'] = delay
+
+    try:
+        amount_min = int(cfg.get('amount_min'))
+        amount_max = int(cfg.get('amount_max'))
+    except (TypeError, ValueError):
+        raise ValueError('amount_min and amount_max must be whole numbers')
+    if amount_min <= 0 or amount_max <= 0 or amount_min > amount_max:
+        raise ValueError('amount range must be positive with min <= max')
+    cfg['amount_min'] = amount_min
+    cfg['amount_max'] = amount_max
+
+    raw_amount = cfg.get('custom_amount')
+    if raw_amount is None or str(raw_amount).strip() == '':
+        cfg['custom_amount'] = None
+    else:
+        try:
+            custom_amount = int(raw_amount)
+        except (TypeError, ValueError):
+            raise ValueError('custom_amount must be a positive whole number')
+        if custom_amount <= 0:
+            raise ValueError('custom_amount must be greater than zero')
+        cfg['custom_amount'] = custom_amount
+
+    try:
+        realism = int(cfg.get('data_realism_level'))
+    except (TypeError, ValueError):
+        raise ValueError('data_realism_level must be a number from 1 to 5')
+    if realism < 1 or realism > 5:
+        raise ValueError('data_realism_level must be between 1 and 5')
+    cfg['data_realism_level'] = realism
+
+    if cfg['receiver_mode'] == 'custom' and not cfg['custom_receiver_name']:
+        raise ValueError('Receiver name is required in custom receiver mode')
+    if cfg['receiver_upi_mode'] == 'custom' and not cfg['custom_receiver_upi']:
+        raise ValueError('Receiver UPI is required in custom UPI mode')
+    if cfg['payer_mode'] == 'custom' and not cfg['custom_payer_name']:
+        raise ValueError('Payer name is required in custom payer mode')
+
+    if cfg['utr_mode'] == 'custom':
+        digits = ''.join(ch for ch in cfg['custom_utr'] if ch.isdigit())
+        if len(digits) != 12:
+            raise ValueError('Custom UTR must be exactly 12 digits')
+        cfg['custom_utr'] = digits
+
+    if cfg['datetime_mode'] == 'custom':
+        raw_dt = cfg['custom_datetime'].replace('T', ' ')
+        parsed = None
+        for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+            try:
+                parsed = datetime.strptime(raw_dt[:19], fmt)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            try:
+                parsed = datetime.fromisoformat(cfg['custom_datetime'])
+            except ValueError:
+                parsed = None
+        if parsed is None:
+            raise ValueError('Custom date/time must look like YYYY-MM-DD HH:MM')
+        cfg['custom_datetime'] = parsed.isoformat(timespec='minutes')
+
+    if cfg['target_chat_id']:
+        target = cfg['target_chat_id']
+        if not (target.startswith('@') or target.lstrip('-').isdigit()):
+            raise ValueError('Target chat ID must be numeric or an @username')
+    return cfg
+
+
+class SnapshotEngine:
+    '''Headless Chromium capture of rendered receipt HTML as phone screenshots.'''
+
+    def __init__(self):
+        self._lock = asyncio.Lock()
+        self._playwright = None
+        self._browser = None
+        self._context = None
+        self._page = None
+        self._tmpdir = Path(tempfile.mkdtemp(prefix='sirchatalot-payment-'))
+
+    def _device_options(self) -> dict[str, Any]:
+        if self._playwright is not None:
+            pool = [n for n in MOBILE_PLAYWRIGHT_DEVICES
+                    if n in getattr(self._playwright, 'devices', {})]
+            if pool:
+                return dict(self._playwright.devices[random.choice(pool)])
+        return {
+            'viewport': dict(random.choice(MOBILE_VIEWPORTS)),
+            'device_scale_factor': 2,
+            'is_mobile': True,
+            'has_touch': True,
+        }
+
+    async def _ensure_browser(self) -> None:
+        if self._browser is not None:
+            return
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                'Playwright is not installed. Run: pip install playwright && '
+                'python -m playwright install chromium') from exc
+        self._playwright = await async_playwright().start()
+        try:
+            self._browser = await self._playwright.chromium.launch(
+                headless=True,
+                args=[
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-accelerated-2d-canvas',
+                    '--disable-gpu',
+                    '--allow-file-access-from-files',
+                ],
+            )
+        except Exception as exc:
+            await self._playwright.stop()
+            self._playwright = None
+            raise RuntimeError(
+                'Could not launch Chromium for payment screenshots. Run: '
+                'python -m playwright install chromium') from exc
+
+    async def _new_mobile_context(self) -> None:
+        if self._context is not None:
+            await self._context.close()
+            self._context = self._page = None
+        opts = self._device_options()
+        viewport = opts.get('viewport') or MOBILE_SCREENSHOT_VIEWPORT
+        self._context = await self._browser.new_context(
+            viewport=viewport,
+            device_scale_factor=opts.get('device_scale_factor', 2),
+            is_mobile=opts.get('is_mobile', True),
+            has_touch=opts.get('has_touch', True),
+            user_agent=opts.get('user_agent'),
+        )
+        self._page = await self._context.new_page()
+
+    async def _inject_receipt_stamp(self) -> None:
+        if not self._page or not RECEIPT_OVERLAY_IMAGE.is_file():
+            return
+        src = RECEIPT_OVERLAY_IMAGE.resolve().as_uri()
+        rot = random.uniform(-22, 22)
+        size = random.randint(100, 140)
+        jitter_x, jitter_y = random.randint(-14, 14), random.randint(-12, 12)
+        await self._page.evaluate(
+            '''(opts) => {
+              const { src, rot, size, jitterX, jitterY } = opts;
+              const node = document.querySelector('.utr') ||
+                document.querySelector('.utr-line .utr');
+              let anchorTop = window.innerHeight * 0.62;
+              let anchorLeft = window.innerWidth * 0.5;
+              if (node) {
+                const r = node.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) {
+                  anchorTop = r.top + r.height / 2 + jitterY;
+                  anchorLeft = r.left + r.width / 2 + jitterX;
+                }
+              }
+              const wrap = document.createElement('div');
+              wrap.id = 'receipt-stamp-overlay';
+              wrap.style.cssText = [
+                'position:fixed', 'top:' + anchorTop + 'px',
+                'left:' + anchorLeft + 'px', 'width:0', 'height:0',
+                'margin:0', 'padding:0', 'border:0', 'overflow:visible',
+                'z-index:2147483647', 'pointer-events:none', 'isolation:isolate'
+              ].join(';');
+              const img = document.createElement('img');
+              img.src = src;
+              img.alt = '';
+              img.style.cssText = [
+                'position:absolute', 'top:' + (-size / 2) + 'px',
+                'left:' + (-size / 2) + 'px', 'width:' + size + 'px',
+                'height:auto', 'max-width:' + size + 'px', 'display:block',
+                'margin:0', 'padding:0', 'border:0',
+                'transform:rotate(' + rot + 'deg)',
+                'transform-origin:center center', 'opacity:1'
+              ].join(';');
+              wrap.appendChild(img);
+              document.body.appendChild(wrap);
+            }''',
+            {'src': src, 'rot': rot, 'size': size,
+             'jitterX': jitter_x, 'jitterY': jitter_y},
+        )
+        try:
+            await self._page.wait_for_function(
+                "() => { const img = document.querySelector('#receipt-stamp-overlay img');"
+                ' return img && img.complete && img.naturalWidth > 0; }',
+                timeout=3000,
+            )
+        except Exception:
+            await self._page.wait_for_timeout(150)
+
+    async def capture(self, rendered_html: str, template_path: Path) -> bytes:
+        '''Render HTML next to its template (so relative assets resolve) and return JPEG bytes.'''
+        async with self._lock:
+            await self._ensure_browser()
+            await self._new_mobile_context()
+            temp_html = template_path.parent / f'._render_{uuid.uuid4().hex}.html'
+            png_path = self._tmpdir / f'{uuid.uuid4().hex}.png'
+            try:
+                temp_html.write_text(rendered_html, encoding='utf-8')
+                await self._page.goto(temp_html.resolve().as_uri(), wait_until='load')
+                try:
+                    await self._page.wait_for_load_state('networkidle', timeout=5000)
+                except Exception:
+                    await self._page.wait_for_timeout(250)
+                await self._inject_receipt_stamp()
+                await self._page.screenshot(path=str(png_path), full_page=False, type='png')
+                with Image.open(png_path) as img:
+                    if img.mode in ('RGBA', 'P'):
+                        img = img.convert('RGB')
+                    img.thumbnail((1080, 1920), Image.Resampling.LANCZOS)
+                    buffer = BytesIO()
+                    img.save(buffer, 'JPEG', quality=85, optimize=True, progressive=True)
+                    return buffer.getvalue()
+            finally:
+                temp_html.unlink(missing_ok=True)
+                png_path.unlink(missing_ok=True)
+
+    async def close(self) -> None:
+        try:
+            if self._page is not None:
+                await self._page.close()
+            if self._context is not None:
+                await self._context.close()
+            if self._browser is not None:
+                await self._browser.close()
+        finally:
+            if self._playwright is not None:
+                await self._playwright.stop()
+            self._page = self._context = self._browser = self._playwright = None
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+
+
+class PaymentScreenshotService:
+    def __init__(self, db):
+        self.db = db
+        self._engine: SnapshotEngine | None = None
+
+    def _snapshot(self) -> SnapshotEngine:
+        if self._engine is None:
+            self._engine = SnapshotEngine()
+        return self._engine
+
+    async def get_config(self) -> dict[str, Any]:
+        stored = await self.db.get_setting(CONFIG_KEY)
+        return normalize_config(stored or {}, base={})
+
+    async def save_config(self, data: dict[str, Any]) -> dict[str, Any]:
+        current = await self.db.get_setting(CONFIG_KEY)
+        cfg = normalize_config(data, base=current or {})
+        await self.db.set_setting(CONFIG_KEY, cfg)
+        return cfg
+
+    def templates(self) -> list[dict[str, Any]]:
+        return list_templates()
+
+    async def generate(self, template_id: str | None = None,
+                       config: dict[str, Any] | None = None) -> dict[str, Any]:
+        cfg = config or await self.get_config()
+        meta = resolve_template(template_id)
+        template_path = (TEMPLATES_DIR / meta['path']).resolve()
+        modifier = _pick_modifier(template_path)
+        generator = IndianDataGenerator(int(cfg.get('data_realism_level', 3)))
+        data = generator.generate_complete_transaction(cfg, app=modifier.data_style)
+        rendered_html = modifier.modify(data)
+        jpeg = await self._snapshot().capture(rendered_html, template_path)
+        amount = int(data['amount'])
+        transaction = {
+            'receiver_name': data['receiver_name'],
+            'receiver_upi': data['receiver_upi'],
+            'payer_name': data['payer_name'],
+            'receiver_bank': data['receiver_bank'],
+            'payer_bank': data['payer_bank'],
+            'amount': amount,
+            'amount_text': f'₹{amount:,}',
+            'utr': data['utr'],
+            'rrn': data['rrn'],
+            'datetime': data['datetime'].isoformat(),
+            'datetime_formatted': data['datetime_formatted'],
+        }
+        return {
+            'jpeg': jpeg,
+            'image': 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode('ascii'),
+            'caption': _snapshot_caption(template_path, data),
+            'transaction': transaction,
+            'template': meta,
+        }
+
+    async def close(self) -> None:
+        if self._engine is not None:
+            await self._engine.close()
+            self._engine = None

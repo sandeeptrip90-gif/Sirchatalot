@@ -31,6 +31,12 @@ define a fallback chain that is tried automatically when the primary model error
   transcript-only mode. Requires [ffmpeg](https://ffmpeg.org/).
 * **Image generation** — `/imagine` or just ask the bot; OpenAI images API or
   OpenRouter chat-based image models.
+* **Payment Screenshot** — the dashboard's Payment Screenshot card generates
+  realistic UPI receipt snapshots (Google Pay dark/light and Slice) and sends
+  them to Telegram: preview/download, single send, batch, continuous loop, stop,
+  status and full configuration (receiver, UPI, payer, amount range/fixed,
+  presets, UTR, date/time, delay, realism and target chat). Requires
+  `playwright` + Chromium (`python -m playwright install chromium`).
 * **Web search** — Google CSE, SearXNG, Tavily, Brave or keyless DuckDuckGo; page opening via the Jina
   Reader or fully local extraction (trafilatura), both LLM-friendly markdown.
 * **Proper Telegram formatting** — model markdown is converted to valid MarkdownV2

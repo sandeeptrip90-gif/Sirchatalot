@@ -21,7 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install dependencies first so code changes don't invalidate this layer
 COPY requirements.txt .
-RUN pip3 install --no-cache-dir -r requirements.txt
+RUN pip3 install --no-cache-dir -r requirements.txt \
+    && python3 -m playwright install --with-deps chromium
 
 COPY . .
 

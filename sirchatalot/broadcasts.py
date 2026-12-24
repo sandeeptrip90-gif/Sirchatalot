@@ -507,15 +507,37 @@ class ScheduleService:
                                 caption=caption[:1024], **SEND_TIMEOUTS)
                             messages = [message]
                         else:
+                            # Raw stream input: PTB sets attach=True for
+                            # media-group uploads (a bare InputFile with
+                            # attach=False sends no file part and Telegram
+                            # rejects it: "media not found").
                             media = [InputMediaPhoto(
-                                media=InputFile(BytesIO(result['jpeg']),
-                                                filename='payment-screenshot.jpg'),
+                                media=BytesIO(result['jpeg']),
+                                filename='payment-screenshot.jpg',
                                 caption=((caption_override or result['caption'])[:1024]
                                          if index == 0 else None))
                                 for index, result in enumerate(results)]
-                            sent_messages = await self.bot.send_media_group(
-                                chat_id=int(chat_id), media=media, **SEND_TIMEOUTS)
-                            messages = list(sent_messages or [])
+                            try:
+                                sent_messages = await self.bot.send_media_group(
+                                    chat_id=int(chat_id), media=media,
+                                    **SEND_TIMEOUTS)
+                                messages = list(sent_messages or [])
+                            except Exception:
+                                logger.debug(
+                                    'Payment album failed for %s; sending '
+                                    'photos individually', chat_id,
+                                    exc_info=True)
+                                messages = []
+                                for result in results:
+                                    caption = (caption_override
+                                               or result['caption'])
+                                    messages.append(await self.bot.send_photo(
+                                        chat_id=int(chat_id),
+                                        photo=InputFile(
+                                            BytesIO(result['jpeg']),
+                                            filename='payment-screenshot.jpg'),
+                                        caption=caption[:1024],
+                                        **SEND_TIMEOUTS))
                         entry_sent += 1
                         if delete_after > 0:
                             for message in messages:

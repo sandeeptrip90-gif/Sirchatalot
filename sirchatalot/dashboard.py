@@ -5153,18 +5153,48 @@ class DashboardServer:
                 continue
             media = []
             for index, (_meta, result) in enumerate(results):
+                # Pass raw bytes/stream (not a pre-built InputFile): PTB
+                # only sets attach=True via parse_file_input for raw input,
+                # which media-group uploads need (attach:// multipart).
+                # A bare InputFile(attach=False) sends no file part and
+                # Telegram rejects it: "Can't parse inputmedia: media
+                # not found".
                 media.append(InputMediaPhoto(
-                    media=InputFile(BytesIO(result['jpeg']),
-                                    filename='payment-screenshot.jpg'),
+                    media=BytesIO(result['jpeg']),
+                    filename='payment-screenshot.jpg',
                     caption=result['caption'] if index == 0 else None))
             try:
                 await bot.send_media_group(chat_id=target, media=media)
             except Exception as exc:
-                self._payment_errors += len(results)
-                self._payment_last_error = (
-                    f'Batch album: {type(exc).__name__}: {exc}')[:300]
-                logger.warning('Could not send payment screenshot album (%s)',
-                               type(exc).__name__)
+                # Never lose the whole album to one bad payload: fall back
+                # to individual photos so the receipts still arrive.
+                logger.warning('Payment screenshot album failed (%s: %s); '
+                               'falling back to individual photos',
+                               type(exc).__name__, exc)
+                delivered = 0
+                for _meta, result in results:
+                    try:
+                        await bot.send_photo(
+                            chat_id=target,
+                            photo=InputFile(BytesIO(result['jpeg']),
+                                            filename='payment-screenshot.jpg'),
+                            caption=result['caption'])
+                        delivered += 1
+                    except Exception as photo_exc:
+                        self._payment_errors += 1
+                        self._payment_last_error = (
+                            f"{_meta.get('label') or _meta.get('id')}: "
+                            f'{type(photo_exc).__name__}: {photo_exc}')[:300]
+                        logger.warning(
+                            'Could not send payment screenshot fallback %s (%s)',
+                            _meta.get('id'), type(photo_exc).__name__)
+                if delivered:
+                    self._payment_sent += delivered
+                    self._payment_last_sent = (
+                        datetime.now(timezone.utc).isoformat())
+                if delivered < len(results):
+                    self._payment_last_error = (
+                        f'Batch album: {type(exc).__name__}: {exc}')[:300]
                 continue
             self._payment_sent += len(results)
             self._payment_last_sent = datetime.now(timezone.utc).isoformat()
@@ -5176,12 +5206,6 @@ class DashboardServer:
         try:
             if mode == 'batch':
                 await self._payment_send_batch(svc, bot, templates, target, cfg)
-                try:
-                    await bot.send_message(chat_id=target,
-                                           text='Batch sending completed')
-                except Exception:
-                    logger.debug('Could not send payment batch completion notice',
-                                 exc_info=True)
                 return
             while True:
                 order = list(templates)

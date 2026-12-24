@@ -1433,6 +1433,9 @@ async def test_payment_batch_sends_templates_as_media_group(dashboard):
     assert chat_id == -100123
     assert len(media) == 3
     assert all(isinstance(item, InputMediaPhoto) for item in media)
+    # Regression: media-group uploads must carry attach:// parts, else
+    # Telegram rejects the album with "media not found".
+    assert all(item.media.attach_name for item in media)
     assert server._payment_sent == 3
     assert server._payment_errors == 0
 
@@ -1451,3 +1454,29 @@ async def test_payment_batch_sends_templates_as_media_group(dashboard):
     assert bot.media_groups == []
     assert len(bot.photos) == 1
     assert server._payment_sent == 1
+
+    # Album failure falls back to individual photos; counters stay exact
+    # and no completion message is sent.
+    class FlakyBot(FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.messages = []
+
+        async def send_media_group(self, chat_id, media):
+            raise RuntimeError('album exploded')
+
+        async def send_message(self, chat_id, text):
+            self.messages.append((chat_id, text))
+
+    bot = FlakyBot()
+    server._payment_sent = 0
+    server._payment_errors = 0
+    server._payment_last_error = ''
+    await server._payment_send_batch(
+        FakeSvc(), bot, [{'id': f't{i}', 'label': f'T{i}'} for i in range(3)],
+        -100123, cfg)
+    assert len(bot.photos) == 3
+    assert server._payment_sent == 3
+    assert server._payment_errors == 0
+    assert server._payment_last_error == ''
+    assert bot.messages == []

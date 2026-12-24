@@ -1349,3 +1349,105 @@ async def test_duckduckgo_provider_is_real():
         {'title': 'Title A', 'link': 'https://example.com/a', 'snippet': 'Snippet A'},
         {'title': 'Title B', 'link': 'https://example.com/b', 'snippet': ''},
     ]
+
+
+async def test_payment_overlay_upload_remove_and_reset(client, dashboard):
+    server, db, cfg = dashboard
+    status, data = await jget(client, '/api/payment-screenshot')
+    assert status == 200
+    overlay = data['overlay']
+    assert overlay['mode'] == 'default'
+    assert overlay['enabled'] is True
+    assert overlay['filename'] == 'receipt_overlay.webp'
+    assert overlay['preview_url'].startswith('/api/payment-screenshot/overlay')
+    image = await client.get(overlay['preview_url'])
+    assert image.status == 200
+    assert image.content_type == 'image/webp'
+    assert (await image.read())[:4] == b'RIFF'
+
+    png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+    upload = 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
+    status, data = await jpost(client, '/api/payment-screenshot/overlay',
+                               {'filename': 'my-stamp.png', 'data': upload})
+    assert status == 200
+    overlay = data['overlay']
+    assert overlay['mode'] == 'custom'
+    assert overlay['enabled'] is True
+    assert overlay['filename'] == 'my-stamp.png'
+    assert overlay['content_type'] == 'image/png'
+    assert overlay['size'] == len(png)
+    image = await client.get(overlay['preview_url'])
+    assert image.status == 200
+    assert image.content_type == 'image/png'
+    assert await image.read() == png
+
+    # Invalid uploads are rejected with a readable error.
+    status, bad = await jpost(client, '/api/payment-screenshot/overlay',
+                              {'filename': 'x.txt',
+                               'data': 'data:text/plain;base64,' + base64.b64encode(b'hello').decode()})
+    assert status == 400
+    assert 'PNG' in bad['error']
+
+    status, data = await jpost(client, '/api/payment-screenshot/overlay/remove', {})
+    assert status == 200
+    overlay = data['overlay']
+    assert overlay['mode'] == 'removed'
+    assert overlay['enabled'] is False
+    assert overlay['preview_url'] == ''
+    assert (await client.get('/api/payment-screenshot/overlay')).status == 404
+
+    status, data = await jpost(client, '/api/payment-screenshot/overlay/reset', {})
+    assert status == 200
+    assert data['overlay']['mode'] == 'default'
+    assert data['overlay']['enabled'] is True
+    await db.delete_setting('payment_screenshot_overlay')
+
+
+async def test_payment_batch_sends_templates_as_media_group(dashboard):
+    from telegram import InputMediaPhoto
+    server, _db, cfg = dashboard
+
+    class FakeSvc:
+        async def generate(self, template_id, config=None):
+            return {'jpeg': b'\xff\xd8\xff\xd9', 'caption': f'cap {template_id}'}
+
+    class FakeBot:
+        def __init__(self):
+            self.media_groups = []
+            self.photos = []
+
+        async def send_media_group(self, chat_id, media):
+            self.media_groups.append((chat_id, media))
+
+        async def send_photo(self, chat_id, photo, caption):
+            self.photos.append((chat_id, caption))
+
+    bot = FakeBot()
+    templates = [{'id': f't{i}', 'label': f'T{i}'} for i in range(3)]
+    server._payment_sent = 0
+    server._payment_errors = 0
+    server._payment_last_error = ''
+    await server._payment_send_batch(FakeSvc(), bot, templates, -100123, cfg)
+    assert len(bot.media_groups) == 1
+    chat_id, media = bot.media_groups[0]
+    assert chat_id == -100123
+    assert len(media) == 3
+    assert all(isinstance(item, InputMediaPhoto) for item in media)
+    assert server._payment_sent == 3
+    assert server._payment_errors == 0
+
+    # More than 10 templates split into Telegram-sized albums.
+    bot = FakeBot()
+    templates = [{'id': f't{i}', 'label': f'T{i}'} for i in range(12)]
+    server._payment_sent = 0
+    await server._payment_send_batch(FakeSvc(), bot, templates, -100123, cfg)
+    assert [len(group[1]) for group in bot.media_groups] == [10, 2]
+    assert server._payment_sent == 12
+
+    # A single template still goes out as a normal photo.
+    bot = FakeBot()
+    server._payment_sent = 0
+    await server._payment_send_batch(FakeSvc(), bot, [{'id': 'solo'}], -100123, cfg)
+    assert bot.media_groups == []
+    assert len(bot.photos) == 1
+    assert server._payment_sent == 1

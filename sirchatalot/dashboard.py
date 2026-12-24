@@ -4927,10 +4927,14 @@ class DashboardServer:
     # ---- payment screenshot ----
 
     def _pay_screenshot_service(self):
-        if self._pay_service is None:
+        key = self._cache_bot_key()
+        cache = self.__dict__.setdefault('_pay_services', {})
+        service = cache.get(key)
+        if service is None or getattr(service, 'db', None) is not self.db:
             from sirchatalot.payment_screenshot import PaymentScreenshotService
-            self._pay_service = PaymentScreenshotService(self.db)
-        return self._pay_service
+            service = PaymentScreenshotService(self.db)
+            cache[key] = service
+        return service
 
     def _default_payment_target(self) -> str:
         admin = getattr(self.cfg.telegram, 'admin_id', None)
@@ -4963,6 +4967,7 @@ class DashboardServer:
         return {
             'config': config,
             'templates': templates,
+            'overlay': await svc.overlay_public(),
             'default_target': self._default_payment_target(),
             'presets': [
                 {'label': '₹1k–10k', 'min': 1000, 'max': 10000},
@@ -4992,6 +4997,35 @@ class DashboardServer:
             await svc.save_config(body)
         except ValueError as exc:
             return self._fail(str(exc))
+        return self._ok(**await self._payment_payload())
+
+    async def payment_overlay_image(self, request):
+        svc = self._pay_screenshot_service()
+        record = await svc.overlay_record()
+        if not record or not record.get('raw'):
+            return self._fail('Overlay image is not set', 404)
+        return web.Response(
+            body=record['raw'],
+            content_type=record.get('content_type') or 'image/png',
+            headers={'Cache-Control': 'no-store'})
+
+    async def payment_overlay_upload(self, request):
+        body = await self._json(request)
+        svc = self._pay_screenshot_service()
+        try:
+            await svc.save_overlay(body.get('data'), filename=body.get('filename'))
+        except ValueError as exc:
+            return self._fail(str(exc))
+        return self._ok(**await self._payment_payload())
+
+    async def payment_overlay_remove(self, request):
+        svc = self._pay_screenshot_service()
+        await svc.remove_overlay()
+        return self._ok(**await self._payment_payload())
+
+    async def payment_overlay_reset(self, request):
+        svc = self._pay_screenshot_service()
+        await svc.reset_overlay()
         return self._ok(**await self._payment_payload())
 
     async def payment_generate(self, request):
@@ -5073,11 +5107,77 @@ class DashboardServer:
             self._payment_run(mode, target, cfg, bot))
         return self._ok(**await self._payment_payload())
 
+    async def _payment_send_batch(self, svc, bot, templates: list[dict],
+                                  target, cfg: dict) -> None:
+        '''Send every template once as Telegram albums (2-10 photos per group).'''
+        from telegram import InputFile, InputMediaPhoto
+        order = list(templates)
+        random.shuffle(order)
+        for start in range(0, len(order), 10):
+            chunk = order[start:start + 10]
+            results = []
+            for meta in chunk:
+                try:
+                    results.append((meta, await svc.generate(meta['id'], config=cfg)))
+                except Exception as exc:
+                    self._payment_errors += 1
+                    self._payment_last_error = (
+                        f"{meta.get('label') or meta.get('id')}: "
+                        f'{type(exc).__name__}: {exc}')[:300]
+                    logger.warning('Could not generate payment screenshot %s (%s)',
+                                   meta.get('id'), type(exc).__name__)
+            if not results:
+                continue
+            if len(results) == 1:
+                _meta, result = results[0]
+                try:
+                    await bot.send_photo(
+                        chat_id=target,
+                        photo=InputFile(BytesIO(result['jpeg']),
+                                        filename='payment-screenshot.jpg'),
+                        caption=result['caption'])
+                except Exception as exc:
+                    self._payment_errors += 1
+                    self._payment_last_error = (
+                        f"Batch: {type(exc).__name__}: {exc}")[:300]
+                    logger.warning('Could not send payment screenshot (%s)',
+                                   type(exc).__name__)
+                    continue
+                self._payment_sent += 1
+                self._payment_last_sent = datetime.now(timezone.utc).isoformat()
+                continue
+            media = []
+            for index, (_meta, result) in enumerate(results):
+                media.append(InputMediaPhoto(
+                    media=InputFile(BytesIO(result['jpeg']),
+                                    filename='payment-screenshot.jpg'),
+                    caption=result['caption'] if index == 0 else None))
+            try:
+                await bot.send_media_group(chat_id=target, media=media)
+            except Exception as exc:
+                self._payment_errors += len(results)
+                self._payment_last_error = (
+                    f'Batch album: {type(exc).__name__}: {exc}')[:300]
+                logger.warning('Could not send payment screenshot album (%s)',
+                               type(exc).__name__)
+                continue
+            self._payment_sent += len(results)
+            self._payment_last_sent = datetime.now(timezone.utc).isoformat()
+
     async def _payment_run(self, mode: str, target, cfg: dict, bot) -> None:
         svc = self._pay_screenshot_service()
         templates = svc.templates()
         delay = max(0, int(cfg.get('delay_between_receipts', 4)))
         try:
+            if mode == 'batch':
+                await self._payment_send_batch(svc, bot, templates, target, cfg)
+                try:
+                    await bot.send_message(chat_id=target,
+                                           text='Batch sending completed')
+                except Exception:
+                    logger.debug('Could not send payment batch completion notice',
+                                 exc_info=True)
+                return
             while True:
                 order = list(templates)
                 random.shuffle(order)
@@ -5087,16 +5187,8 @@ class DashboardServer:
                     await self._payment_send_one(svc, bot, meta, target, cfg)
                     if not self._payment_running:
                         return
-                    if mode == 'continuous' and delay:
+                    if delay:
                         await asyncio.sleep(delay)
-                if mode == 'batch':
-                    try:
-                        await bot.send_message(chat_id=target,
-                                               text='Batch sending completed')
-                    except Exception:
-                        logger.debug('Could not send payment batch completion notice',
-                                     exc_info=True)
-                    return
                 if delay:
                     await asyncio.sleep(delay)
         except asyncio.CancelledError:
@@ -8168,6 +8260,10 @@ class DashboardServer:
             ('POST', '/api/features', self.features_save),
             ('GET', '/api/payment-screenshot', self.payment_state),
             ('POST', '/api/payment-screenshot/config', self.payment_config_save),
+            ('GET', '/api/payment-screenshot/overlay', self.payment_overlay_image),
+            ('POST', '/api/payment-screenshot/overlay', self.payment_overlay_upload),
+            ('POST', '/api/payment-screenshot/overlay/remove', self.payment_overlay_remove),
+            ('POST', '/api/payment-screenshot/overlay/reset', self.payment_overlay_reset),
             ('POST', '/api/payment-screenshot/generate', self.payment_generate),
             ('POST', '/api/payment-screenshot/send', self.payment_send),
             ('POST', '/api/payment-screenshot/start', self.payment_start),
@@ -8291,13 +8387,14 @@ class DashboardServer:
             except Exception:
                 pass
         self._payment_task = None
-        if self._pay_service is not None:
+        for service in list(self.__dict__.get('_pay_services', {}).values()):
             try:
-                await self._pay_service.close()
+                await service.close()
             except Exception:
                 logger.debug('Could not close payment screenshot engine',
                              exc_info=True)
-            self._pay_service = None
+        self.__dict__.get('_pay_services', {}).clear()
+        self._pay_service = None
         if self._runner is not None:
             await self._runner.cleanup()
         self._runner = None

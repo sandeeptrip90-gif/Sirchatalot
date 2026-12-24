@@ -4736,7 +4736,7 @@ async function renderPayment(){
   }
   state.pay=state.pay||{};
   state.pay.data=d;
-  const cfg=d.config||{},st=d.status||{},tpls=d.templates||[],p=state.pay;
+  const cfg=d.config||{},st=d.status||{},tpls=d.templates||[],ov=d.overlay||{},p=state.pay;
   const selected=p.template?.id||'';
   const preview=p.image
     ?`<img src="${p.image}" alt="Payment receipt preview" style="width:100%;max-width:300px;border-radius:16px;border:1px solid var(--line);display:block;margin:0 auto;box-shadow:0 10px 30px rgba(0,0,0,.25)">`
@@ -4776,7 +4776,7 @@ async function renderPayment(){
           <button class="btn danger" data-act="pay-stop">${icon('i-mute')}Stop sending</button>
           <button class="btn ghost" data-act="pay-refresh">${icon('i-refresh')}Refresh status</button>
         </div>
-        <div class="hint" style="margin-top:9px">Start batch sends every template once. Start continuous keeps cycling until you press Stop. Target chat comes from Configuration${d.default_target?` (default admin: <b>${esc(d.default_target)}</b>)`:''}.</div>
+        <div class="hint" style="margin-top:9px">Start batch sends every template once as a single grouped album. Start continuous keeps cycling one receipt at a time until you press Stop. Target chat comes from Configuration${d.default_target?` (default admin: <b>${esc(d.default_target)}</b>)`:''}.</div>
       </section>
     </div>
     <div class="stack">
@@ -4787,6 +4787,25 @@ async function renderPayment(){
         ${p.caption?`<div class="hint" style="text-align:center;margin-top:8px">${esc(p.caption)}</div>`:''}
         ${p.image?`<div class="row" style="margin-top:9px"><a class="btn sm soft" href="${p.image}" download="payment-screenshot.jpg">${icon('i-down')}Download JPG</a><button class="btn sm ghost" data-act="pay-send">${icon('i-send')}Send this to Telegram</button></div>`:''}
         ${txHtml}
+      </section>
+      <section class="card">
+        <div class="card-h"><div class="ci" style="background:rgba(34,211,238,.12);color:#67e8f9;border-color:rgba(34,211,238,.18)">${icon('i-image')}</div><div><h2>Overlay image</h2><p>Stamp placed on every generated receipt</p></div><div class="right"><span class="badge ${ov.enabled?'violet':''}" id="payOverlayBadge">${ov.mode==='custom'?'Custom':ov.mode==='default'?'Default':'Removed'}</span></div></div>
+        <div class="row" style="gap:12px;align-items:center">
+          <div style="width:84px;height:84px;border-radius:14px;border:1px dashed var(--line);background:rgba(255,255,255,.03);display:grid;place-items:center;overflow:hidden;flex:0 0 auto">
+            ${ov.enabled&&ov.preview_url?`<img src="${esc(ov.preview_url)}" alt="Overlay preview" style="max-width:100%;max-height:100%;object-fit:contain">`:'<span class="hint" style="text-align:center;font-size:10px">No overlay</span>'}
+          </div>
+          <div class="grow">
+            <b style="font-size:12.5px" id="payOverlayName">${esc(ov.enabled?(ov.filename||'receipt_overlay.webp'):'Overlay removed')}</b>
+            <div class="hint" id="payOverlayMeta" style="margin-top:3px">${ov.enabled?`${esc(ov.mode==='custom'?'Uploaded image':'Bundled receipt_overlay.webp')}${ov.size?' · '+Math.max(1,Math.round(ov.size/1024))+' KB':''}`:'Receipts render without any stamp.'}</div>
+            <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:8px">
+              <button class="btn sm soft" data-act="pay-overlay-pick">${icon('i-plus')}Upload overlay</button>
+              ${ov.enabled?`<button class="btn sm danger" data-act="pay-overlay-remove">${icon('i-trash')}Remove</button>`:''}
+              ${ov.mode!=='default'?`<button class="btn sm ghost" data-act="pay-overlay-reset">${icon('i-refresh')}Restore default</button>`:''}
+            </div>
+            <input type="file" id="payOverlayFile" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
+          </div>
+        </div>
+        <div class="hint" style="margin-top:8px">PNG, JPEG, WEBP or GIF up to 2 MB. Remove hides the stamp from future receipts; Restore default uses receipt_overlay.webp again.</div>
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(251,191,36,.12);color:#fcd34d;border-color:rgba(251,191,36,.18)">${icon('i-settings')}</div><div><h2>Configuration</h2><p>Receiver, amount, UTR, date/time and delivery</p></div></div>
@@ -4844,6 +4863,8 @@ async function renderPayment(){
     if(document.visibilityState!=='visible')return;
     try{const d2=await api('/api/payment-screenshot');state.pay.data=d2;syncPaymentStatus(d2);}catch(e){}
   },4000);
+  const ovFile=$('#payOverlayFile');
+  if(ovFile)ovFile.addEventListener('change',()=>{const f=ovFile.files?.[0]||null;if(f)payOverlayUpload(f);});
 }
 async function payGenerate(template){
   const tpl=template||$('#payTemplate')?.value||'';
@@ -4879,6 +4900,30 @@ async function payStop(){
     const r=await post('/api/payment-screenshot/stop',{});
     state.pay=state.pay||{};state.pay.data=r;
     toast('Sending stopped');
+    await renderPayment();
+  }catch(e){toast(e.message,true)}
+}
+async function payOverlayUpload(file){
+  try{
+    const d=await post('/api/payment-screenshot/overlay',{filename:file.name,content_type:file.type,data:await fileData(file)});
+    state.pay=state.pay||{};state.pay.data=d;
+    toast('Overlay image updated');
+    await renderPayment();
+  }catch(e){toast(e.message,true);await renderPayment();}
+}
+async function payOverlayRemove(){
+  try{
+    const d=await post('/api/payment-screenshot/overlay/remove',{});
+    state.pay=state.pay||{};state.pay.data=d;
+    toast('Overlay removed');
+    await renderPayment();
+  }catch(e){toast(e.message,true)}
+}
+async function payOverlayReset(){
+  try{
+    const d=await post('/api/payment-screenshot/overlay/reset',{});
+    state.pay=state.pay||{};state.pay.data=d;
+    toast('Default overlay restored');
     await renderPayment();
   }catch(e){toast(e.message,true)}
 }
@@ -5159,6 +5204,9 @@ async function handleAction(act,el){
     case 'pay-start':return payStart(el.dataset.mode||'batch');
     case 'pay-stop':return payStop();
     case 'pay-save':return paySaveConfig();
+    case 'pay-overlay-pick':document.querySelector('#payOverlayFile')?.click();return;
+    case 'pay-overlay-remove':return payOverlayRemove();
+    case 'pay-overlay-reset':return payOverlayReset();
     case 'pay-preset':{
       if($('#payAmountMin'))$('#payAmountMin').value=el.dataset.min;
       if($('#payAmountMax'))$('#payAmountMax').value=el.dataset.max;

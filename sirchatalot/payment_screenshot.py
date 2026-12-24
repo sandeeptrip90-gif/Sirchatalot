@@ -15,6 +15,7 @@ import secrets
 import shutil
 import string
 import tempfile
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -30,6 +31,8 @@ from sirchatalot.logging_setup import get_logger
 logger = get_logger('payment_screenshot')
 
 CONFIG_KEY = 'payment_screenshot_config'
+OVERLAY_SETTING_KEY = 'payment_screenshot_overlay'
+MAX_OVERLAY_BYTES = 2 * 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent.parent
 ASSET_DIR = BASE_DIR / 'web' / 'payment_screenshot'
 TEMPLATES_DIR = ASSET_DIR / 'templates'
@@ -676,6 +679,73 @@ def normalize_config(data: dict[str, Any], base: dict[str, Any] | None = None) -
     return cfg
 
 
+def _sniff_overlay_type(raw: bytes) -> str:
+    if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if raw.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if raw[:4] == b'RIFF' and raw[8:12] == b'WEBP':
+        return 'image/webp'
+    if raw[:6] in (b'GIF87a', b'GIF89a'):
+        return 'image/gif'
+    return ''
+
+
+def decode_overlay_upload(data, filename: str | None = None) -> tuple[bytes, str, str]:
+    '''Decode an uploaded overlay image (base64 or data URL). Returns
+    (raw_bytes, content_type, safe_filename). Raises ValueError on bad input.'''
+    text = str(data or '').strip()
+    if not text:
+        raise ValueError('Choose an overlay image first')
+    payload = text.split(',', 1)[1] if text.startswith('data:') and ',' in text else text
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except (ValueError, TypeError):
+        raise ValueError('Overlay image could not be read') from None
+    if not raw:
+        raise ValueError('Overlay image is empty')
+    if len(raw) > MAX_OVERLAY_BYTES:
+        raise ValueError(
+            f'Overlay image is too large (max {MAX_OVERLAY_BYTES // 1024 // 1024} MB)')
+    content_type = _sniff_overlay_type(raw)
+    if not content_type:
+        raise ValueError('Overlay must be a PNG, JPEG, WEBP or GIF image')
+    extensions = {'image/png': '.png', 'image/jpeg': '.jpg',
+                  'image/webp': '.webp', 'image/gif': '.gif'}
+    base = Path(str(filename or '')).name.strip()
+    base = ''.join(ch for ch in base if ch.isprintable() and ch not in '/\\')[:80]
+    if not base:
+        base = 'overlay'
+    ext = extensions[content_type]
+    if not base.lower().endswith(ext):
+        base = (Path(base).stem or 'overlay') + ext
+    return raw, content_type, base
+
+
+def default_overlay_state() -> dict[str, Any]:
+    if RECEIPT_OVERLAY_IMAGE.is_file():
+        stat = RECEIPT_OVERLAY_IMAGE.stat()
+        return {
+            'mode': 'default',
+            'enabled': True,
+            'filename': RECEIPT_OVERLAY_IMAGE.name,
+            'content_type': 'image/webp',
+            'size': stat.st_size,
+            'version': f'default-{stat.st_mtime_ns}',
+        }
+    return {'mode': 'removed', 'enabled': False, 'filename': '',
+            'content_type': '', 'size': 0, 'version': ''}
+
+
+def _overlay_public(state: dict[str, Any]) -> dict[str, Any]:
+    out = dict(state)
+    version = str(out.get('version') or '0')
+    out['preview_url'] = (
+        f'/api/payment-screenshot/overlay?v={quote(version, safe="")}'
+        if out.get('enabled') else '')
+    return out
+
+
 class SnapshotEngine:
     '''Headless Chromium capture of rendered receipt HTML as phone screenshots.'''
 
@@ -744,10 +814,9 @@ class SnapshotEngine:
         )
         self._page = await self._context.new_page()
 
-    async def _inject_receipt_stamp(self) -> None:
-        if not self._page or not RECEIPT_OVERLAY_IMAGE.is_file():
+    async def _inject_receipt_stamp(self, src: str | None) -> None:
+        if not self._page or not src:
             return
-        src = RECEIPT_OVERLAY_IMAGE.resolve().as_uri()
         rot = random.uniform(-22, 22)
         size = random.randint(100, 140)
         jitter_x, jitter_y = random.randint(-14, 14), random.randint(-12, 12)
@@ -799,7 +868,8 @@ class SnapshotEngine:
         except Exception:
             await self._page.wait_for_timeout(150)
 
-    async def capture(self, rendered_html: str, template_path: Path) -> bytes:
+    async def capture(self, rendered_html: str, template_path: Path,
+                      overlay: dict[str, Any] | None = None) -> bytes:
         '''Render HTML next to its template (so relative assets resolve) and return JPEG bytes.'''
         async with self._lock:
             await self._ensure_browser()
@@ -813,7 +883,16 @@ class SnapshotEngine:
                     await self._page.wait_for_load_state('networkidle', timeout=5000)
                 except Exception:
                     await self._page.wait_for_timeout(250)
-                await self._inject_receipt_stamp()
+                overlay_src = None
+                if overlay and overlay.get('raw'):
+                    if overlay.get('mode') == 'default' \
+                            and RECEIPT_OVERLAY_IMAGE.is_file():
+                        overlay_src = RECEIPT_OVERLAY_IMAGE.resolve().as_uri()
+                    else:
+                        encoded = base64.b64encode(overlay['raw']).decode('ascii')
+                        overlay_src = (
+                            f"data:{overlay.get('content_type') or 'image/png'};base64,{encoded}")
+                await self._inject_receipt_stamp(overlay_src)
                 await self._page.screenshot(path=str(png_path), full_page=False, type='png')
                 with Image.open(png_path) as img:
                     if img.mode in ('RGBA', 'P'):
@@ -861,6 +940,74 @@ class PaymentScreenshotService:
         await self.db.set_setting(CONFIG_KEY, cfg)
         return cfg
 
+    async def overlay_state(self) -> dict[str, Any]:
+        '''Public overlay metadata (no bytes) for the dashboard and polls.'''
+        stored = await self.db.get_setting(OVERLAY_SETTING_KEY)
+        if isinstance(stored, dict):
+            if stored.get('removed'):
+                return {'mode': 'removed', 'enabled': False, 'filename': '',
+                        'content_type': '', 'size': 0, 'version': ''}
+            encoded = stored.get('data')
+            if encoded:
+                try:
+                    size = len(base64.b64decode(str(encoded), validate=True))
+                except (ValueError, TypeError):
+                    size = 0
+                if size:
+                    return {
+                        'mode': 'custom',
+                        'enabled': True,
+                        'filename': str(stored.get('filename') or 'overlay'),
+                        'content_type': str(stored.get('content_type') or 'image/png'),
+                        'size': size,
+                        'version': str(stored.get('updated') or size),
+                    }
+        return default_overlay_state()
+
+    async def overlay_public(self) -> dict[str, Any]:
+        return _overlay_public(await self.overlay_state())
+
+    async def overlay_record(self) -> dict[str, Any] | None:
+        '''Overlay bytes + metadata for image serving and rendering (None = no overlay).'''
+        stored = await self.db.get_setting(OVERLAY_SETTING_KEY)
+        if isinstance(stored, dict):
+            if stored.get('removed'):
+                return None
+            encoded = stored.get('data')
+            if encoded:
+                try:
+                    raw = base64.b64decode(str(encoded), validate=True)
+                except (ValueError, TypeError):
+                    raw = b''
+                if raw:
+                    state = await self.overlay_state()
+                    return {**state, 'raw': raw}
+        if RECEIPT_OVERLAY_IMAGE.is_file():
+            state = default_overlay_state()
+            return {**state, 'raw': RECEIPT_OVERLAY_IMAGE.read_bytes()}
+        return None
+
+    async def save_overlay(self, data, filename: str | None = None) -> dict[str, Any]:
+        raw, content_type, name = decode_overlay_upload(data, filename)
+        await self.db.set_setting(OVERLAY_SETTING_KEY, {
+            'filename': name,
+            'content_type': content_type,
+            'data': base64.b64encode(raw).decode('ascii'),
+            'updated': str(int(time.time() * 1000)),
+        })
+        return await self.overlay_public()
+
+    async def remove_overlay(self) -> dict[str, Any]:
+        await self.db.set_setting(OVERLAY_SETTING_KEY, {
+            'removed': True,
+            'updated': str(int(time.time() * 1000)),
+        })
+        return await self.overlay_public()
+
+    async def reset_overlay(self) -> dict[str, Any]:
+        await self.db.delete_setting(OVERLAY_SETTING_KEY)
+        return await self.overlay_public()
+
     def templates(self) -> list[dict[str, Any]]:
         return list_templates()
 
@@ -873,7 +1020,9 @@ class PaymentScreenshotService:
         generator = IndianDataGenerator(int(cfg.get('data_realism_level', 3)))
         data = generator.generate_complete_transaction(cfg, app=modifier.data_style)
         rendered_html = modifier.modify(data)
-        jpeg = await self._snapshot().capture(rendered_html, template_path)
+        overlay = await self.overlay_record()
+        jpeg = await self._snapshot().capture(rendered_html, template_path,
+                                              overlay=overlay)
         amount = int(data['amount'])
         transaction = {
             'receiver_name': data['receiver_name'],

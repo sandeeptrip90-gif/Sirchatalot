@@ -152,26 +152,25 @@ linear-gradient(145deg,rgba(43,32,86,.85),rgba(15,20,38,.9));box-shadow:var(--sh
 .hero h2{margin:0;font-size:clamp(21px,2.6vw,31px);letter-spacing:-.8px;line-height:1.12;max-width:640px}
 .hero p{margin:8px 0 0;color:#aeb9d6;font-size:12.5px;max-width:560px}
 .hero-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px;position:relative;z-index:1}
-.bot-switcher-hero{position:relative;z-index:1;display:flex;flex-direction:column;align-items:stretch;gap:12px;margin-top:20px;padding:18px;border-radius:22px;overflow:hidden;background:linear-gradient(120deg,rgba(139,92,246,.30),rgba(34,211,238,.16) 55%,rgba(139,92,246,.20));border:1px solid rgba(196,181,253,.55);box-shadow:0 0 0 1px rgba(255,255,255,.07) inset,0 8px 32px rgba(139,92,246,.38),0 0 24px rgba(34,211,238,.20);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
-.bot-switcher-hero::before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.24) 48%,transparent 62%);transform:translateX(-130%);animation:bs-shine 3.6s ease-in-out infinite;pointer-events:none}
+.bot-switcher-hero{position:relative;z-index:1;display:flex;flex-direction:column;align-items:stretch;gap:10px;margin-top:20px;padding:18px;border-radius:24px;overflow:hidden;background:#fff;border:1px solid rgba(15,23,42,.08);box-shadow:0 24px 60px rgba(2,6,23,.28),0 4px 16px rgba(2,6,23,.12);color:#111827;max-width:640px}
+.bot-switcher-hero::before{display:none}
 @keyframes bs-shine{0%{transform:translateX(-130%)}45%,100%{transform:translateX(130%)}}
 .bot-switcher-hero .bs-label{font-size:10px;font-weight:800;letter-spacing:.16em;color:#e9d5ff;text-shadow:0 0 12px rgba(196,181,253,.85);white-space:nowrap}
 .bot-switcher-hero .bs-dot{width:9px;height:9px;border-radius:50%;background:#34d399;box-shadow:0 0 10px #34d399;flex:none}
-.uc-head{display:flex;align-items:center;gap:10px}
-.bot-switcher-hero .uc-count{margin-left:auto;font-size:11px;font-weight:700;color:#ddd6fe;background:rgba(139,92,246,.22);border:1px solid rgba(196,181,253,.4);padding:3px 10px;border-radius:999px;white-space:nowrap}
-.uc-list{display:flex;flex-direction:column;gap:6px}
-.uc-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:14px;border:1px solid transparent;cursor:pointer;transition:background .18s ease,border-color .18s ease}
-.uc-row:hover{background:rgba(255,255,255,.08)}
-.uc-row:focus-visible{outline:2px solid rgba(196,181,253,.7);outline-offset:1px}
-.uc-row.current{background:linear-gradient(120deg,rgba(139,92,246,.30),rgba(34,211,238,.14));border-color:rgba(196,181,253,.45)}
-.uc-avatar{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:13px;font-weight:800;color:#fff;letter-spacing:.02em;box-shadow:0 4px 14px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.35)}
-.uc-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-.uc-name{font-size:14px;font-weight:750;color:#fff;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.uc-sub{font-size:11.5px;color:#aeb9d6;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.uc-current{flex:none;display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:800;color:#a7f3d0;background:rgba(52,211,153,.18);border:1px solid rgba(52,211,153,.5);padding:4px 10px;border-radius:999px;white-space:nowrap}
-.uc-chev{flex:none;color:#c4b5fd;font-size:20px;line-height:1;opacity:0;transition:opacity .15s ease}
+.uc-list{display:flex;flex-direction:column;gap:4px}
+.uc-row{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:16px;border:1px solid transparent;cursor:pointer;transition:background .18s ease}
+.uc-row:hover{background:#f3f4f6}
+.uc-row:focus-visible{outline:2px solid #a78bfa;outline-offset:1px}
+.uc-grip{flex:none;width:14px;text-align:center;color:#9aa1ad;font-size:19px;line-height:1;letter-spacing:1px;user-select:none}
+.uc-avatar{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:16px;font-weight:800;letter-spacing:.02em;box-shadow:inset 0 0 0 1px rgba(15,23,42,.06)}
+.uc-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.uc-name{font-size:19px;font-weight:650;color:#111827;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.uc-sub{font-size:14px;color:#6b7280;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.uc-current{flex:none;font-size:14px;font-weight:600;color:#15803d;background:#dcfce7;border:1px solid #bbf7d0;padding:7px 16px;border-radius:999px;white-space:nowrap}
+.uc-chev{flex:none;width:34px;height:34px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(15,23,42,.14);display:grid;place-items:center;color:#374151;font-size:19px;line-height:1;opacity:0;transition:opacity .15s ease}
 .uc-row:hover .uc-chev{opacity:1}
-.uc-new{align-self:flex-start;margin-top:2px}
+.uc-newrow{margin-top:4px;padding:11px 14px;border-radius:14px;border:1px dashed #d1d5db;background:transparent;color:#6b7280;font-size:13.5px;font-weight:650;cursor:pointer;text-align:left;transition:background .18s ease,color .18s ease}
+.uc-newrow:hover{background:#f9fafb;color:#111827}
 .bot-switcher-hero .bs-new{background:linear-gradient(120deg,#8b5cf6,#22d3ee);color:#fff;border:none;font-weight:800;box-shadow:0 4px 18px rgba(139,92,246,.55)}
 @media (prefers-reduced-motion:reduce){.bot-switcher-hero::before{animation:none}}
 .hero-art{position:absolute;right:24px;bottom:-30px;width:190px;height:150px;opacity:.9;pointer-events:none}
@@ -1205,7 +1204,7 @@ function botRowsHtml(){
     const cur=b.id===state.currentBotId;
     const title=b.username?('@'+b.username):(b.name||b.id);
     const sub=[b.name&&b.name!==title&&!(b.is_primary&&b.name==='Primary bot')?b.name:'',b.is_primary?'Primary bot':'',b.status||'stopped'].filter(Boolean).join(' · ');
-    return `<div class="uc-row${cur?' current':''}" data-act="bot-switch" data-id="${esc(b.id)}" role="button" tabindex="0" title="Switch to ${esc(title)}"><span class="uc-avatar" style="background:linear-gradient(135deg,hsl(${botHue(b)},75%,55%),hsl(${(botHue(b)+45)%360},80%,45%))">${esc(botInitials(b))}</span><span class="uc-meta"><span class="uc-name">${esc(title)}</span><span class="uc-sub">${esc(sub)}</span></span>${cur?'<span class="uc-current">✓ Current</span>':'<span class="uc-chev">›</span>'}</div>`;
+    return `<div class="uc-row${cur?' current':''}" data-act="bot-switch" data-id="${esc(b.id)}" role="button" tabindex="0" title="Switch to ${esc(title)}"><span class="uc-grip" aria-hidden="true">⠿</span><span class="uc-avatar" style="background:linear-gradient(135deg,hsl(${botHue(b)},85%,80%),hsl(${(botHue(b)+35)%360},85%,68%));color:hsl(${botHue(b)},55%,30%)">${esc(botInitials(b))}</span><span class="uc-meta"><span class="uc-name">${esc(title)}</span><span class="uc-sub">${esc(sub)}</span></span>${cur?'<span class="uc-current">Current</span>':'<span class="uc-chev">›</span>'}</div>`;
   }).join('');
 }
 function syncBotSwitcher(){
@@ -1395,7 +1394,7 @@ async function renderOverview(){
       <button class="btn soft" data-act="go" data-target="audience">${icon('i-users')}Audience</button>
       <button class="btn ghost" data-act="go" data-target="behaviour">${icon('i-bot')}Tune behaviour</button>
     </div>
-    ${(state.bots||[]).length?`<div class="bot-switcher-hero" id="botSwitcherWrap"><div class="uc-head"><span class="bs-dot"></span><span class="bs-label">CURRENT BOT</span><span class="uc-count">${state.bots.length} bot${state.bots.length===1?'':'s'}</span></div><div class="uc-list">${botRowsHtml()}</div><button class="btn sm bs-new uc-new" data-act="bot-new">+ New bot</button></div>`:''}
+    ${(state.bots||[]).length?`<div class="bot-switcher-hero" id="botSwitcherWrap" role="listbox" aria-label="Switch bot"><div class="uc-list">${botRowsHtml()}</div><button class="uc-newrow" data-act="bot-new">+ New bot</button></div>`:''}
     <div class="hero-art"><span class="orb-ring"></span><span class="orb-ring"></span><span class="orb-core"></span></div>
   </section>
   <div class="kpis">

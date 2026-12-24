@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 from collections import OrderedDict
+from contextvars import ContextVar
 from io import BytesIO
 import mimetypes
 import os
@@ -46,6 +47,7 @@ from sirchatalot.db import (COMMON_USER, RAG_TOOL_GROUPS, SESSION_TTL_SECONDS,
 from sirchatalot.groups import (DEFAULT_GROUP_SETTINGS, GroupStore,
                                 normalize_settings)
 from sirchatalot.logging_setup import get_logger
+from sirchatalot.multi_bot import PRIMARY_BOT_ID, BotManager, BotRuntime
 from sirchatalot.persona import (DEFAULT_BEHAVIOUR, DEFAULT_LEARNING,
                                  DEFAULT_PERSONA, DEFAULT_PERSONAL,
                                  PersonaStore)
@@ -70,6 +72,12 @@ AUTH_PUBLIC_PATHS = frozenset({
     '/api/auth/config', '/api/auth/telegram', '/api/auth/me',
     '/api/auth/logout'})
 AUTH_MAX_AGE_SECONDS = 86400  # telegram auth_date freshness window (24h)
+BOT_COOKIE = 'sc_bot'
+# Active bot for the current request (set by the route wrapper from the
+# X-Bot-Id header / ?bot_id= / sc_bot cookie). Dashboard db/cfg/application
+# are properties resolving through this, so every existing handler runs
+# against the selected bot's database and services.
+_current_bot_id: ContextVar = ContextVar('sc_current_bot_id', default=None)
 DEFAULT_DASHBOARD_PATH = Path(__file__).resolve().parent.parent / 'web' / 'dashboard.html'
 LOG_PATH = './logs/sirchatalot.log'
 
@@ -257,11 +265,59 @@ async def apply_overrides(cfg, db: Database) -> None:
 
 
 class DashboardServer:
+    # db/cfg/application resolve to the active bot's runtime (see
+    # _active_runtime): the route wrapper sets _current_bot_id per request
+    # from the bot cookie/header, so all existing handlers transparently
+    # operate on the selected bot. Outside a request (startup, tests) they
+    # fall back to the primary bot this server was constructed with.
+    @property
+    def db(self):
+        runtime = self._active_runtime()
+        return runtime.db if runtime is not None else self.__dict__['_primary_db']
+
+    @db.setter
+    def db(self, value):
+        self.__dict__['_primary_db'] = value
+
+    @property
+    def cfg(self):
+        runtime = self._active_runtime()
+        return runtime.cfg if runtime is not None else self.__dict__['_primary_cfg']
+
+    @cfg.setter
+    def cfg(self, value):
+        self.__dict__['_primary_cfg'] = value
+
+    @property
+    def application(self):
+        runtime = self._active_runtime()
+        return runtime.application if runtime is not None \
+            else self.__dict__['_primary_application']
+
+    @application.setter
+    def application(self, value):
+        self.__dict__['_primary_application'] = value
+
+    def _active_runtime(self):
+        bot_id = _current_bot_id.get()
+        manager = self.__dict__.get('_bot_manager')
+        if manager is not None and bot_id:
+            return manager.runtimes.get(bot_id)
+        return None
+
+    def _control_db(self):
+        '''The primary/control database (platform users/bots registry) —
+        never scoped to the selected bot.'''
+        return self.__dict__.get('_primary_db')
+
     def __init__(self, db: Database, cfg, application, *,
-                 path: str | None = None, setup_event=None):
-        self.db = db
-        self.cfg = cfg
-        self.application = application
+                 path: str | None = None, setup_event=None, bot_manager=None):
+        self.__dict__['_primary_db'] = db
+        self.__dict__['_primary_cfg'] = cfg
+        self.__dict__['_primary_application'] = application
+        self._bot_manager = bot_manager or BotManager(db, cfg, application, db)
+        if PRIMARY_BOT_ID not in self._bot_manager.runtimes:
+            self._bot_manager.register_primary(cfg, db, application)
         self.setup_event = setup_event
         self.path = path or os.environ.get(
             'SIRCHATALOT_DASHBOARD_PATH', str(DEFAULT_DASHBOARD_PATH))
@@ -5370,7 +5426,7 @@ class DashboardServer:
         if env in ('1', 'true', 'yes', 'on'):
             return True
         try:
-            return (await self.db.get_meta('auth_required') or '').strip() == '1'
+            return (await self._control_db().get_meta('auth_required') or '').strip() == '1'
         except Exception:
             return False
 
@@ -5391,7 +5447,7 @@ class DashboardServer:
         if hit is not None and time.monotonic() - hit[0] < 30:
             return hit[1]
         try:
-            doc = await self.db.collection('platform_users').find_one(
+            doc = await self._control_db().collection('platform_users').find_one(
                 {'_id': str(uid)})
         except Exception:
             logger.debug('Could not load platform account', exc_info=True)
@@ -5481,7 +5537,7 @@ class DashboardServer:
         if user is None:
             return self._fail('Invalid Telegram login', 401)
         uid = user['id']
-        coll = self.db.collection('platform_users')
+        coll = self._control_db().collection('platform_users')
         existing = await coll.find_one({'_id': str(uid)})
         configured_admins = {
             int(v) for v in ([self.cfg.telegram.admin_id]
@@ -5511,6 +5567,7 @@ class DashboardServer:
             SESSION_COOKIE, create_session_token(uid),
             httponly=True, samesite='Lax', path='/',
             max_age=SESSION_TTL_SECONDS, secure=self._request_is_secure(request))
+        response.del_cookie(BOT_COOKIE, path='/')
         return response
 
     async def auth_me(self, request):
@@ -5522,7 +5579,179 @@ class DashboardServer:
     async def auth_logout(self, request):
         response = self._ok(authenticated=False)
         response.del_cookie(SESSION_COOKIE, path='/')
+        response.del_cookie(BOT_COOKIE, path='/')
         return response
+
+    # ---- bots registry / switcher (multi-bot) ----
+
+    def _requested_bot_id(self, request) -> str:
+        return str(request.headers.get('X-Bot-Id', '')
+                   or request.query.get('bot_id', '')
+                   or request.cookies.get(BOT_COOKIE, '') or '').strip()
+
+    async def _bot_accessible(self, record, account) -> bool:
+        if not await self._auth_required():
+            return True
+        if account is None:
+            return False
+        return self._bot_manager.is_accessible(record, account)
+
+    async def bots_list(self, request):
+        await self._bot_manager.ensure_primary_bot()
+        account = await self._current_account(request)
+        bots = []
+        for record in await self._bot_manager.list_records():
+            if await self._auth_required() and account is not None \
+                    and not self._bot_manager.is_accessible(record, account):
+                continue
+            runtime = self._bot_manager.runtimes.get(str(record.get('_id')))
+            bots.append(self._bot_manager.bot_view(record, runtime))
+        current = self._requested_bot_id(request) or PRIMARY_BOT_ID
+        if current not in {b['id'] for b in bots}:
+            current = PRIMARY_BOT_ID
+        return self._ok(bots=bots, current_bot_id=current)
+
+    async def bots_current(self, request):
+        await self._bot_manager.ensure_primary_bot()
+        current = self._requested_bot_id(request) or PRIMARY_BOT_ID
+        record = await self._bot_manager.get_record(current)
+        if record is None:
+            return self._fail('Bot not found', 404)
+        account = await self._current_account(request)
+        if not await self._bot_accessible(record, account):
+            return self._fail('Bot access denied', 403)
+        bot = self._bot_manager.bot_view(
+            record, self._bot_manager.runtimes.get(current))
+        return self._ok(bot_id=current, bot=bot)
+
+    async def bots_create(self, request):
+        body = await self._json(request)
+        token = str(body.get('token') or body.get('bot_token') or '').strip()
+        if not token:
+            return self._fail('Paste a BotFather token to create a bot')
+        account = await self._current_account(request)
+        if account is not None:
+            owner_id = str(account.get('_id') or '')
+        else:
+            admins = ([self.cfg.telegram.admin_id]
+                      if self.cfg.telegram.admin_id is not None else []) \
+                + list(self.cfg.telegram.admin_ids or [])
+            owner_id = str(admins[0]) if admins else 'operator'
+        try:
+            record = await self._bot_manager.create_bot(
+                owner_id, token, str(body.get('name') or ''))
+        except ValueError as exc:
+            return self._fail(str(exc))
+        bot_id = str(record.get('_id'))
+        response = self._ok(bot=self._bot_manager.bot_view(
+            record, self._bot_manager.runtimes.get(bot_id)))
+        response.set_cookie(BOT_COOKIE, bot_id, httponly=True, samesite='Lax',
+                            path='/', secure=self._request_is_secure(request))
+        return response
+
+    async def bots_switch(self, request):
+        await self._bot_manager.ensure_primary_bot()
+        body = await self._json(request)
+        bot_id = str(body.get('bot_id') or body.get('id') or '').strip()
+        record = await self._bot_manager.get_record(bot_id)
+        if record is None:
+            return self._fail('Bot not found', 404)
+        account = await self._current_account(request)
+        if not await self._bot_accessible(record, account):
+            return self._fail('Bot access denied', 403)
+        if bot_id != PRIMARY_BOT_ID \
+                and self._bot_manager.runtimes.get(bot_id) is None:
+            try:
+                await self._bot_manager.start_bot(record)
+            except Exception as exc:
+                return self._fail(f'Bot could not be started ({type(exc).__name__})', 502)
+            record = await self._bot_manager.get_record(bot_id) or record
+        response = self._ok(current_bot_id=bot_id, bot=self._bot_manager.bot_view(
+            record, self._bot_manager.runtimes.get(bot_id)))
+        response.set_cookie(BOT_COOKIE, bot_id, httponly=True, samesite='Lax',
+                            path='/', secure=self._request_is_secure(request))
+        return response
+
+    async def bots_start(self, request):
+        await self._bot_manager.ensure_primary_bot()
+        bot_id = str(request.match_info.get('bid') or '')
+        record = await self._bot_manager.get_record(bot_id)
+        if record is None:
+            return self._fail('Bot not found', 404)
+        account = await self._current_account(request)
+        if not await self._bot_accessible(record, account):
+            return self._fail('Bot access denied', 403)
+        try:
+            runtime = await self._bot_manager.start_bot(record)
+        except Exception as exc:
+            return self._fail(f'Bot could not be started ({type(exc).__name__})', 502)
+        return self._ok(bot=self._bot_manager.bot_view(record, runtime))
+
+    async def bots_stop(self, request):
+        await self._bot_manager.ensure_primary_bot()
+        bot_id = str(request.match_info.get('bid') or '')
+        record = await self._bot_manager.get_record(bot_id)
+        if record is None:
+            return self._fail('Bot not found', 404)
+        account = await self._current_account(request)
+        if not await self._bot_accessible(record, account):
+            return self._fail('Bot access denied', 403)
+        try:
+            await self._bot_manager.stop_bot(bot_id)
+        except ValueError as exc:
+            return self._fail(str(exc))
+        record = await self._bot_manager.get_record(bot_id) or record
+        return self._ok(bot=self._bot_manager.bot_view(record))
+
+    async def bots_delete(self, request):
+        await self._bot_manager.ensure_primary_bot()
+        bot_id = str(request.match_info.get('bid') or '')
+        record = await self._bot_manager.get_record(bot_id)
+        if record is None:
+            return self._fail('Bot not found', 404)
+        account = await self._current_account(request)
+        if not await self._bot_accessible(record, account):
+            return self._fail('Bot access denied', 403)
+        try:
+            await self._bot_manager.delete_bot(bot_id)
+        except ValueError as exc:
+            return self._fail(str(exc))
+        response = self._ok(deleted=True, bot_id=bot_id)
+        if self._requested_bot_id(request) == bot_id:
+            response.del_cookie(BOT_COOKIE, path='/')
+        return response
+
+    async def _resolve_bot_context(self, request):
+        '''Resolve + authorize the requested bot for this request and set
+        the contextvar handlers read through db/cfg/application properties.
+        Returns (context_token, error_response). Bot-management and auth
+        paths are excluded (they operate on the control database).'''
+        path = request.path
+        if path.startswith('/api/bots') or path in AUTH_PUBLIC_PATHS:
+            return None, None
+        requested = self._requested_bot_id(request)
+        if not requested:
+            return _current_bot_id.set(None), None
+        await self._bot_manager.ensure_primary_bot()
+        runtime = self._bot_manager.runtimes.get(requested)
+        record = runtime.record if runtime is not None \
+            else await self._bot_manager.get_record(requested)
+        if record is None:
+            return None, self._fail('Bot not found', 404)
+        if await self._auth_required():
+            account = await self._current_account(request)
+            if account is None:
+                return None, self._fail('Authentication required', 401)
+            if not self._bot_manager.is_accessible(record, account):
+                return None, self._fail('Bot access denied', 403)
+        if runtime is None and requested != PRIMARY_BOT_ID:
+            try:
+                runtime = await self._bot_manager.start_bot(record)
+            except Exception as exc:
+                logger.warning('Could not start bot %s on demand', requested, exc_info=True)
+                return None, self._fail(
+                    f'Bot could not be started ({type(exc).__name__})', 502)
+        return _current_bot_id.set(requested), None
 
     # ---- persona / behaviour / learning / personal chat ----
 
@@ -7894,7 +8123,7 @@ class DashboardServer:
             uptime_seconds=int(time.time() - self.started_at),
             health='ok' if await self.db.ping() else 'degraded',
             python_min_version='3.10',
-            dashboard_auth=False,   # direct access, no token
+            dashboard_auth=await self._auth_required(),
         )
 
     async def export(self, request):
@@ -7995,17 +8224,24 @@ class DashboardServer:
 
         def route(method, path, handler):
             async def wrapped(request):
+                ctx_token = None
                 try:
                     if path.startswith('/api/') \
                             and path not in AUTH_PUBLIC_PATHS \
                             and await self._auth_required() \
                             and await self._current_account(request) is None:
                         return self._fail('Authentication required', 401)
+                    ctx_token, bot_err = await self._resolve_bot_context(request)
+                    if bot_err is not None:
+                        return bot_err
                     return await handler(request)
                 except Exception as exc:
                     logger.error('Dashboard %s %s failed (%s)', method, path,
                                  type(exc).__name__)
                     return self._fail('Request failed', 500)
+                finally:
+                    if ctx_token is not None:
+                        _current_bot_id.reset(ctx_token)
             app.router.add_route(method, path, wrapped)
 
         for method, path, handler in [
@@ -8013,6 +8249,13 @@ class DashboardServer:
             ('POST', '/api/auth/telegram', self.auth_telegram),
             ('GET', '/api/auth/me', self.auth_me),
             ('POST', '/api/auth/logout', self.auth_logout),
+            ('GET', '/api/bots', self.bots_list),
+            ('POST', '/api/bots', self.bots_create),
+            ('POST', '/api/bots/switch', self.bots_switch),
+            ('GET', '/api/bots/current', self.bots_current),
+            ('POST', '/api/bots/{bid}/start', self.bots_start),
+            ('POST', '/api/bots/{bid}/stop', self.bots_stop),
+            ('DELETE', '/api/bots/{bid}', self.bots_delete),
             ('GET', '/api/status', self.status),
             ('GET', '/api/config', self.config),
             ('GET', '/api/users', self.users),

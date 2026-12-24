@@ -577,7 +577,8 @@ def build_application(cfg: AppConfig, db: Database,
                       watchdog: ConnectionWatchdog,
                       shared_bot_data: dict | None = None,
                       early_app: _EarlyApplication | None = None,
-                      dashboard: 'DashboardServer | None' = None) -> Application:
+                      dashboard: 'DashboardServer | None' = None,
+                      bot_manager=None) -> Application:
     '''Build a ready-to-poll Application. Called again on every reconnect, so
     everything bound to the event loop (HTTP clients, DB, MCP) is created here
     and torn down in post_shutdown.'''
@@ -686,7 +687,8 @@ def build_application(cfg: AppConfig, db: Database,
     if early_app is not None:
         early_app.bind(application)
     dashboard_server = dashboard or DashboardServer(
-        db, cfg, early_app if early_app is not None else application)
+        db, cfg, early_app if early_app is not None else application,
+        bot_manager=bot_manager)
     register_handlers(application)
     error_notifier = ErrorNotifier(cfg.telegram.admin_id, cfg.telegram.admin_ids)
     application.bot_data['error_notifier'] = error_notifier
@@ -723,6 +725,11 @@ def run() -> None:
     watchdog = ConnectionWatchdog(net)
     db = Database()
     attempt = 0
+    # Multi-bot manager: hosts the primary bot plus every additional bot
+    # created from the dashboard (own Application + own Mongo database).
+    from sirchatalot.multi_bot import BotManager
+
+    bot_manager = BotManager(db, cfg, None, db)
 
     # --- Early dashboard (same event loop as the bot) ---------------
     # Render's deploy health check requires the port to be listening
@@ -757,7 +764,7 @@ def run() -> None:
         watchdog._task = None
 
         early_app = _EarlyApplication(early_bot_data)
-        early_dashboard = DashboardServer(db, cfg, early_app)
+        early_dashboard = DashboardServer(db, cfg, early_app, bot_manager=bot_manager)
         try:
             current_loop.run_until_complete(early_dashboard.start())
         except Exception:
@@ -773,6 +780,7 @@ def run() -> None:
             # for polling or the watchdog.
             net = cfg.telegram.network
             watchdog.net = net
+            bot_manager.register_primary(cfg, db, early_app)
         except Exception:
             logger.exception('Could not load saved startup settings from MongoDB')
             try:
@@ -812,11 +820,22 @@ def run() -> None:
             application = build_application(cfg, db, watchdog,
                                             shared_bot_data=early_bot_data,
                                             early_app=early_app,
-                                            dashboard=early_dashboard)
+                                            dashboard=early_dashboard,
+                                            bot_manager=bot_manager)
         except Exception:
             logger.exception('Could not build the application')
             print('Could not build the application, see the log', file=sys.stderr)
             sys.exit(1)
+
+        # Multi-bot: register the real primary Application, seed its
+        # registry record (existing bot migration), and restore any
+        # additional active bots on the same loop.
+        try:
+            bot_manager.register_primary(cfg, db, application)
+            current_loop.run_until_complete(bot_manager.ensure_primary_bot())
+            current_loop.run_until_complete(bot_manager.restore_active_bots())
+        except Exception:
+            logger.debug('Multi-bot startup restore failed; primary bot continues', exc_info=True)
 
         started = time.monotonic()
         try:

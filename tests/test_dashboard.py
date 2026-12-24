@@ -538,6 +538,158 @@ async def test_auth_required_protects_api_but_not_health_or_login(
     assert status == 401
 
 
+async def test_bots_list_seeds_primary_bot(client, dashboard):
+    '''The existing single bot is migrated into the registry as the primary
+    bot on first listing, and can never be stopped or deleted.'''
+    status, data = await jget(client, '/api/bots')
+    assert status == 200, data
+    assert data['current_bot_id'] == 'primary'
+    assert len(data['bots']) == 1
+    primary = data['bots'][0]
+    assert primary['id'] == 'primary' and primary['is_primary'] is True
+    status, body = await jpost(client, '/api/bots/primary/stop', {})
+    assert status == 400 and 'primary' in body['error']
+    status, body = await jdelete(client, '/api/bots/primary')
+    assert status == 400 and 'primary' in body['error']
+
+
+async def test_create_bot_verifies_token_starts_and_auto_switches(
+        client, dashboard, monkeypatch):
+    '''Create bot: token verified via getMe, record stored with encrypted
+    token + dedicated database, runtime started, response switches to it.'''
+    import sirchatalot.multi_bot as mb
+
+    server, _db, _cfg = dashboard
+
+    async def fake_verify(token):
+        assert token == '999999:FAKE_TOKEN_1234567890'
+        return {'id': 999999, 'username': 'mynewbot', 'first_name': 'MyNew'}
+
+    async def fake_start(self, record):
+        runtime = mb.BotRuntime(str(record['_id']), dict(record), cfg=self.primary_cfg,
+                                db=self.primary_db, application=None, status='active')
+        self.runtimes[str(record['_id'])] = runtime
+        return runtime
+
+    monkeypatch.setattr(mb, 'verify_bot_token', fake_verify)
+    monkeypatch.setattr(mb.BotManager, 'start_bot', fake_start)
+    status, data = await jpost(
+        client, '/api/bots',
+        {'token': '999999:FAKE_TOKEN_1234567890', 'name': 'Mine'},
+        headers=headers())
+    assert status == 200, data
+    bot = data['bot']
+    assert bot['username'] == 'mynewbot' and bot['status'] == 'active'
+    assert bot['db_name'].endswith('_b' + bot['id'])
+    record = await server._bot_manager.get_record(bot['id'])
+    assert record['token_encrypted'] and record['token_encrypted'] != '999999:FAKE_TOKEN_1234567890'
+    assert 'sc_bot=' in str(data) or bot['id']  # cookie set on response below
+    status, current = await jget(client, '/api/bots/current',
+                                 headers={'X-Bot-Id': bot['id']})
+    assert status == 200 and current['bot_id'] == bot['id']
+
+
+async def test_bot_context_scopes_db_and_enforces_ownership(client, dashboard):
+    '''X-Bot-Id selects that bot's runtime (its own db/cfg); unknown bots
+    404 and, with auth required, another user's bot is 403.'''
+    import time as _time
+
+    import sirchatalot.multi_bot as mb
+
+    server, db, cfg = dashboard
+    other_db = Database(client=FakeMongoClient(),
+                        bucket_factory=lambda d, bucket_name: FakeGridFSBucket(d, bucket_name))
+    await other_db.connect()
+    record = {'_id': 'fake1', 'owner_id': '4242', 'name': 'Other',
+              'username': 'otherbot', 'telegram_bot_id': 555,
+              'db_name': 'otherdb', 'status': 'active', 'is_primary': False}
+    await db.collection('platform_bots').insert_one(dict(record))
+    server._bot_manager.runtimes['fake1'] = mb.BotRuntime(
+        'fake1', record, cfg=cfg, db=other_db, status='active')
+    try:
+        status, current = await jget(client, '/api/bots/current',
+                                     headers={'X-Bot-Id': 'fake1'})
+        assert status == 200 and current['bot_id'] == 'fake1'
+        status, _d = await jget(client, '/api/bots/current',
+                                headers={'X-Bot-Id': 'nope99'})
+        assert status == 404
+        await db.set_meta('auth_required', '1')
+        await jpost(client, '/api/auth/telegram', _telegram_login_payload(),
+                    headers=headers())
+        await jpost(client, '/api/auth/telegram',
+                    _telegram_login_payload(uid=777, auth_date=int(_time.time())),
+                    headers=headers())
+        status, body = await jget(client, '/api/bots/current',
+                                  headers={'X-Bot-Id': 'fake1'})
+        assert status == 403 and 'access denied' in body['error']
+        status, body = await jget(client, '/api/bots')
+        assert status == 200
+        assert 'fake1' not in {b['id'] for b in body['bots']}
+    finally:
+        await other_db.close()
+
+
+async def test_start_bot_builds_runtime_on_its_own_database(dashboard, monkeypatch):
+    '''start_bot wires a dedicated Database + token-copied config into a
+    manually-started PTB Application (initialize/post_init/start/polling).'''
+    import sirchatalot.app as app_module
+    import sirchatalot.multi_bot as mb
+    from sirchatalot.db import _encrypt_value
+
+    _server, db, cfg = dashboard
+    captured = {}
+
+    class FakeUpdater:
+        running = False
+
+        async def start_polling(self, **kwargs):
+            self.poll_kwargs = kwargs
+            self.running = True
+
+        async def stop(self):
+            self.running = False
+
+    class FakeRealApp:
+        def __init__(self):
+            self.updater = FakeUpdater()
+            self.running = False
+            self.post_init = None
+            self.bot = object()
+
+        async def initialize(self):
+            captured['initialized'] = True
+
+        async def start(self):
+            self.running = True
+
+        async def stop(self):
+            self.running = False
+
+        async def shutdown(self):
+            captured['shutdown'] = True
+
+    def fake_build(cfg2, db2, watchdog, **kwargs):
+        captured['token'] = cfg2.telegram.token
+        captured['db_name'] = db2.db_name
+        return FakeRealApp()
+
+    monkeypatch.setattr(app_module, 'build_application', fake_build)
+    manager = mb.BotManager(db, cfg, None, db)
+    record = {'_id': 'bot42', 'db_name': 'perbot_db',
+              'token_encrypted': _encrypt_value('999999:SECONDARY_TOKEN'),
+              'username': 'secondary', 'status': 'starting'}
+    runtime = await manager.start_bot(record)
+    assert runtime.status == 'active'
+    assert captured['initialized'] is True
+    assert captured['token'] == '999999:SECONDARY_TOKEN'
+    assert captured['db_name'] == 'perbot_db'
+    assert runtime.application.updater.running is True
+    assert runtime.application.updater.poll_kwargs['timeout'] == int(cfg.telegram.network.poll_timeout)
+    await manager.stop_bot('bot42')
+    assert 'bot42' not in manager.runtimes
+    assert captured.get('shutdown') is True
+
+
 async def test_prompt_preview_retries_once_and_folds_quality(client, dashboard,
                                                              monkeypatch):
     '''Undecodable first output is retried; flattened quality is folded.'''

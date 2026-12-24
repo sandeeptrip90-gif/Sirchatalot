@@ -998,6 +998,15 @@ body{overflow:hidden}
 </style>
 </head>
 <body>
+<div id="botModal" style="display:none;position:fixed;inset:0;z-index:9998;background:rgba(5,3,12,.72);align-items:center;justify-content:center;padding:20px">
+  <div style="max-width:440px;width:100%;background:#17102a;border:1px solid rgba(255,255,255,.1);border-radius:20px;padding:24px">
+    <div style="font-size:17px;font-weight:800;color:#fff;margin-bottom:6px">Create a new bot</div>
+    <p style="color:#c4b5fd;font-size:12px;line-height:1.55;margin:0 0 14px">BotFather se naya bot banao (<code>/newbot</code>), uska token yahan paste karo. Bot turant live start hoga aur uska data alag database mein rahega.</p>
+    <div class="field"><label>Name (optional)</label><input id="newBotName" placeholder="My Telegram bot"></div>
+    <div class="field"><label>BotFather token</label><input id="newBotToken" type="password" autocomplete="off" placeholder="123456:ABC-DEF..."></div>
+    <div class="row" style="margin-top:14px"><button class="btn sm ghost" data-act="bot-modal-close">Cancel</button><button class="btn primary sm" data-act="bot-create" style="flex:1">Create bot</button></div>
+  </div>
+</div>
 <div id="loginOverlay" style="display:none;position:fixed;inset:0;z-index:9999;background:#0b0714;align-items:center;justify-content:center;padding:20px">
   <div style="max-width:400px;width:100%;text-align:center;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:20px;padding:34px 26px">
     <div style="font-size:22px;font-weight:800;color:#fff;margin-bottom:6px">SirChatalot</div>
@@ -1079,6 +1088,11 @@ body{overflow:hidden}
     <div class="bot-chip">
       <span class="pulse"></span>
       <div style="min-width:0"><b id="botState">Bot online</b><small id="botHandle">Connecting…</small></div>
+    </div>
+    <div class="bot-chip" id="botSwitcherWrap" style="display:none;margin-top:8px;flex-direction:column;align-items:stretch;gap:6px">
+      <label for="botSwitcher" style="font-size:10px;letter-spacing:.08em;color:#a5b4fc">CURRENT BOT</label>
+      <select id="botSwitcher" style="width:100%;background:rgba(255,255,255,.06);color:#fff;border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:8px;font-size:12px"></select>
+      <button class="btn sm soft wide" data-act="bot-new">+ New bot</button>
     </div>
     <div class="bot-chip" id="userChip" style="display:none;margin-top:8px">
       <span class="pulse" style="background:#8b5cf6"></span>
@@ -1216,6 +1230,44 @@ async function showLoginOverlay(cfg){
 async function logoutUser(){
   try{await post('/api/auth/logout',{});}catch(e){}
   location.reload();
+}
+/* ---------- multi-bot switcher ---------- */
+function syncBotSwitcher(){
+  const wrap=$('#botSwitcherWrap'),sel=$('#botSwitcher');
+  if(!wrap||!sel)return;
+  const bots=state.bots||[];
+  wrap.style.display=bots.length?'':'none';
+  sel.innerHTML=bots.map(b=>`<option value="${esc(b.id)}" ${b.id===state.currentBotId?'selected':''}>${esc(b.username?('@'+b.username):(b.name||b.id))}${b.is_primary?' (primary)':''} · ${esc(b.status||'stopped')}</option>`).join('');
+}
+async function loadBots(){
+  try{
+    const d=await api('/api/bots');
+    state.bots=d.bots||[];
+    state.currentBotId=d.current_bot_id||'primary';
+    syncBotSwitcher();
+  }catch(e){state.bots=[];syncBotSwitcher();}
+}
+async function switchBot(botId){
+  try{await post('/api/bots/switch',{bot_id:botId});location.reload();}
+  catch(e){toast(e.message,true);loadBots();}
+}
+function openBotModal(){
+  const m=$('#botModal');if(m)m.style.display='flex';
+  setTimeout(()=>$('#newBotToken')?.focus(),60);
+}
+function closeBotModal(){
+  const m=$('#botModal');if(m)m.style.display='none';
+}
+async function createBot(){
+  const token=($('#newBotToken')?.value||'').trim();
+  const name=($('#newBotName')?.value||'').trim();
+  if(!token)return toast('BotFather token paste karo pehle',true);
+  try{
+    const d=await post('/api/bots',{token,name});
+    closeBotModal();
+    toast('Bot created: '+(d.bot?.username?('@'+d.bot.username):'live'));
+    location.reload();
+  }catch(e){toast(e.message,true);}
 }
 async function bootAuth(){
   let cfg={};
@@ -4840,6 +4892,9 @@ async function handleAction(act,el){
     case 'refresh':return refreshAll();
     case 'logout':return logoutUser();
     case 'show-login':return showLoginOverlay();
+    case 'bot-new':return openBotModal();
+    case 'bot-modal-close':return closeBotModal();
+    case 'bot-create':return createBot();
     case 'drawer-close':return closeDrawer();
     case 'sessions-toggle':state.sessionsOpen=!state.sessionsOpen;renderSessionsPanel();if(state.sessionsOpen)loadSessions();return;
     case 'tools-toggle':state.toolsOpen=!state.toolsOpen;syncToolsPop();if(state.toolsOpen)loadToolToggles();return;
@@ -5232,6 +5287,7 @@ document.addEventListener('change',async e=>{
   }
   if(t.matches('[data-sch-group]')){if(t.checked)state.schGroups.add(t.dataset.schGroup);else state.schGroups.delete(t.dataset.schGroup);return}
   if(t.id==='audShowRemoved'){state.showRemovedGroups=t.checked;renderAudList();return}
+  if(t.id==='botSwitcher'){switchBot(t.value);return}
   if(t.matches('[data-feature]')){
     try{await post('/api/features',{[t.dataset.feature]:t.checked});toast('Feature updated')}catch(err){toast(err.message,true);t.checked=!t.checked}return;
   }
@@ -5294,6 +5350,7 @@ syncNavFade();
 (async function boot(){
   try{
     if(!await bootAuth())return;
+    await loadBots();
     await loadCore();
     route();
     syncNavFade();

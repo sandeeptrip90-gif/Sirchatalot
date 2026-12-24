@@ -5349,6 +5349,9 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert '/api/auth/telegram' in html
     assert 'id="loginOverlay"' in html
     assert 'data-act="show-login"' in html
+    assert 'id="botSwitcher"' in html
+    assert '/api/bots/switch' in html
+    assert 'id="newBotToken"' in html
     assert '{describe_prompt:givenPrompt}' in html
     assert "{describe_prompt:''}" in html
     assert 'Update</button>' in html

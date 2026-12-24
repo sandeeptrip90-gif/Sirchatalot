@@ -4964,6 +4964,26 @@ class DashboardServer:
             self._payment_active_mode = ''
             self._payment_task = None
         running = self._payment_running
+        # Show exactly where Start batch/continuous will deliver, so an
+        # admin-DM target is never mistaken for a group (or vice versa).
+        target_display = ''
+        try:
+            resolved = self._resolve_payment_target(config)
+        except ValueError:
+            resolved = None
+        if resolved is not None:
+            target_display = str(resolved)
+            try:
+                from sirchatalot.groups import GroupStore
+                for grp in await GroupStore(self.db).list_groups():
+                    if str(grp.get('chat_id') or grp.get('_id')) == str(resolved):
+                        title = str(grp.get('title') or '').strip()
+                        if title:
+                            target_display = f'{title} ({resolved})'
+                        break
+            except Exception:
+                logger.debug('Could not resolve payment target title',
+                             exc_info=True)
         return {
             'config': config,
             'templates': templates,
@@ -4974,6 +4994,7 @@ class DashboardServer:
                 or bool(s.get('payment_screenshot'))
             ],
             'default_target': self._default_payment_target(),
+            'target_display': target_display,
             'presets': [
                 {'label': '₹1k–10k', 'min': 1000, 'max': 10000},
                 {'label': '₹5k–50k', 'min': 5000, 'max': 50000},

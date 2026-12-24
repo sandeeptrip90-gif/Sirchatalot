@@ -4690,6 +4690,12 @@ async function saveTelegram(quiet=false){
   state.telegram=await api('/api/telegram');if(!quiet){toast('Admin settings saved');renderSettings();}
 }
 /* ---------- Payment Screenshot ---------- */
+function payBatchText(st){
+  const n=num(st.template_count),limit=num(st.batch_limit);
+  if(!limit)return 'All '+n+' templates';
+  const eff=Math.min(limit,n);
+  return eff<n?('Max '+limit+' image(s)'):(n+' image(s) — limit '+limit+', only '+n+' templates');
+}
 function syncPaymentStatus(d){
   const st=d.status||{},cfg=d.config||{};
   const live=$('#payLiveText'),pill=$('#payLivePill');
@@ -4700,7 +4706,8 @@ function syncPaymentStatus(d){
   set('payModeText',st.mode||cfg.sending_mode||'batch');
   set('payDelayText',num(st.delay)+'s');
   set('payTemplateCount',num(st.template_count));
-  set('payBatchText',st.batch_limit?('Max '+num(st.batch_limit)+' image(s)'):'All '+num(st.template_count)+' templates');
+  set('payBatchText',payBatchText(st));
+  const tgt=$('#payTargetText');if(tgt)tgt.textContent=(d.target_display||'—');
   set('paySentCount',num(st.sent));
   set('payErrorCount',num(st.errors));
   const err=$('#payLastError');if(err)err.textContent=st.last_error||'';
@@ -4782,7 +4789,8 @@ async function renderPayment(){
         <div class="kv"><b>Mode</b><span id="payModeText">${esc(st.mode||cfg.sending_mode||'batch')}</span></div>
         <div class="kv"><b>Delay</b><span id="payDelayText">${num(st.delay)}s</span></div>
         <div class="kv"><b>Templates</b><span id="payTemplateCount">${num(st.template_count)}</span></div>
-        <div class="kv"><b>Per batch</b><span id="payBatchText">${st.batch_limit?('Max '+num(st.batch_limit)+' image(s)'):'All '+num(st.template_count)+' templates'}</span></div>
+        <div class="kv"><b>Per batch</b><span id="payBatchText">${payBatchText(st)}</span></div>
+        <div class="kv"><b>Target</b><span id="payTargetText">${esc(d.target_display||'—')}</span></div>
         <div class="kv"><b>Sent this run</b><span id="paySentCount">${num(st.sent)}</span></div>
         <div class="kv"><b>Errors</b><span id="payErrorCount">${num(st.errors)}</span></div>
         <div class="hint" id="payLastError" style="color:#fda4af;margin-top:6px">${esc(st.last_error||'')}</div>
@@ -4797,7 +4805,7 @@ async function renderPayment(){
           <button class="btn danger" data-act="pay-stop">${icon('i-mute')}Stop sending</button>
           <button class="btn ghost" data-act="pay-refresh">${icon('i-refresh')}Refresh status</button>
         </div>
-        <div class="hint" style="margin-top:9px">Start batch sends up to the per-batch image limit (Configuration → Images per batch; 0 = every template) as grouped albums of max 10. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. Target chat comes from Configuration${d.default_target?` (default admin: <b>${esc(d.default_target)}</b>)`:''}.</div>
+        <div class="hint" style="margin-top:9px">Start batch sends up to the per-batch image limit (Configuration → Images per batch; 0 = every template) as grouped albums of max 10. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. Target chat is the Target shown above (Configuration → Target chat ID; unsaved field values are used too)${d.default_target?` — default admin: <b>${esc(d.default_target)}</b>`:''}.</div>
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Use the existing Broadcast and scheduled-post systems</p></div></div>
@@ -5006,7 +5014,8 @@ async function paySend(template){
 }
 async function payStart(mode){
   try{
-    const r=await post('/api/payment-screenshot/start',{mode});
+    const chatId=($('#payTargetChat')?.value||'').trim();
+    const r=await post('/api/payment-screenshot/start',{mode,chat_id:chatId||undefined});
     state.pay=state.pay||{};state.pay.data=r;
     toast('Started '+mode+' sending');
     await renderPayment();

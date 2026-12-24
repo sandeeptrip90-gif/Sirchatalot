@@ -253,6 +253,12 @@ class IndianDataGenerator:
     def format_datetime_indian(self, dt: datetime | None = None,
                                style: str = 'gpay') -> str:
         dt = dt or self.generate_datetime()
+        if style == 'slice':
+            # Reference style: `16 Apr '26, 11:00 pm`
+            hour12 = dt.hour % 12 or 12
+            ampm = 'am' if dt.hour < 12 else 'pm'
+            return (f"{dt.day} {dt.strftime('%b')} '{dt.strftime('%y')}, "
+                    f'{hour12}:{dt.minute:02d} {ampm}')
         formats = {
             'gpay': '%d %b %Y, %I:%M %p',
             'gpay_dark': '%B %d, %Y %I:%M %p',

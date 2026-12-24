@@ -4968,6 +4968,11 @@ class DashboardServer:
             'config': config,
             'templates': templates,
             'overlay': await svc.overlay_public(),
+            'payment_schedules': [
+                s for s in await self.db.list_scheduled()
+                if str(s.get('kind') or '').casefold() == 'payment_screenshot'
+                or bool(s.get('payment_screenshot'))
+            ],
             'default_target': self._default_payment_target(),
             'presets': [
                 {'label': '₹1k–10k', 'min': 1000, 'max': 10000},
@@ -6894,6 +6899,45 @@ class DashboardServer:
         if not 0 <= delete_after <= 86400:
             return None, '', '', self._fail(
                 'delete_after_seconds must be between 0 and 86400')
+        payment_payload = (bool(body.get('payment_screenshot'))
+                           or str(body.get('kind') or '').casefold()
+                           == 'payment_screenshot')
+        if payment_payload:
+            payment_template = str(body.get('payment_template') or '').strip()
+            if bool(body.get('payment_batch')) \
+                    or payment_template.casefold() == 'all':
+                return None, '', '', self._fail(
+                    'Broadcast now sends one receipt at a time — choose a '
+                    'template or Random (the All templates album is for '
+                    'schedules).')
+            if payment_template.casefold() == 'random':
+                payment_template = ''
+            svc = self._pay_screenshot_service()
+            if payment_template:
+                known = {str(m.get('id')) for m in svc.templates()}
+                if payment_template not in known:
+                    return None, '', '', self._fail(
+                        'Payment screenshot template not found', 404)
+            try:
+                result = await svc.generate(payment_template or None)
+            except Exception as exc:
+                logger.warning('Payment screenshot broadcast generation failed '
+                               '(%s)', type(exc).__name__)
+                return None, '', '', self._fail(
+                    str(exc) or 'Could not generate payment screenshot')
+            stream = BytesIO(result['jpeg'])
+            stream.name = 'payment-screenshot.jpg'
+            text = str(body.get('text') or '').strip() or result['caption']
+            return {
+                'actor_id': actor, 'kind': 'photo', 'text': text,
+                'buttons': BroadcastService.clean_inline_buttons(
+                    body.get('buttons')),
+                'group_ids': body.get('group_ids'),
+                'user_ids': body.get('user_ids'),
+                'all_users': bool(body.get('all_users')),
+                'media': stream, 'delete_after_seconds': delete_after,
+                'audience': str(body.get('audience') or 'all'),
+            }, '', '', None
         media = body.get('media')
         image_token = str(body.get('image_token') or '')
         if image_token:
@@ -7324,16 +7368,41 @@ class DashboardServer:
         body = await self._json(request)
         text = str(body.get('text') or '').strip()
         ai_prompt_early = str(body.get('ai_prompt') or '').strip()
+        kind = str(body.get('kind') or 'text').casefold()
+        payment_schedule = (kind == 'payment_screenshot'
+                            or bool(body.get('payment_screenshot')))
         template_id = str(body.get('template_id') or '').strip()[:64]
         template_doc = None
-        if template_id:
+        if template_id and not payment_schedule:
             template_doc = await self._templates_coll().find_one(
                 {'_id': template_id})
             if not template_doc:
                 return self._fail('Template not found', 404)
             if not text:
                 text = str(template_doc.get('text') or '').strip()
-        if not text and not ai_prompt_early:
+        payment_template = ''
+        payment_template_name = ''
+        payment_batch = False
+        if payment_schedule:
+            requested = str(body.get('payment_template') or '').strip()
+            requested_batch = bool(body.get('payment_batch'))
+            if requested_batch or requested.casefold() == 'all':
+                payment_template = ''
+                payment_template_name = 'All templates'
+                payment_batch = True
+            elif requested.casefold() in ('', 'random'):
+                payment_template = ''
+                payment_template_name = 'Random receipt'
+            else:
+                meta = next(
+                    (m for m in self._pay_screenshot_service().templates()
+                     if str(m.get('id')) == requested), None)
+                if meta is None:
+                    return self._fail('Payment screenshot template not found', 404)
+                payment_template = requested
+                payment_template_name = str(meta.get('label') or requested)
+            kind = 'payment_screenshot'
+        if not payment_schedule and not text and not ai_prompt_early:
             return self._fail('Message text is required')
         # Inline buttons: explicit body buttons win; otherwise snapshot the
         # template's buttons so the schedule is stable if the template is
@@ -7349,8 +7418,7 @@ class DashboardServer:
             return self._fail('hour and minute must be numbers')
         if not 0 <= hour <= 23 or not 0 <= minute <= 59:
             return self._fail('Invalid hour or minute')
-        kind = str(body.get('kind') or 'text').casefold()
-        if kind not in MEDIA_METHODS:
+        if not payment_schedule and kind not in MEDIA_METHODS:
             return self._fail('Unsupported media type')
         run_date = str(body.get('date') or '').strip()
         if run_date:
@@ -7378,15 +7446,20 @@ class DashboardServer:
             'date': run_date,
             # Template schedules carry their own kind/media resolution in
             # ScheduleService; plain schedules keep the submitted kind.
-            'kind': (str(template_doc.get('kind') or 'photo').casefold()
-                     if template_doc and (template_doc.get('media_data')
-                                          or template_doc.get('media_key'))
-                     else kind),
+            'kind': ('payment_screenshot' if payment_schedule else
+                     (str(template_doc.get('kind') or 'photo').casefold()
+                      if template_doc and (template_doc.get('media_data')
+                                           or template_doc.get('media_key'))
+                      else kind)),
             'template_id': template_id,
             'template_name': str(template_doc.get('name') or '')[:120]
             if template_doc else '',
             'template_kind': str(template_doc.get('kind') or '')
             if template_doc else '',
+            'payment_template': payment_template,
+            'payment_template_name': payment_template_name,
+            'payment_batch': payment_batch,
+            'payment_ai_prompt': str(body.get('payment_ai_prompt') or '').strip()[:500],
             'media': str(body.get('media') or ''),
             'media_file_id': str(body.get('media_file_id') or ''),
             'delete_after_seconds': delete_after,

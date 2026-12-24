@@ -826,6 +826,139 @@ async def test_broadcast_all_users_union_and_audience(api, db):
     assert len(api.moderation_calls) == before
 
 
+async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
+    '''Payment receipts reuse BroadcastService and ScheduleService: fresh JPEG
+    per send, captions editable or AI-written, album batch, and one-time
+    schedule disabling.'''
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from sirchatalot.broadcasts import ScheduleService
+    from sirchatalot.groups import GroupStore
+    from sirchatalot.payment_screenshot import PaymentScreenshotService
+
+    gen_calls = []
+
+    async def fake_generate(self, template_id=None, config=None):
+        gen_calls.append(template_id)
+        return {
+            'jpeg': b'\xff\xd8\xff\xd9',
+            'image': 'data:image/jpeg;base64,/9j/2Q==',
+            'caption': f'default caption {template_id}',
+            'transaction': {'receiver_name': 'Test'},
+            'template': {'id': template_id or 'random', 'label': 'Test'},
+        }
+
+    monkeypatch.setattr(PaymentScreenshotService, 'generate', fake_generate)
+    photos = []
+
+    async def fake_send_photo(self, **kwargs):
+        photos.append(kwargs)
+        return SimpleNamespace(message_id=5)
+
+    monkeypatch.setattr(type(api.fake_bot), 'send_photo', fake_send_photo)
+
+    await api.post('/api/groups', json={'chat_id': '-100', 'title': 'A'})
+
+    sent = await (await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'kind': 'payment_screenshot',
+        'payment_screenshot': True, 'payment_template': '',
+        'text': 'Edited receipt caption', 'group_ids': ['-100'],
+        'audience': 'groups'})).json()
+    assert sent['ok'] is True and sent['sent'] == 1 and sent['failed'] == 0
+    assert len(photos) == 1 and photos[0]['chat_id'] == -100
+    assert photos[0]['caption'] == 'Edited receipt caption'
+    assert gen_calls == [None]
+    history = (await (await api.get('/api/broadcasts')).json())['history']
+    assert any(h['kind'] == 'photo' and h['text'] == 'Edited receipt caption'
+               for h in history)
+
+    # Broadcast now rejects album batches and unknown templates cleanly.
+    batch = await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'payment_screenshot': True,
+        'payment_template': 'all', 'group_ids': ['-100']})
+    assert batch.status == 400
+    unknown = await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'payment_screenshot': True,
+        'payment_template': 'missing', 'group_ids': ['-100']})
+    assert unknown.status == 404
+
+    # Schedule validation and payment-state listing.
+    bad = await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'kind': 'payment_screenshot',
+        'payment_template': 'missing', 'group_ids': ['-100']})
+    assert bad.status == 404
+    saved = await (await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'date': '2026-11-26',
+        'timezone': 'Asia/Kolkata', 'kind': 'payment_screenshot',
+        'payment_screenshot': True, 'payment_template': '',
+        'payment_batch': False, 'text': 'Schedule edited caption',
+        'payment_ai_prompt': '', 'group_ids': ['-100'],
+        'verified_only': False, 'notify_admin': True})).json()
+    entry = saved['schedule']
+    assert entry['kind'] == 'payment_screenshot'
+    assert entry['payment_template_name'] == 'Random receipt'
+    state = await (await api.get('/api/payment-screenshot')).json()
+    assert any(s['id'] == entry['id'] for s in state['payment_schedules'])
+
+    class Bot:
+        def __init__(self):
+            self.photos = []
+            self.messages = []
+            self.albums = []
+
+        async def send_photo(self, **kwargs):
+            self.photos.append(kwargs)
+            return SimpleNamespace(message_id=5)
+
+        async def send_message(self, **kwargs):
+            self.messages.append(kwargs)
+            return SimpleNamespace(message_id=6)
+
+        async def send_media_group(self, chat_id, media, **kwargs):
+            self.albums.append((chat_id, media))
+            return [SimpleNamespace(message_id=i + 20)
+                    for i in range(len(media))]
+
+    bot = Bot()
+    service = ScheduleService(db, GroupStore(db), bot, admin_id=999)
+    await service.tick(datetime(2026, 11, 26, 4, 0, tzinfo=timezone.utc))
+    assert len(bot.photos) == 1
+    assert bot.photos[0]['chat_id'] == -100
+    assert bot.photos[0]['caption'] == 'Schedule edited caption'
+    assert any(m.get('chat_id') == 999 for m in bot.messages)
+    remaining = await db.list_scheduled()
+    assert next(s for s in remaining
+                if s['id'] == entry['id'])['enabled'] is False
+
+    # Batch schedule sends every template as one album per group.
+    album_saved = await (await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'date': '2026-11-27',
+        'timezone': 'Asia/Kolkata', 'kind': 'payment_screenshot',
+        'payment_template': 'all', 'payment_batch': True,
+        'text': 'Album caption', 'group_ids': ['-100'],
+        'verified_only': False})).json()
+    assert album_saved['schedule']['payment_batch'] is True
+    await service.tick(datetime(2026, 11, 27, 4, 0, tzinfo=timezone.utc))
+    assert len(bot.albums) == 1
+    album_chat, album_media = bot.albums[0]
+    assert album_chat == -100 and len(album_media) >= 2
+    assert album_media[0].caption == 'Album caption'
+
+    # AI caption prompt is resolved at send time using the model engine.
+    await (await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'date': '2026-11-28',
+        'timezone': 'Asia/Kolkata', 'kind': 'payment_screenshot',
+        'payment_template': '', 'text': 'fallback caption',
+        'payment_ai_prompt': 'Payment received for order 42',
+        'group_ids': ['-100'], 'verified_only': False})).json()
+    engine = _FakeLearningEngine(['AI written receipt caption'])
+    ai_service = ScheduleService(db, GroupStore(db), bot, admin_id=999,
+                                 engine=engine)
+    await ai_service.tick(datetime(2026, 11, 28, 4, 0, tzinfo=timezone.utc))
+    assert bot.photos[-1]['caption'] == 'AI written receipt caption'
+
+
 async def test_schedule_crud_and_delivery(api, db):
     await api.post('/api/groups', json={'chat_id': '-100', 'title': 'A'})
     saved = await (await api.post('/api/schedule', json={

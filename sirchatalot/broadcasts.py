@@ -391,6 +391,7 @@ class ScheduleService:
         # (see DashboardServer.broadcast_templates). When None, template
         # entries simply send as plain text.
         self._templates_coll = templates_coll
+        self._payment_svc = None
 
     def start(self):
         if self._task is None:
@@ -427,6 +428,118 @@ class ScheduleService:
         except Exception:
             logger.debug('Could not auto-delete scheduled message %s in %s',
                          message_id, chat_id, exc_info=True)
+
+    def _payment_service(self):
+        service = getattr(self, '_payment_svc', None)
+        if service is None or getattr(service, 'db', None) is not self.db:
+            from sirchatalot.payment_screenshot import PaymentScreenshotService
+            service = PaymentScreenshotService(self.db)
+            self._payment_svc = service
+        return service
+
+    async def _send_payment_entry(self, entry: dict, targets: list[str]) -> int:
+        '''Generate and send payment receipt screenshot(s) to each target.
+
+        A single-template entry sends one fresh receipt per group; batch mode
+        (or payment_template='all') sends every design as a Telegram album
+        (split into groups of 10) per target.'''
+        from telegram import InputFile, InputMediaPhoto
+        svc = self._payment_service()
+        try:
+            cfg = await svc.get_config()
+        except Exception:
+            logger.debug('Could not load payment screenshot config', exc_info=True)
+            cfg = None
+        templates = list(svc.templates() or [])
+        if not templates:
+            logger.warning('No payment screenshot templates available for schedule')
+            return 0
+        template_id = str(entry.get('payment_template') or '').strip()
+        batch = bool(entry.get('payment_batch')) or template_id.casefold() == 'all'
+        if template_id.casefold() in ('', 'random', 'all'):
+            template_id = ''
+        caption_override = str(entry.get('text') or '').strip()
+        ai_prompt = str(entry.get('payment_ai_prompt') or '').strip()
+        if ai_prompt:
+            try:
+                generated_caption = await self._generate_text(ai_prompt)
+            except Exception:
+                logger.debug('AI caption generation failed for payment schedule',
+                             exc_info=True)
+                generated_caption = None
+            if generated_caption:
+                caption_override = str(generated_caption).strip()[:1024]
+        delete_after = float(entry.get('delete_after_seconds') or 0)
+        entry_sent = 0
+        paced = False
+        for chat_id in targets:
+            try:
+                settings = await self.groups.effective_settings(chat_id)
+                if settings.get('bot_muted'):
+                    continue
+                if paced:
+                    await _broadcast_jitter_sleep()
+                paced = True
+                if batch:
+                    order = list(templates)
+                    random.shuffle(order)
+                    for start in range(0, len(order), 10):
+                        chunk = order[start:start + 10]
+                        results = []
+                        for meta in chunk:
+                            try:
+                                results.append(await svc.generate(
+                                    meta['id'], config=cfg))
+                            except Exception:
+                                logger.debug('Could not generate payment screenshot %s',
+                                             meta.get('id'), exc_info=True)
+                        if not results:
+                            continue
+                        messages = []
+                        if len(results) == 1:
+                            result = results[0]
+                            caption = caption_override or result['caption']
+                            message = await self.bot.send_photo(
+                                chat_id=int(chat_id),
+                                photo=InputFile(BytesIO(result['jpeg']),
+                                                filename='payment-screenshot.jpg'),
+                                caption=caption[:1024], **SEND_TIMEOUTS)
+                            messages = [message]
+                        else:
+                            media = [InputMediaPhoto(
+                                media=InputFile(BytesIO(result['jpeg']),
+                                                filename='payment-screenshot.jpg'),
+                                caption=((caption_override or result['caption'])[:1024]
+                                         if index == 0 else None))
+                                for index, result in enumerate(results)]
+                            sent_messages = await self.bot.send_media_group(
+                                chat_id=int(chat_id), media=media, **SEND_TIMEOUTS)
+                            messages = list(sent_messages or [])
+                        entry_sent += 1
+                        if delete_after > 0:
+                            for message in messages:
+                                message_id = getattr(message, 'message_id', None)
+                                if message_id:
+                                    asyncio.create_task(self._delete_later(
+                                        chat_id, message_id, delete_after))
+                else:
+                    result = await svc.generate(template_id or None, config=cfg)
+                    caption = caption_override or result['caption']
+                    message = await self.bot.send_photo(
+                        chat_id=int(chat_id),
+                        photo=InputFile(BytesIO(result['jpeg']),
+                                        filename='payment-screenshot.jpg'),
+                        caption=caption[:1024], **SEND_TIMEOUTS)
+                    entry_sent += 1
+                    if delete_after > 0:
+                        message_id = getattr(message, 'message_id', None)
+                        if message_id:
+                            asyncio.create_task(self._delete_later(
+                                chat_id, message_id, delete_after))
+            except Exception:
+                logger.debug('Could not send payment screenshot to %s',
+                             chat_id, exc_info=True)
+        return entry_sent
 
     async def tick(self, now: datetime | None = None) -> int:
         now = now or datetime.now()
@@ -528,6 +641,23 @@ class ScheduleService:
         elif entry.get('verified_only', True):
             targets = [str(g.get('chat_id') or g.get('_id'))
                        for g in groups if g.get('status') == 'verified']
+        is_payment = (
+            str(entry.get('kind') or '').casefold() == 'payment_screenshot'
+            or bool(entry.get('payment_screenshot')))
+        if is_payment:
+            payment_sent = await self._send_payment_entry(entry, targets)
+            if entry.get('notify_admin') and self.admin_id and payment_sent:
+                try:
+                    await self.bot.send_message(
+                        chat_id=int(self.admin_id), **SEND_TIMEOUTS,
+                        text=(f"Scheduled payment screenshot sent to "
+                              f"{payment_sent} group(s)"))
+                except Exception:
+                    logger.debug('Could not notify admin about scheduled '
+                                 'payment screenshot', exc_info=True)
+            if run_date:
+                await self.db.save_scheduled({**entry, 'enabled': False})
+            return payment_sent
         kind = str(entry.get('kind') or 'text').casefold()
         if kind not in MEDIA_METHODS:
             kind = 'text'

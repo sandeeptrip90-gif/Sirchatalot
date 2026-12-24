@@ -4693,8 +4693,7 @@ async function saveTelegram(quiet=false){
 function payBatchText(st){
   const n=num(st.template_count),limit=num(st.batch_limit);
   if(!limit)return 'All '+n+' templates';
-  const eff=Math.min(limit,n);
-  return eff<n?('Max '+limit+' image(s)'):(n+' image(s) — limit '+limit+', only '+n+' templates');
+  return limit+' image(s) per batch';
 }
 function syncPaymentStatus(d){
   const st=d.status||{},cfg=d.config||{};
@@ -4805,7 +4804,7 @@ async function renderPayment(){
           <button class="btn danger" data-act="pay-stop">${icon('i-mute')}Stop sending</button>
           <button class="btn ghost" data-act="pay-refresh">${icon('i-refresh')}Refresh status</button>
         </div>
-        <div class="hint" style="margin-top:9px">Start batch sends up to the per-batch image limit (Configuration → Images per batch; 0 = every template) as grouped albums of max 10. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. Target chat is the Target shown above (Configuration → Target chat ID; unsaved field values are used too)${d.default_target?` — default admin: <b>${esc(d.default_target)}</b>`:''}.</div>
+        <div class="hint" style="margin-top:9px">Start batch sends exactly the per-batch image count (Configuration → Images per batch; 0 = every template once, templates repeat freshly if the count exceeds the template count) as grouped albums of max 10. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. Target chat is the Target shown above (Configuration → Target chat ID; unsaved field values are used too)${d.default_target?` — default admin: <b>${esc(d.default_target)}</b>`:''}.</div>
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Use the existing Broadcast and scheduled-post systems</p></div></div>

@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 
 import aiohttp
 
-from sirchatalot.db import _decrypt_value, _encrypt_value, secret_unreadable
+from sirchatalot.db import _decrypt_value, _encrypt_value
 from sirchatalot.logging_setup import get_logger
 
 logger = get_logger('storage')
@@ -234,7 +234,8 @@ def public_settings(stored: dict | None) -> dict:
     stored = stored or {}
     secret = stored.get('secret_access_key') or ''
     plain_secret = _decrypt_value(secret) if secret else ''
-    unreadable = secret_unreadable(secret)
+    unreadable = bool(secret) and secret.startswith('gAAAAA') \
+        and plain_secret == secret
     return {
         'configured': bool(stored.get('access_key_id') and secret),
         # The saved secret cannot be decrypted (encryption key rotated):

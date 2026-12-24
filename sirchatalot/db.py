@@ -44,6 +44,7 @@ _ENCRYPTION_KEY: bytes | None = None
 # legacy derived key so older values stay readable.
 _PERSISTENT_KEY: bytes | None = None
 PERSISTENT_KEY_META = 'sirchatalot_encryption_key'
+_UNREADABLE_WARN_AT = 0.0
 _ENCRYPTION_SALT = b'sirchatalot-mcp-salt-v1'
 
 
@@ -112,9 +113,15 @@ def _decrypt_value(value: str) -> str:
     if value.startswith('gAAAAA'):
         # Looks like a Fernet token but no candidate key opens it: the
         # stored secret is unreadable (e.g. encrypted under a rotated
-        # Mongo URI) and must be re-entered. Never fail silently.
-        logger.warning('Stored encrypted value is unreadable '
-                       '(encryption key changed); it must be re-entered')
+        # Mongo URI) and must be re-entered. Warn throttled: this runs on
+        # every media-storage operation, and a broken secret would
+        # otherwise spam the log continuously.
+        global _UNREADABLE_WARN_AT
+        now = time.monotonic()
+        if now - _UNREADABLE_WARN_AT > 300:
+            _UNREADABLE_WARN_AT = now
+            logger.warning('Stored encrypted value is unreadable '
+                           '(encryption key changed); it must be re-entered')
     return value
 
 
@@ -1386,7 +1393,7 @@ class Database:
     async def list_scheduled(self) -> list[dict]:
         now = time.monotonic()
         if (self._scheduled_cache is not None
-                and now - self._scheduled_cached_at < 60.0):
+                and now - self._scheduled_cached_at < 120.0):
             return deepcopy(self._scheduled_cache)
         entries = [dict(doc) async for doc in
                    self.collection('scheduled_messages').find(

@@ -767,6 +767,12 @@ def run() -> None:
             # Load saved Telegram credentials/settings before PTB initializes its Bot.
             current_loop.run_until_complete(db.connect())
             current_loop.run_until_complete(apply_overrides(cfg, db))
+            # apply_overrides replaces cfg.telegram.network with a new object;
+            # refresh the captured references or persisted dashboard network
+            # settings (poll interval/timeout, heartbeat) never take effect
+            # for polling or the watchdog.
+            net = cfg.telegram.network
+            watchdog.net = net
         except Exception:
             logger.exception('Could not load saved startup settings from MongoDB')
             try:

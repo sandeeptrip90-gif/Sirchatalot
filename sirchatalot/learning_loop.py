@@ -324,7 +324,7 @@ class LearningService:
 
     async def _loop(self):
         while True:
-            await asyncio.sleep(15)
+            await asyncio.sleep(30)  # local counter check only; no network unless lessons are due
             try:
                 if self.pending >= 5:
                     await self.run_once()

@@ -269,6 +269,20 @@ def test_run_exits_on_an_invalid_token(monkeypatch):
         run_with_outcomes(monkeypatch, [InvalidToken('nope')])
 
 
+def test_run_polling_uses_persisted_network_settings(monkeypatch):
+    '''apply_overrides replaces cfg.telegram.network; run() must refresh its
+    captured net/watchdog references or dashboard poll settings (interval,
+    long-poll timeout, heartbeat) silently never take effect.'''
+    async def fake_apply(cfg, db):
+        cfg.telegram.network = TelegramNetworkConfig(
+            poll_interval=7.0, poll_timeout=44.0)
+
+    monkeypatch.setattr(app_module, 'apply_overrides', fake_apply)
+    built = run_with_outcomes(monkeypatch, [None])
+    assert built[0].kwargs['poll_interval'] == 7.0
+    assert built[0].kwargs['timeout'] == 44
+
+
 # ---- early dashboard shares the bot's event loop ----
 
 async def test_early_application_binds_bot_and_forwards_calls():

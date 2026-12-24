@@ -210,16 +210,6 @@ class BotManager:
             logger.debug('Could not list bot records', exc_info=True)
             return []
 
-    @staticmethod
-    def is_accessible(record: dict | None, account: dict | None) -> bool:
-        '''Admins see every bot; a user sees only their own. The seeded
-        primary bot (owner 'operator') is admin-only until claimed.'''
-        if record is None or account is None:
-            return False
-        if (account.get('role') or '') == 'admin':
-            return True
-        return str(record.get('owner_id') or '') == str(account.get('_id') or '')
-
     def bot_view(self, record: dict, runtime: BotRuntime | None = None) -> dict:
         status = runtime.status if runtime is not None \
             else str(record.get('status') or 'stopped')

@@ -1017,14 +1017,6 @@ body{overflow:hidden}
     <div class="row" style="margin-top:14px"><button class="btn sm ghost" data-act="bot-modal-close">Cancel</button><button class="btn primary sm" data-act="bot-create" style="flex:1">Create bot</button></div>
   </div>
 </div>
-<div id="loginOverlay" style="display:none;position:fixed;inset:0;z-index:9999;background:#0b0714;align-items:center;justify-content:center;padding:20px">
-  <div style="max-width:400px;width:100%;text-align:center;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:20px;padding:34px 26px">
-    <div style="font-size:22px;font-weight:800;color:#fff;margin-bottom:6px">SirChatalot</div>
-    <p id="loginMsg" style="color:#c4b5fd;font-size:13px;margin:0 0 20px">Login with your Telegram account to continue.</p>
-    <div id="tgLoginSlot" style="display:flex;justify-content:center;min-height:44px"></div>
-    <p style="color:#8b8fa3;font-size:11px;margin-top:18px;line-height:1.5">Login button ke liye bot par domain set hona chahiye (BotFather → /setdomain). Agar button na dikhe toh yahi wajah hogi.</p>
-  </div>
-</div>
 <div class="bg"><span></span><span></span><span></span><span></span><span></span></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
 <symbol id="i-logo" viewBox="0 0 24 24"><path d="M12 3l2.1 5.4L20 10.5l-5.9 2.1L12 18l-2.1-5.4L4 10.5l5.9-2.1z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
@@ -1099,12 +1091,6 @@ body{overflow:hidden}
       <span class="pulse"></span>
       <div style="min-width:0"><b id="botState">Bot online</b><small id="botHandle">Connecting…</small></div>
     </div>
-    <div class="bot-chip" id="userChip" style="display:none;margin-top:8px">
-      <span class="pulse" style="background:#8b5cf6"></span>
-      <div style="min-width:0;flex:1"><b data-user-name>User</b><small>Logged in</small></div>
-      <button class="mini" data-act="logout" title="Logout">Logout</button>
-    </div>
-    <button class="btn sm soft wide" id="loginBtn" data-act="show-login" style="display:none;margin-top:8px">Login with Telegram</button>
     <a class="side-link" href="/health" target="_blank" rel="noopener"><svg class="i" style="width:15px;height:15px"><use href="#i-wifi"/></svg>System health</a>
   </div>
 </aside>
@@ -1199,43 +1185,6 @@ function hydrateBot(){
   $('#botState').textContent=s.health==='ok'?'Bot online':'Bot degraded';
   $('#botHandle').textContent=tg.bot_username?('@'+tg.bot_username):(s.model||'Not connected');
 }
-/* ---------- platform login (Telegram Login widget) ---------- */
-function onTelegramAuth(user){
-  post('/api/auth/telegram',user).then(()=>location.reload())
-    .catch(e=>{const m=$('#loginMsg');if(m)m.textContent=e.message||'Login failed — try again';});
-}
-window.onTelegramAuth=onTelegramAuth;
-function syncUserChip(){
-  const chip=$('#userChip');if(!chip)return;
-  const u=state.currentUser;
-  chip.style.display=u?'':'none';
-  const lb=$('#loginBtn');if(lb)lb.style.display=u?'none':'';
-  if(u){const el=chip.querySelector('[data-user-name]');if(el)el.textContent=u.username?('@'+u.username):(u.first_name||'User');}
-}
-async function showLoginOverlay(cfg){
-  const ov=$('#loginOverlay');if(ov)ov.style.display='flex';
-  const slot=$('#tgLoginSlot');
-  if(!slot||slot.dataset.rendered)return;
-  if(!cfg){try{cfg=await api('/api/auth/config');}catch(e){cfg={};}}
-  if(cfg.bot_username){
-    slot.dataset.rendered='1';
-    const s=document.createElement('script');
-    s.async=true;
-    s.src='https://telegram.org/js/telegram-widget.js?22';
-    s.setAttribute('data-telegram-login',cfg.bot_username);
-    s.setAttribute('data-size','large');
-    s.setAttribute('data-onauth','onTelegramAuth');
-    s.setAttribute('data-request-access','write');
-    slot.appendChild(s);
-  }else{
-    const m=$('#loginMsg');
-    if(m)m.textContent='Telegram login is not configured yet (bot username unavailable).';
-  }
-}
-async function logoutUser(){
-  try{await post('/api/auth/logout',{});}catch(e){}
-  location.reload();
-}
 /* ---------- multi-bot switcher ---------- */
 function syncBotSwitcher(){
   const wrap=$('#botSwitcherWrap'),sel=$('#botSwitcher');
@@ -1273,20 +1222,6 @@ async function createBot(){
     toast('Bot created: '+(d.bot?.username?('@'+d.bot.username):'live'));
     location.reload();
   }catch(e){toast(e.message,true);}
-}
-async function bootAuth(){
-  let cfg={};
-  try{cfg=await api('/api/auth/config');}catch(e){}
-  state.authRequired=!!cfg.auth_required;
-  let me=null;
-  try{me=await api('/api/auth/me');}catch(e){}
-  state.currentUser=(me&&me.user)||null;
-  if(state.authRequired&&!state.currentUser){
-    await showLoginOverlay(cfg);
-    return false;
-  }
-  syncUserChip();
-  return true;
 }
 async function loadCore(){
   const results=await Promise.allSettled([
@@ -4897,8 +4832,6 @@ async function handleAction(act,el){
   switch(act){
     case 'go':return go(el.dataset.target);
     case 'refresh':return refreshAll();
-    case 'logout':return logoutUser();
-    case 'show-login':return showLoginOverlay();
     case 'bot-new':return openBotModal();
     case 'bot-modal-close':return closeBotModal();
     case 'bot-create':return createBot();
@@ -5356,7 +5289,6 @@ syncNavFade();
 /* ---------- boot ---------- */
 (async function boot(){
   try{
-    if(!await bootAuth())return;
     await loadBots();
     await loadCore();
     route();

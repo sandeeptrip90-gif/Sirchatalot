@@ -460,84 +460,6 @@ async def test_model_test_auto_result_cached(client, dashboard, monkeypatch):
     assert calls['n'] == 2
 
 
-def _telegram_login_payload(token='test-token', uid=4242, auth_date=None):
-    import hashlib
-    import hmac
-    import time as _time
-
-    data = {'id': uid, 'first_name': 'Test', 'username': 'tester',
-            'auth_date': int(_time.time()) if auth_date is None else auth_date}
-    check = '\n'.join(f'{k}={data[k]}' for k in sorted(data))
-    secret = hashlib.sha256(token.encode()).digest()
-    data['hash'] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-    return data
-
-
-async def test_telegram_login_creates_account_session_and_bootstraps_admin(
-        client, dashboard):
-    '''Valid Telegram Login payload -> account created (first user becomes
-    admin when no admin is configured), session cookie set, /auth/me works.'''
-    import time as _time
-
-    _server, db, _cfg = dashboard
-    payload = _telegram_login_payload()
-    status, data = await jpost(client, '/api/auth/telegram', payload,
-                               headers=headers())
-    assert status == 200, data
-    assert data['authenticated'] is True
-    assert data['user']['id'] == '4242'
-    assert data['user']['username'] == 'tester'
-    assert data['user']['role'] == 'admin'  # bootstrap: first account
-    doc = await db.collection('platform_users').find_one({'_id': '4242'})
-    assert doc is not None and doc['role'] == 'admin'
-    status, me = await jget(client, '/api/auth/me')
-    assert status == 200 and me['user']['id'] == '4242'
-    # second distinct user is a normal user, not admin
-    status, data2 = await jpost(
-        client, '/api/auth/telegram',
-        _telegram_login_payload(uid=777, auth_date=int(_time.time())),
-        headers=headers())
-    assert status == 200 and data2['user']['role'] == 'user'
-
-
-async def test_telegram_login_rejects_bad_hash_and_stale_auth(
-        client, dashboard):
-    import time as _time
-
-    bad = _telegram_login_payload()
-    bad['hash'] = '0' * 64
-    status, data = await jpost(client, '/api/auth/telegram', bad,
-                               headers=headers())
-    assert status == 401 and 'Invalid Telegram login' in data['error']
-    stale = _telegram_login_payload(auth_date=int(_time.time()) - 90000)
-    status, data = await jpost(client, '/api/auth/telegram', stale,
-                               headers=headers())
-    assert status == 401
-
-
-async def test_auth_required_protects_api_but_not_health_or_login(
-        client, dashboard):
-    _server, db, _cfg = dashboard
-    status, _d = await jget(client, '/api/status')
-    assert status == 200  # protection off by default (single-operator mode)
-    await db.set_meta('auth_required', '1')
-    status, data = await jget(client, '/api/status')
-    assert status == 401 and 'Authentication required' in data['error']
-    status, _d = await jget(client, '/health')
-    assert status == 200
-    status, cfg = await jget(client, '/api/auth/config')
-    assert status == 200 and cfg['auth_required'] is True
-    status, _d = await jpost(client, '/api/auth/telegram',
-                             _telegram_login_payload(), headers=headers())
-    assert status == 200
-    status, _d = await jget(client, '/api/status')
-    assert status == 200
-    status, _d = await jpost(client, '/api/auth/logout', {}, headers=headers())
-    assert status == 200
-    status, _d = await jget(client, '/api/auth/me')
-    assert status == 401
-
-
 async def test_bots_list_seeds_primary_bot(client, dashboard):
     '''The existing single bot is migrated into the registry as the primary
     bot on first listing, and can never be stopped or deleted.'''
@@ -591,9 +513,7 @@ async def test_create_bot_verifies_token_starts_and_auto_switches(
 
 async def test_bot_context_scopes_db_and_enforces_ownership(client, dashboard):
     '''X-Bot-Id selects that bot's runtime (its own db/cfg); unknown bots
-    404 and, with auth required, another user's bot is 403.'''
-    import time as _time
-
+    404, registered bots are listed and switchable.'''
     import sirchatalot.multi_bot as mb
 
     server, db, cfg = dashboard
@@ -613,18 +533,9 @@ async def test_bot_context_scopes_db_and_enforces_ownership(client, dashboard):
         status, _d = await jget(client, '/api/bots/current',
                                 headers={'X-Bot-Id': 'nope99'})
         assert status == 404
-        await db.set_meta('auth_required', '1')
-        await jpost(client, '/api/auth/telegram', _telegram_login_payload(),
-                    headers=headers())
-        await jpost(client, '/api/auth/telegram',
-                    _telegram_login_payload(uid=777, auth_date=int(_time.time())),
-                    headers=headers())
-        status, body = await jget(client, '/api/bots/current',
-                                  headers={'X-Bot-Id': 'fake1'})
-        assert status == 403 and 'access denied' in body['error']
         status, body = await jget(client, '/api/bots')
         assert status == 200
-        assert 'fake1' not in {b['id'] for b in body['bots']}
+        assert 'fake1' in {b['id'] for b in body['bots']}
     finally:
         await other_db.close()
 

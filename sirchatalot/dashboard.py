@@ -6,18 +6,14 @@ application as /health, on the same port as the Telegram process. Every endpoint
 reuses the existing ChatManager / Database / FilesRAG / MemoryStore / registries;
 no second AI engine or duplicated storage is created.
 
-Access: optional platform login (Telegram Login widget + signed session
-cookie). Protection is enforced only when SIRCHATALOT_REQUIRE_AUTH=1 or the
-``auth_required`` meta flag is set, so existing single-operator deployments
-keep working until the operator completes login setup; ``/health`` and the
-auth endpoints stay public by design.
+Access: the UI and API are intentionally open (no login). Bind the port
+to a trusted network / private service; `/health` stays public by design.
 '''
 
 import base64
 import binascii
 import asyncio
 import hashlib
-import hmac
 import json
 from collections import OrderedDict
 from contextvars import ContextVar
@@ -41,9 +37,8 @@ from sirchatalot.broadcasts import (MEDIA_METHODS, BroadcastService,
                                     ScheduleService, new_schedule_id)
 from sirchatalot.commands import (COMMAND_SPECS, CommandCenter,
                                   CommandContext)
-from sirchatalot.db import (COMMON_USER, RAG_TOOL_GROUPS, SESSION_TTL_SECONDS,
-                            WEB_TOOL_GROUPS, Database, create_session_token,
-                            verify_session_token)
+from sirchatalot.db import (COMMON_USER, RAG_TOOL_GROUPS, WEB_TOOL_GROUPS,
+                            Database)
 from sirchatalot.groups import (DEFAULT_GROUP_SETTINGS, GroupStore,
                                 normalize_settings)
 from sirchatalot.logging_setup import get_logger
@@ -64,14 +59,7 @@ OVERRIDES_KEY = 'dashboard_overrides'
 DESCRIBE_PROMPT_KEY = 'persona_describe_prompt'
 DESCRIBE_PROMPT_UPDATED_KEY = 'persona_describe_prompt_updated'
 DESCRIBE_PROMPT_MAX_CHARS = 20000
-# Platform login (Telegram Login widget): signed cookie session. The public
-# paths below never require a session; every other /api/* route does when
-# auth is required (env SIRCHATALOT_REQUIRE_AUTH or the auth_required meta).
-SESSION_COOKIE = 'sc_session'
-AUTH_PUBLIC_PATHS = frozenset({
-    '/api/auth/config', '/api/auth/telegram', '/api/auth/me',
-    '/api/auth/logout'})
-AUTH_MAX_AGE_SECONDS = 86400  # telegram auth_date freshness window (24h)
+# Selected-bot cookie set by the switcher (see _current_bot_id below).
 BOT_COOKIE = 'sc_bot'
 # Active bot for the current request (set by the route wrapper from the
 # X-Bot-Id header / ?bot_id= / sc_bot cookie). Dashboard db/cfg/application
@@ -349,7 +337,6 @@ class DashboardServer:
         # re-download the OpenAPI spec / re-probe endpoints every tick.
         self._invokeai_status_cache: tuple | None = None
         self._model_test_cache: dict = {}
-        self._account_cache: dict = {}
         # Bounded LRU cache for campaign/generated images (raw + resized
         # thumbnails) so the saved-campaigns grid doesn't re-fetch from
         # InvokeAI or re-decode base64 uploads on every page load.
@@ -5417,96 +5404,7 @@ class DashboardServer:
         history = await self.db.get_web_search_history(user_id, limit)
         return self._ok(history=history)
 
-    # ---- platform login (Telegram Login widget + signed sessions) ----
-
-    async def _auth_required(self) -> bool:
-        env = os.environ.get('SIRCHATALOT_REQUIRE_AUTH', '').strip().casefold()
-        if env in ('0', 'false', 'no', 'off'):
-            return False
-        if env in ('1', 'true', 'yes', 'on'):
-            return True
-        try:
-            return (await self._control_db().get_meta('auth_required') or '').strip() == '1'
-        except Exception:
-            return False
-
-    def _session_uid(self, request) -> int | None:
-        token = ''
-        auth = request.headers.get('Authorization', '') or ''
-        if auth.casefold().startswith('bearer '):
-            token = auth[7:].strip()
-        if not token:
-            token = request.cookies.get(SESSION_COOKIE, '') or ''
-        return verify_session_token(token) if token else None
-
-    async def _current_account(self, request) -> dict | None:
-        uid = self._session_uid(request)
-        if uid is None:
-            return None
-        hit = self._account_cache.get(uid)
-        if hit is not None and time.monotonic() - hit[0] < 30:
-            return hit[1]
-        try:
-            doc = await self._control_db().collection('platform_users').find_one(
-                {'_id': str(uid)})
-        except Exception:
-            logger.debug('Could not load platform account', exc_info=True)
-            return None
-        if doc is not None:
-            self._account_cache[uid] = (time.monotonic(), doc)
-        return doc
-
-    @staticmethod
-    def _account_view(doc: dict | None) -> dict | None:
-        if not doc:
-            return None
-        return {
-            'id': str(doc.get('_id')),
-            'first_name': doc.get('first_name') or '',
-            'last_name': doc.get('last_name') or '',
-            'username': doc.get('username') or '',
-            'photo_url': doc.get('photo_url') or '',
-            'role': doc.get('role') or 'user',
-            'created_at': _json_safe(doc.get('created_at')),
-        }
-
-    def _verify_telegram_login(self, data: dict) -> dict | None:
-        '''Verify a Telegram Login Widget payload per the official spec:
-        data-check-string of the present fields (sorted ``key=value`` lines),
-        HMAC-SHA256 keyed by SHA256(bot_token). Returns the normalized
-        Telegram user or None when invalid/stale.'''
-        token = (self.cfg.telegram.token or '').strip()
-        if not token or not isinstance(data, dict):
-            return None
-        provided = str(data.get('hash') or '').casefold()
-        if not provided:
-            return None
-        fields = ('id', 'first_name', 'last_name', 'username', 'photo_url',
-                  'auth_date')
-        pairs = [(k, str(data[k])) for k in fields
-                 if data.get(k) not in (None, '')]
-        if not any(k == 'id' for k, _ in pairs):
-            return None
-        check = '\n'.join(f'{k}={v}' for k, v in sorted(pairs))
-        secret = hashlib.sha256(token.encode()).digest()
-        expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(expected, provided):
-            return None
-        try:
-            auth_date = int(data.get('auth_date') or 0)
-            uid = int(data['id'])
-        except (TypeError, ValueError):
-            return None
-        if abs(time.time() - auth_date) > AUTH_MAX_AGE_SECONDS:
-            return None
-        return {
-            'id': uid,
-            'first_name': str(data.get('first_name') or ''),
-            'last_name': str(data.get('last_name') or ''),
-            'username': str(data.get('username') or ''),
-            'photo_url': str(data.get('photo_url') or ''),
-            'auth_date': auth_date,
-        }
+    # ---- bots registry / switcher (multi-bot) ----
 
     @staticmethod
     def _request_is_secure(request) -> bool:
@@ -5514,96 +5412,15 @@ class DashboardServer:
                  .split(',')[0].strip().casefold())
         return proto == 'https' or getattr(request, 'scheme', '') == 'https'
 
-    async def auth_config(self, request):
-        username = self._bot_username_cache or ''
-        if not username:
-            bot = getattr(self.application, 'bot', None)
-            if bot is not None and hasattr(bot, 'get_me'):
-                try:
-                    me = await asyncio.wait_for(bot.get_me(), timeout=3)
-                    username = getattr(me, 'username', '') or ''
-                    if username:
-                        self._bot_username_cache = username
-                except Exception:
-                    username = ''
-        return self._ok(
-            bot_username=username,
-            auth_required=await self._auth_required(),
-            login_enabled=bool(username and (self.cfg.telegram.token or '').strip()))
-
-    async def auth_telegram(self, request):
-        body = await self._json(request)
-        user = self._verify_telegram_login(body)
-        if user is None:
-            return self._fail('Invalid Telegram login', 401)
-        uid = user['id']
-        coll = self._control_db().collection('platform_users')
-        existing = await coll.find_one({'_id': str(uid)})
-        configured_admins = {
-            int(v) for v in ([self.cfg.telegram.admin_id]
-                             if self.cfg.telegram.admin_id is not None else [])
-            + list(self.cfg.telegram.admin_ids or []) if v is not None}
-        role = (existing or {}).get('role') or 'user'
-        if uid in configured_admins:
-            role = 'admin'
-        elif not existing and not configured_admins \
-                and await coll.count_documents({}) == 0:
-            # Bootstrap: with no configured admin, the first account owns
-            # the platform (the operator logging in first claims it).
-            role = 'admin'
-        now = datetime.now(timezone.utc)
-        doc = {
-            '_id': str(uid),
-            'first_name': user['first_name'], 'last_name': user['last_name'],
-            'username': user['username'], 'photo_url': user['photo_url'],
-            'role': role,
-            'created_at': (existing or {}).get('created_at') or now,
-            'updated_at': now, 'last_login_at': now,
-        }
-        await coll.update_one({'_id': str(uid)}, {'$set': doc}, upsert=True)
-        self._account_cache[uid] = (time.monotonic(), doc)
-        response = self._ok(user=self._account_view(doc), authenticated=True)
-        response.set_cookie(
-            SESSION_COOKIE, create_session_token(uid),
-            httponly=True, samesite='Lax', path='/',
-            max_age=SESSION_TTL_SECONDS, secure=self._request_is_secure(request))
-        response.del_cookie(BOT_COOKIE, path='/')
-        return response
-
-    async def auth_me(self, request):
-        account = await self._current_account(request)
-        if account is None:
-            return self._fail('Not logged in', 401)
-        return self._ok(user=self._account_view(account), authenticated=True)
-
-    async def auth_logout(self, request):
-        response = self._ok(authenticated=False)
-        response.del_cookie(SESSION_COOKIE, path='/')
-        response.del_cookie(BOT_COOKIE, path='/')
-        return response
-
-    # ---- bots registry / switcher (multi-bot) ----
-
     def _requested_bot_id(self, request) -> str:
         return str(request.headers.get('X-Bot-Id', '')
                    or request.query.get('bot_id', '')
                    or request.cookies.get(BOT_COOKIE, '') or '').strip()
 
-    async def _bot_accessible(self, record, account) -> bool:
-        if not await self._auth_required():
-            return True
-        if account is None:
-            return False
-        return self._bot_manager.is_accessible(record, account)
-
     async def bots_list(self, request):
         await self._bot_manager.ensure_primary_bot()
-        account = await self._current_account(request)
         bots = []
         for record in await self._bot_manager.list_records():
-            if await self._auth_required() and account is not None \
-                    and not self._bot_manager.is_accessible(record, account):
-                continue
             runtime = self._bot_manager.runtimes.get(str(record.get('_id')))
             bots.append(self._bot_manager.bot_view(record, runtime))
         current = self._requested_bot_id(request) or PRIMARY_BOT_ID
@@ -5617,9 +5434,6 @@ class DashboardServer:
         record = await self._bot_manager.get_record(current)
         if record is None:
             return self._fail('Bot not found', 404)
-        account = await self._current_account(request)
-        if not await self._bot_accessible(record, account):
-            return self._fail('Bot access denied', 403)
         bot = self._bot_manager.bot_view(
             record, self._bot_manager.runtimes.get(current))
         return self._ok(bot_id=current, bot=bot)
@@ -5629,14 +5443,10 @@ class DashboardServer:
         token = str(body.get('token') or body.get('bot_token') or '').strip()
         if not token:
             return self._fail('Paste a BotFather token to create a bot')
-        account = await self._current_account(request)
-        if account is not None:
-            owner_id = str(account.get('_id') or '')
-        else:
-            admins = ([self.cfg.telegram.admin_id]
-                      if self.cfg.telegram.admin_id is not None else []) \
-                + list(self.cfg.telegram.admin_ids or [])
-            owner_id = str(admins[0]) if admins else 'operator'
+        admins = ([self.cfg.telegram.admin_id]
+                  if self.cfg.telegram.admin_id is not None else []) \
+            + list(self.cfg.telegram.admin_ids or [])
+        owner_id = str(admins[0]) if admins else 'operator'
         try:
             record = await self._bot_manager.create_bot(
                 owner_id, token, str(body.get('name') or ''))
@@ -5656,9 +5466,6 @@ class DashboardServer:
         record = await self._bot_manager.get_record(bot_id)
         if record is None:
             return self._fail('Bot not found', 404)
-        account = await self._current_account(request)
-        if not await self._bot_accessible(record, account):
-            return self._fail('Bot access denied', 403)
         if bot_id != PRIMARY_BOT_ID \
                 and self._bot_manager.runtimes.get(bot_id) is None:
             try:
@@ -5678,9 +5485,6 @@ class DashboardServer:
         record = await self._bot_manager.get_record(bot_id)
         if record is None:
             return self._fail('Bot not found', 404)
-        account = await self._current_account(request)
-        if not await self._bot_accessible(record, account):
-            return self._fail('Bot access denied', 403)
         try:
             runtime = await self._bot_manager.start_bot(record)
         except Exception as exc:
@@ -5693,9 +5497,6 @@ class DashboardServer:
         record = await self._bot_manager.get_record(bot_id)
         if record is None:
             return self._fail('Bot not found', 404)
-        account = await self._current_account(request)
-        if not await self._bot_accessible(record, account):
-            return self._fail('Bot access denied', 403)
         try:
             await self._bot_manager.stop_bot(bot_id)
         except ValueError as exc:
@@ -5709,9 +5510,6 @@ class DashboardServer:
         record = await self._bot_manager.get_record(bot_id)
         if record is None:
             return self._fail('Bot not found', 404)
-        account = await self._current_account(request)
-        if not await self._bot_accessible(record, account):
-            return self._fail('Bot access denied', 403)
         try:
             await self._bot_manager.delete_bot(bot_id)
         except ValueError as exc:
@@ -5722,12 +5520,12 @@ class DashboardServer:
         return response
 
     async def _resolve_bot_context(self, request):
-        '''Resolve + authorize the requested bot for this request and set
+        '''Resolve the requested bot for this request and set
         the contextvar handlers read through db/cfg/application properties.
-        Returns (context_token, error_response). Bot-management and auth
-        paths are excluded (they operate on the control database).'''
+        Returns (context_token, error_response). Bot-management paths are
+        excluded (they operate on the control database).'''
         path = request.path
-        if path.startswith('/api/bots') or path in AUTH_PUBLIC_PATHS:
+        if path.startswith('/api/bots'):
             return None, None
         requested = self._requested_bot_id(request)
         if not requested:
@@ -5738,12 +5536,6 @@ class DashboardServer:
             else await self._bot_manager.get_record(requested)
         if record is None:
             return None, self._fail('Bot not found', 404)
-        if await self._auth_required():
-            account = await self._current_account(request)
-            if account is None:
-                return None, self._fail('Authentication required', 401)
-            if not self._bot_manager.is_accessible(record, account):
-                return None, self._fail('Bot access denied', 403)
         if runtime is None and requested != PRIMARY_BOT_ID:
             try:
                 runtime = await self._bot_manager.start_bot(record)
@@ -8123,7 +7915,7 @@ class DashboardServer:
             uptime_seconds=int(time.time() - self.started_at),
             health='ok' if await self.db.ping() else 'degraded',
             python_min_version='3.10',
-            dashboard_auth=await self._auth_required(),
+            dashboard_auth=False,   # open dashboard, no login
         )
 
     async def export(self, request):
@@ -8226,11 +8018,6 @@ class DashboardServer:
             async def wrapped(request):
                 ctx_token = None
                 try:
-                    if path.startswith('/api/') \
-                            and path not in AUTH_PUBLIC_PATHS \
-                            and await self._auth_required() \
-                            and await self._current_account(request) is None:
-                        return self._fail('Authentication required', 401)
                     ctx_token, bot_err = await self._resolve_bot_context(request)
                     if bot_err is not None:
                         return bot_err
@@ -8245,10 +8032,6 @@ class DashboardServer:
             app.router.add_route(method, path, wrapped)
 
         for method, path, handler in [
-            ('GET', '/api/auth/config', self.auth_config),
-            ('POST', '/api/auth/telegram', self.auth_telegram),
-            ('GET', '/api/auth/me', self.auth_me),
-            ('POST', '/api/auth/logout', self.auth_logout),
             ('GET', '/api/bots', self.bots_list),
             ('POST', '/api/bots', self.bots_create),
             ('POST', '/api/bots/switch', self.bots_switch),

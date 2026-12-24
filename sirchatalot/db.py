@@ -130,53 +130,6 @@ def secret_unreadable(stored: str) -> bool:
     return bool(stored) and stored.startswith('gAAAAA') and _decrypt_value(stored) == stored
 
 
-# ---- platform login sessions (Telegram Login, multi-user foundation) ----
-
-SESSION_TTL_SECONDS = 30 * 24 * 3600
-
-
-def _session_secret() -> bytes:
-    return _PERSISTENT_KEY or _get_encryption_key()
-
-
-def create_session_token(user_id: int,
-                         ttl_seconds: int = SESSION_TTL_SECONDS) -> str:
-    '''Signed session token: b64(payload).b64(HMAC-SHA256(payload)).'''
-    import base64
-    import hashlib
-    import hmac
-    import json as _json
-
-    payload = {'uid': int(user_id), 'exp': int(time.time()) + int(ttl_seconds)}
-    raw = _json.dumps(payload, separators=(',', ':')).encode()
-    body = base64.urlsafe_b64encode(raw).decode().rstrip('=')
-    sig = hmac.new(_session_secret(), body.encode(), hashlib.sha256).digest()
-    return f"{body}.{base64.urlsafe_b64encode(sig).decode().rstrip('=')}"
-
-
-def verify_session_token(token: str) -> int | None:
-    '''Return the session user id for a valid, unexpired token else None.'''
-    import base64
-    import hashlib
-    import hmac
-    import json as _json
-
-    try:
-        body, sig_text = str(token or '').split('.', 1)
-        expected = hmac.new(_session_secret(), body.encode(),
-                            hashlib.sha256).digest()
-        given = base64.urlsafe_b64decode(sig_text + '=' * (-len(sig_text) % 4))
-        if not hmac.compare_digest(expected, given):
-            return None
-        payload = _json.loads(base64.urlsafe_b64decode(
-            body + '=' * (-len(body) % 4)))
-        if int(payload.get('exp') or 0) <= int(time.time()):
-            return None
-        return int(payload['uid'])
-    except Exception:
-        return None
-
-
 def _redact_secrets(obj: dict, secret_keys: set[str] | None = None) -> dict:
     '''Recursively redact sensitive fields from a dictionary for logging/API responses.'''
     if secret_keys is None:

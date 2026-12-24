@@ -38,10 +38,9 @@
     text-rendering: optimizeLegibility;
   }
 
-  /* Layout tuned to ref 736×1341 (download (1).jpg) */
   .page {
     width: 100%;
-    max-width: 368px;
+    max-width: 412px;
     height: 100vh;
     height: 100dvh;
     margin: 0 auto;
@@ -56,9 +55,9 @@
   }
 
   .success-icon {
-    width: 88px;
-    height: 88px;
-    margin-top: clamp(28px, 9vh, 56px);
+    width: 118px;
+    height: 118px;
+    margin-top: 19vh;
     flex: 0 0 auto;
   }
   .success-icon svg {
@@ -68,8 +67,8 @@
   }
 
   .amount {
-    margin-top: 28px;
-    font-size: 38px;
+    margin-top: 6.5vh;
+    font-size: 44px;
     font-weight: 400;
     line-height: 1.12;
     letter-spacing: -0.02em;
@@ -78,16 +77,16 @@
   }
 
   .paid-line {
-    margin: 14px 0 0;
-    font-size: 19px;
+    margin: 26px 0 0;
+    font-size: 21px;
     font-weight: 400;
     line-height: 1.35;
     color: #000000;
   }
 
-  .receiver_upi {
-    margin: 6px 0 0;
-    font-size: 15px;
+  .receiver_upi-line {
+    margin: 8px 0 0;
+    font-size: 16px;
     font-weight: 400;
     line-height: 1.4;
     color: #000000;
@@ -98,26 +97,25 @@
     margin-top: auto;
     width: 100%;
     padding-top: 12px;
-    padding-bottom: 8px;
+    padding-bottom: 13vh;
     flex: 0 0 auto;
   }
 
   .datetime_formatted {
     margin: 0;
-    font-size: 14px;
-    font-weight: 400;
+    font-size: 16px;
+    font-weight: 500;
     line-height: 1.45;
     color: #000000;
   }
 
   .utr-line {
-    margin: 8px 0 0;
-    font-size: 14px;
+    margin: 6px 0 0;
+    font-size: 16px;
     font-weight: 400;
     line-height: 1.45;
     color: #000000;
   }
-
 
 </style>
 </head>
@@ -133,15 +131,15 @@
       </svg>
     </div>
 
-    <div class="amount">₹300.00</div>
+    <div class="amount">₹150.00</div>
 
-    <p class="paid-line">Paid to <span class="receiver_name">PaytmUser</span></p>
+    <p class="paid-line">Paid to <span class="receiver_name">Paytm</span></p>
 
-    <p class="receiver_upi">9486509932337@paytm</p>
+    <p class="receiver_upi-line"><span class="receiver_upi">paytmqr1iv13lefs4@paytm</span></p>
 
     <div class="meta-block">
-      <p class="datetime_formatted">February 16, 2024 2:40 PM</p>
-      <p class="utr-line">UPI transaction ID: <span class="utr">441381619972</span></p>
+      <p class="datetime_formatted">13 April 2026, 10:44 pm</p>
+      <p class="utr-line">UPI transaction ID: <span class="utr">646979808162</span></p>
     </div>
 
   </main>

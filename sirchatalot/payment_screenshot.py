@@ -439,6 +439,21 @@ class _GPayModifier:
             last4 = digits[-4:] if len(digits) >= 4 else str(random.randint(1000, 9999))
             acct.string = f'XXXXXXXXXX{last4}'
 
+    @staticmethod
+    def _ref_datetime(data: dict[str, Any], comma: bool) -> str:
+        '''Reference-style date: `3 July 2024, 12:48 pm` (light) or
+        `13 April 2026 10:44 pm` (dark) — day without zero-pad, full
+        month name, lowercase am/pm. Falls back to the pre-formatted
+        string when no datetime object is present.'''
+        dt = data.get('datetime')
+        if dt is None:
+            return str(data.get('datetime_formatted') or '')
+        hour12 = dt.hour % 12 or 12
+        ampm = 'am' if dt.hour < 12 else 'pm'
+        sep = ', ' if comma else ' '
+        return (f'{dt.day} {dt.strftime("%B")} {dt.year}{sep}'
+                f'{hour12}:{dt.minute:02d} {ampm}')
+
     def modify(self, data: dict[str, Any]) -> str:
         self.reset()
         amount = int(data['amount'])
@@ -450,7 +465,8 @@ class _GPayModifier:
                 self._set_class_text('amount', f'₹{amount_text}')
             self._set_class_text('receiver_name', data['receiver_name'])
             self._set_class_text('receiver_upi', data['receiver_upi'])
-            self._set_class_text('datetime_formatted', data['datetime_formatted'])
+            self._set_class_text('datetime_formatted',
+                                 self._ref_datetime(data, comma=True))
             self._set_class_text('utr', data['utr'])
             self._set_class_text('google_txn_id', self._generate_google_txn_id())
             self._set_avatar(data['receiver_name'])
@@ -460,7 +476,8 @@ class _GPayModifier:
             self._set_class_text('amount', f'₹{amount_text}')
             self._set_class_text('receiver_name', data['receiver_name'])
             self._set_class_text('receiver_upi', data['receiver_upi'])
-            self._set_class_text('datetime_formatted', data['datetime_formatted'])
+            self._set_class_text('datetime_formatted',
+                                 self._ref_datetime(data, comma=False))
             self._set_class_text('utr', data['utr'])
         return self.soup.decode(formatter='html') if self.soup else ''
 

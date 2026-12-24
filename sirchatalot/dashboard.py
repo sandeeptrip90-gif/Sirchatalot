@@ -4984,6 +4984,7 @@ class DashboardServer:
                 'running': running,
                 'mode': self._payment_active_mode or config.get('sending_mode', 'batch'),
                 'delay': config.get('delay_between_receipts', 4),
+                'batch_limit': int(config.get('batch_limit') or 0),
                 'template_count': len(templates),
                 'sent': self._payment_sent,
                 'errors': self._payment_errors,
@@ -5114,10 +5115,20 @@ class DashboardServer:
 
     async def _payment_send_batch(self, svc, bot, templates: list[dict],
                                   target, cfg: dict) -> None:
-        '''Send every template once as Telegram albums (2-10 photos per group).'''
+        '''Send templates once as Telegram albums (2-10 photos per group).
+
+        `batch_limit` config caps how many images go out per run
+        (0 = every template); the rest of Telegram's 10-per-album split
+        applies on top of the capped selection.'''
         from telegram import InputFile, InputMediaPhoto
         order = list(templates)
         random.shuffle(order)
+        try:
+            limit = int(cfg.get('batch_limit') or 0)
+        except (TypeError, ValueError, AttributeError):
+            limit = 0
+        if limit > 0:
+            order = order[:limit]
         for start in range(0, len(order), 10):
             chunk = order[start:start + 10]
             results = []

@@ -4700,6 +4700,7 @@ function syncPaymentStatus(d){
   set('payModeText',st.mode||cfg.sending_mode||'batch');
   set('payDelayText',num(st.delay)+'s');
   set('payTemplateCount',num(st.template_count));
+  set('payBatchText',st.batch_limit?('Max '+num(st.batch_limit)+' image(s)'):'All '+num(st.template_count)+' templates');
   set('paySentCount',num(st.sent));
   set('payErrorCount',num(st.errors));
   const err=$('#payLastError');if(err)err.textContent=st.last_error||'';
@@ -4709,6 +4710,7 @@ function payReadConfig(){
   return {
     sending_mode:$('#paySendMode')?.value||'batch',
     delay_between_receipts:Number($('#payDelay')?.value||0),
+    batch_limit:Number($('#payBatchLimit')?.value||0),
     receiver_mode:$('#payReceiverMode')?.value||'random',
     custom_receiver_name:($('#payReceiverName')?.value||'').trim(),
     receiver_upi_mode:$('#payReceiverUpiMode')?.value||'random',
@@ -4780,6 +4782,7 @@ async function renderPayment(){
         <div class="kv"><b>Mode</b><span id="payModeText">${esc(st.mode||cfg.sending_mode||'batch')}</span></div>
         <div class="kv"><b>Delay</b><span id="payDelayText">${num(st.delay)}s</span></div>
         <div class="kv"><b>Templates</b><span id="payTemplateCount">${num(st.template_count)}</span></div>
+        <div class="kv"><b>Per batch</b><span id="payBatchText">${st.batch_limit?('Max '+num(st.batch_limit)+' image(s)'):'All '+num(st.template_count)+' templates'}</span></div>
         <div class="kv"><b>Sent this run</b><span id="paySentCount">${num(st.sent)}</span></div>
         <div class="kv"><b>Errors</b><span id="payErrorCount">${num(st.errors)}</span></div>
         <div class="hint" id="payLastError" style="color:#fda4af;margin-top:6px">${esc(st.last_error||'')}</div>
@@ -4794,7 +4797,7 @@ async function renderPayment(){
           <button class="btn danger" data-act="pay-stop">${icon('i-mute')}Stop sending</button>
           <button class="btn ghost" data-act="pay-refresh">${icon('i-refresh')}Refresh status</button>
         </div>
-        <div class="hint" style="margin-top:9px">Start batch sends every template once as a single grouped album. Start continuous keeps cycling one receipt at a time until you press Stop. Target chat comes from Configuration${d.default_target?` (default admin: <b>${esc(d.default_target)}</b>)`:''}.</div>
+        <div class="hint" style="margin-top:9px">Start batch sends up to the per-batch image limit (Configuration → Images per batch; 0 = every template) as grouped albums of max 10. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. Target chat comes from Configuration${d.default_target?` (default admin: <b>${esc(d.default_target)}</b>)`:''}.</div>
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Use the existing Broadcast and scheduled-post systems</p></div></div>
@@ -4908,6 +4911,7 @@ async function renderPayment(){
         <div class="f2">
           <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
           <div class="field"><label>Delay between receipts (s)</label><input id="payDelay" type="number" min="0" max="3600" value="${esc(cfg.delay_between_receipts)}"></div>
+          <div class="field"><label>Images per batch (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"></div>
         </div>
         <div class="f2">
           <div class="field"><label>Realism level</label><select id="payRealism">${[1,2,3,4,5].map(n=>opt(n,cfg.data_realism_level)).join('')}</select></div>

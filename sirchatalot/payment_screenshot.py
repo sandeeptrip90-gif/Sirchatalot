@@ -44,6 +44,7 @@ BANK_LOGO_DIR = TEMPLATES_DIR / 'Bank logo'
 DEFAULT_CONFIG: dict[str, Any] = {
     'sending_mode': 'batch',
     'delay_between_receipts': 4,
+    'batch_limit': 0,
     'amount_min': 1050,
     'amount_max': 2075,
     'amount_rounding': 'thousands',
@@ -610,6 +611,14 @@ def normalize_config(data: dict[str, Any], base: dict[str, Any] | None = None) -
     if delay < 0 or delay > 3600:
         raise ValueError('delay_between_receipts must be between 0 and 3600 seconds')
     cfg['delay_between_receipts'] = delay
+
+    try:
+        batch_limit = int(cfg.get('batch_limit'))
+    except (TypeError, ValueError):
+        raise ValueError('batch_limit must be a whole number')
+    if batch_limit < 0 or batch_limit > 100:
+        raise ValueError('batch_limit must be between 0 and 100 (0 = all templates)')
+    cfg['batch_limit'] = batch_limit
 
     try:
         amount_min = int(cfg.get('amount_min'))

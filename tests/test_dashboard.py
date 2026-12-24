@@ -1480,3 +1480,12 @@ async def test_payment_batch_sends_templates_as_media_group(dashboard):
     assert server._payment_errors == 0
     assert server._payment_last_error == ''
     assert bot.messages == []
+
+    # batch_limit caps images per run (0 = all templates).
+    bot = FakeBot()
+    server._payment_sent = 0
+    await server._payment_send_batch(
+        FakeSvc(), bot, [{'id': f't{i}', 'label': f'T{i}'} for i in range(5)],
+        -100123, {'batch_limit': 2})
+    assert [len(group[1]) for group in bot.media_groups] == [2]
+    assert server._payment_sent == 2

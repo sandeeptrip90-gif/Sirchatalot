@@ -1180,7 +1180,7 @@ const state={
   campTab:'create',camp:{id:null,data:null,refFile:null,logoFile:null,companyLogo:'',logoSavePick:false,pollTimer:null,pollFails:0,busy:false},campOpen:{},campList:[],campPreviewKey:'',
   pwMediaFile:null,pwSaved:null,pwCleared:false,pwPreviewUrl:null,gwMediaFile:null,gwSaved:null,gwCleared:false,
   qrList:[],qrFilter:'all',qrEditing:null,
-  pay:{image:null,caption:'',transaction:null,template:null,data:null,timer:null,groups:new Set(),targetTemplate:'',schTime:'09:00',schDate:'',schTz:'Asia/Kolkata',schNotify:true,captionOverride:'',captionPrompt:'',captionAuto:false}
+  pay:{image:null,caption:'',transaction:null,template:null,data:null,timer:null,groups:new Set(),users:new Set(),allUsers:false,tab:'groups',search:'',targetTemplate:'',schTime:'09:00',schDate:'',schTz:'Asia/Kolkata',schNotify:true,captionOverride:'',captionPrompt:'',captionAuto:false}
 };
 const SECTIONS={
   overview:{title:'Overview',sub:'Live pulse of your Telegram operation — audience, groups and AI performance.',render:renderOverview},
@@ -4510,7 +4510,7 @@ function renderSchedules(){
   box.innerHTML=state.schedules.length?state.schedules.map(s=>`<div class="sched">
     <div class="time"><b>${String(s.hour).padStart(2,'0')}:${String(s.minute||0).padStart(2,'0')}</b><small>${s.date?esc(s.date.slice(5)):'daily'}</small></div>
     <div class="grow"><b class="tt">${esc(s.kind==='payment_screenshot'?((s.payment_template_name||(s.payment_batch?'All templates (album)':'Random receipt'))+' · payment receipt'):(s.template_name?('Template: '+s.template_name):(s.ai_prompt?('AI: '+s.ai_prompt):s.text)||'No text'))}</b>
-      <div class="meta">${s.enabled?'<span class="badge lime">on</span>':'<span class="badge red">off</span>'} ${s.kind==='payment_screenshot'?'<span class="badge violet">payment</span>':''} ${s.template_id?'<span class="badge violet">template</span>':''} ${s.payment_ai_prompt?'<span class="badge violet">AI caption</span>':''} ${(s.buttons||[]).length?'<span class="badge violet">'+s.buttons.length+' button(s)</span>':''} ${s.ai_prompt?'<span class="badge violet">AI writes</span>':''} ${(s.group_ids||[]).length?s.group_ids.length+' group(s)':'verified groups'}</div>
+      <div class="meta">${s.enabled?'<span class="badge lime">on</span>':'<span class="badge red">off</span>'} ${s.kind==='payment_screenshot'?'<span class="badge violet">payment</span>':''} ${s.template_id?'<span class="badge violet">template</span>':''} ${s.payment_ai_prompt?'<span class="badge violet">AI caption</span>':''} ${(s.buttons||[]).length?'<span class="badge violet">'+s.buttons.length+' button(s)</span>':''} ${s.ai_prompt?'<span class="badge violet">AI writes</span>':''} ${(s.group_ids||[]).length?s.group_ids.length+' group(s)':'verified groups'}${(s.user_ids||[]).length?' · '+s.user_ids.length+' user(s)':(s.all_users?' · all users':'')}</div>
     </div>
     <div class="row" style="gap:3px;flex:none"><button class="mini" data-act="schedule-toggle" data-id="${esc(s.id)}" data-on="${s.enabled?'0':'1'}">${s.enabled?'Disable':'Enable'}</button><button class="mini" data-act="schedule-del" data-id="${esc(s.id)}">✕</button></div>
   </div>`).join(''):'<div class="empty">No scheduled posts yet</div>';
@@ -4736,19 +4736,23 @@ async function renderPayment(){
   }
   state.pay=state.pay||{};
   state.pay.groups=state.pay.groups||new Set();
+  state.pay.users=state.pay.users||new Set();
+  state.pay.tab=state.pay.tab==='users'?'users':'groups';
   state.pay.data=d;
   const cfg=d.config||{},st=d.status||{},tpls=d.templates||[],ov=d.overlay||{},p=state.pay;
+  const payTab=p.tab;
   const selected=p.template?.id||'';
   const paySchedules=d.payment_schedules||[];
   const selectedTarget=p.targetTemplate||'';
   const payGroupPicks=(activeGroups()||[]).map(g=>`<label class="pick"><input type="checkbox" data-pay-group="${esc(g.chat_id)}" ${p.groups.has(String(g.chat_id))?'checked':''}><span class="nm">${esc(g.title||g.chat_id)}<small class="sub">${esc(g.chat_id)} · ${esc(g.status)}</small></span></label>`).join('')||'<div class="hint">No groups yet — add the bot to a group first.</div>';
+  const payUserPicks=((state.users||[]).filter(u=>u.can_dm!==false)).map(u=>`<label class="pick"><input type="checkbox" data-pay-user="${esc(u.id)}" ${p.users.has(String(u.id))?'checked':''}><span class="nm">${esc(u.name||('User '+u.id))}<small class="sub">${esc(u.username?'@'+u.username:'id '+u.id)}</small></span></label>`).join('')||'<div class="hint">No users yet — they appear after messaging the bot.</div>';
   const payTemplateOptions=`<option value="">Random template</option>`+tpls.map(t=>`<option value="${esc(t.id)}" ${selectedTarget===String(t.id)?'selected':''}>${esc(t.label)}</option>`).join('')+`<option value="all" ${selectedTarget==='all'?'selected':''}>All templates (schedule album)</option>`;
   const tzSel=(v)=>`<option value="Asia/Kolkata" ${v==='Asia/Kolkata'?'selected':''}>Asia/Kolkata (IST)</option><option value="Asia/Dubai" ${v==='Asia/Dubai'?'selected':''}>Asia/Dubai</option><option value="America/New_York" ${v==='America/New_York'?'selected':''}>America/New_York</option><option value="Europe/London" ${v==='Europe/London'?'selected':''}>Europe/London</option><option value="" ${v===''?'selected':''}>Server time (UTC on Render)</option>`;
   const paySchedTz=state.pay.schTz===undefined?'Asia/Kolkata':state.pay.schTz;
   const paySchedRows=paySchedules.length?paySchedules.map(s=>`<div class="sched">
     <div class="time"><b>${String(s.hour).padStart(2,'0')}:${String(s.minute||0).padStart(2,'0')}</b><small>${s.date?esc(s.date.slice(5)):'daily'}</small></div>
     <div class="grow"><b class="tt">${esc(s.payment_template_name||(s.payment_batch?'All templates (album)':'Random receipt'))}</b>
-      <div class="meta">${s.enabled?'<span class="badge lime">on</span>':'<span class="badge red">off</span>'} ${(s.group_ids||[]).length?s.group_ids.length+' group(s)':'verified groups'} · ${esc(s.timezone||'Asia/Kolkata')}${s.payment_ai_prompt?' · <span class="badge violet">AI caption</span>':''}</div>
+      <div class="meta">${s.enabled?'<span class="badge lime">on</span>':'<span class="badge red">off</span>'} ${(s.group_ids||[]).length?s.group_ids.length+' group(s)':'verified groups'}${(s.user_ids||[]).length?' · '+s.user_ids.length+' user(s)':(s.all_users?' · all users':'')} · ${esc(s.timezone||'Asia/Kolkata')}${s.payment_ai_prompt?' · <span class="badge violet">AI caption</span>':''}</div>
       ${(s.text||'').trim()?`<div class="hint" style="margin-top:3px">${esc(String(s.text).slice(0,90))}</div>`:''}</div>
     <div class="row" style="gap:3px;flex:none"><button class="mini" data-act="pay-sch-toggle" data-id="${esc(s.id)}" data-on="${s.enabled?'0':'1'}">${s.enabled?'Disable':'Enable'}</button><button class="mini" data-act="pay-sch-del" data-id="${esc(s.id)}">✕</button></div>
   </div>`).join(''):'<div class="hint">No payment screenshot schedules yet.</div>';
@@ -4794,7 +4798,22 @@ async function renderPayment(){
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Use the existing Broadcast and scheduled-post systems</p></div></div>
-        <div class="field"><label>Groups (blank = all groups)</label><div class="pick-list" id="payGroupPicks" style="max-height:140px">${payGroupPicks}</div></div>
+        <div class="field"><label>Recipients (blank = all allowed)</label>
+          <div class="row between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap">
+            <div class="seg" id="paySeg">
+              <button type="button" data-act="pay-tab" data-tab="groups" class="${payTab==='groups'?'on':''}">Groups <b id="payGroupN">${p.groups.size}</b></button>
+              <button type="button" data-act="pay-tab" data-tab="users" class="${payTab==='users'?'on':''}">Users <b id="payUserN">${p.users.size}${p.allUsers?'+':''}</b></button>
+            </div>
+            <label class="check" style="padding:6px 9px;font-size:10.5px" title="Master only"><input type="checkbox" id="payAllUsers" ${p.allUsers?'checked':''}>All users</label>
+          </div>
+          <input id="paySearch" placeholder="Search groups or users…" value="${esc(p.search||'')}" style="margin-bottom:2px">
+          <div class="pick-list" id="payGroupPicks" style="max-height:140px;display:${payTab==='groups'?'block':'none'}">${payGroupPicks}</div>
+          <div class="pick-list" id="payUserPicks" style="max-height:140px;display:${payTab==='users'?'block':'none'}">${payUserPicks}</div>
+          <div class="row" style="margin-top:6px;gap:6px">
+            <button type="button" class="btn sm ghost" data-act="pay-select-all">Select all</button>
+            <button type="button" class="btn sm ghost" data-act="pay-select-none">Clear</button>
+          </div>
+        </div>
         <div class="field"><label>Caption (optional — edit or let AI write it)</label>
           <textarea id="payCaption" rows="2" placeholder="Leave blank to use each receipt's default caption">${esc(p.captionOverride||'')}</textarea>
           <div class="row" style="gap:6px;margin-top:6px">
@@ -4818,7 +4837,7 @@ async function renderPayment(){
           <button class="btn sm soft" data-act="pay-schedule">${icon('i-calendar')}Add schedule</button>
         </div>
         <label class="check" style="margin-top:8px"><input type="checkbox" id="paySchNotify" ${state.pay.schNotify===false?'':'checked'}>Notify admin after scheduled send</label>
-        <div class="hint" style="margin-top:6px">Broadcast now sends one fresh receipt to the selected groups through Broadcast history (blank = all allowed groups). Add schedule saves into Automation's scheduler; All templates sends every design as a grouped album. Blank groups = all verified groups for schedules. Edit the caption yourself or press AI caption to draft it from your model.</div>
+        <div class="hint" style="margin-top:6px">Broadcast now sends one fresh receipt through Broadcast history to selected groups/users (blank = all allowed groups; All users requires Master). Add schedule saves into Automation's scheduler; All templates sends every design as a grouped album. Blank recipients = all verified groups for schedules. Edit the caption yourself or press AI caption to draft it from your model.</div>
         <div class="divider"></div>
         <div class="comp-title">Payment schedules</div>
         <div id="payScheduleList" class="stack" style="gap:7px">${paySchedRows}</div>
@@ -4913,7 +4932,32 @@ async function renderPayment(){
   $$('#payGroupPicks input[data-pay-group]').forEach(cb=>cb.addEventListener('change',()=>{
     const id=String(cb.dataset.payGroup||'');
     if(cb.checked)state.pay.groups.add(id);else state.pay.groups.delete(id);
+    syncPayRecipientCounts();
   }));
+  $$('#payUserPicks input[data-pay-user]').forEach(cb=>cb.addEventListener('change',()=>{
+    const id=String(cb.dataset.payUser||'');
+    if(cb.checked){
+      state.pay.users.add(id);
+      state.pay.allUsers=false;
+      const all=$('#payAllUsers');if(all)all.checked=false;
+    }else state.pay.users.delete(id);
+    syncPayRecipientCounts();
+  }));
+  const payAllUsersEl=$('#payAllUsers');
+  if(payAllUsersEl)payAllUsersEl.addEventListener('change',()=>{
+    state.pay.allUsers=payAllUsersEl.checked;
+    if(payAllUsersEl.checked){
+      state.pay.users.clear();
+      $$('#payUserPicks input[data-pay-user]').forEach(cb=>{cb.checked=false;});
+    }
+    syncPayRecipientCounts();
+  });
+  const paySearchInput=$('#paySearch');
+  if(paySearchInput)paySearchInput.addEventListener('input',()=>{
+    state.pay.search=paySearchInput.value;
+    filterPayPicks();
+  });
+  filterPayPicks();
   const payTplSel=$('#payTargetTemplate');
   if(payTplSel)payTplSel.addEventListener('change',()=>{state.pay.targetTemplate=payTplSel.value;});
   const paySchTimeEl=$('#paySchTime');
@@ -5007,6 +5051,63 @@ async function paySaveConfig(){
 function paySelectedGroups(){
   return [...(state.pay?.groups||new Set())].map(String).filter(Boolean);
 }
+function paySelectedUsers(){
+  return [...(state.pay?.users||new Set())].map(String).filter(Boolean);
+}
+function payRecipientPayload(){
+  const groups=paySelectedGroups();
+  const users=state.pay?.allUsers?[]:paySelectedUsers();
+  const allUsers=!!state.pay?.allUsers;
+  const audience=(groups.length&&(users.length||allUsers))?'all':((users.length||allUsers)?'users':'groups');
+  return {groups,users,allUsers,audience};
+}
+function syncPayRecipientCounts(){
+  const p=state.pay||{};
+  const gn=$('#payGroupN'),un=$('#payUserN');
+  if(gn)gn.textContent=(p.groups?.size||0);
+  if(un)un.textContent=(p.users?.size||0)+(p.allUsers?'+':'');
+}
+function filterPayPicks(){
+  const q=String(state.pay?.search||'').trim().toLowerCase();
+  const tab=state.pay?.tab==='users'?'users':'groups';
+  [['#payGroupPicks','groups'],['#payUserPicks','users']].forEach(([sel,which])=>{
+    const box=$(sel);if(!box)return;
+    box.style.display=which===tab?'block':'none';
+    box.querySelectorAll('label.pick').forEach(lbl=>{
+      const txt=(lbl.textContent||'').toLowerCase();
+      lbl.style.display=(!q||txt.includes(q))?'':'none';
+    });
+  });
+  $$('#paySeg button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
+}
+function paySwitchTab(tab){
+  state.pay=state.pay||{};
+  state.pay.tab=tab==='users'?'users':'groups';
+  state.pay.search='';
+  const inp=$('#paySearch');if(inp)inp.value='';
+  filterPayPicks();
+}
+function paySelectAll(clear){
+  const p=state.pay||{};
+  const tab=p.tab==='users'?'users':'groups';
+  const box=$(tab==='users'?'#payUserPicks':'#payGroupPicks');
+  const set=tab==='users'?(p.users=p.users||new Set()):(p.groups=p.groups||new Set());
+  if(clear)set.clear();
+  box?.querySelectorAll('label.pick').forEach(lbl=>{
+    if(lbl.style.display==='none')return;
+    const cb=lbl.querySelector('input');
+    if(!cb)return;
+    if(clear){cb.checked=false;return;}
+    cb.checked=true;
+    const id=String(tab==='users'?cb.dataset.payUser:cb.dataset.payGroup||'');
+    if(id)set.add(id);
+  });
+  if(tab==='users'){
+    p.allUsers=false;
+    const all=$('#payAllUsers');if(all)all.checked=false;
+  }
+  syncPayRecipientCounts();
+}
 function payCaptionValue(){
   return ($('#payCaption')?.value||'').trim().slice(0,1024);
 }
@@ -5043,8 +5144,8 @@ async function payBroadcastNow(btn){
   if(state.pay?.busy)return;
   const target=$('#payTargetTemplate')?.value||state.pay?.targetTemplate||'';
   if(target==='all')return toast('Choose a receipt template or Random for Broadcast now — the All templates album is available for schedules',true);
-  const groups=paySelectedGroups();
-  if(!groups.length&&!confirm('No groups selected. Broadcast this receipt to all allowed groups?'))return;
+  const rec=payRecipientPayload();
+  if(!rec.groups.length&&!rec.users.length&&!rec.allUsers&&!confirm('No recipients selected. Broadcast this receipt to all allowed groups?'))return;
   const caption=payCaptionValue();
   state.pay=state.pay||{};state.pay.busy=true;
   const old=btn?btn.innerHTML:'';
@@ -5053,10 +5154,11 @@ async function payBroadcastNow(btn){
     const r=await post('/api/broadcasts',{
       kind:'payment_screenshot',payment_screenshot:true,
       payment_template:target==='random'?'':target,
-      text:caption,group_ids:groups,user_ids:[],all_users:false,audience:'groups'
+      text:caption,group_ids:rec.groups,user_ids:rec.users,
+      all_users:rec.allUsers,audience:rec.audience
     });
     const sent=num(r.sent),failed=num(r.failed);
-    toast(failed?`Broadcast sent to ${sent}, ${failed} failed`:`Broadcast sent to ${sent} group(s)`,!!failed);
+    toast(failed?`Broadcast sent to ${sent}, ${failed} failed`:`Broadcast sent to ${sent} recipient(s)`,!!failed);
     await renderPayment();
   }catch(e){toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
   finally{state.pay.busy=false;}
@@ -5068,7 +5170,7 @@ async function payAddSchedule(btn){
   if(!Number.isInteger(hour)||!Number.isInteger(minute)||hour<0||hour>23||minute<0||minute>59)
     return toast('Choose a valid schedule time',true);
   const target=$('#payTargetTemplate')?.value||state.pay?.targetTemplate||'';
-  const groups=paySelectedGroups();
+  const rec=payRecipientPayload();
   const date=$('#paySchDate')?.value||'';
   const tzEl=$('#paySchTz');
   const tz=tzEl?tzEl.value:((state.pay?.schTz===undefined)?'Asia/Kolkata':state.pay.schTz);
@@ -5086,7 +5188,9 @@ async function payAddSchedule(btn){
       payment_template:target==='all'?'':target,
       payment_batch:target==='all',
       text:caption,payment_ai_prompt:aiPrompt,
-      group_ids:groups,verified_only:!groups.length,
+      group_ids:rec.groups,user_ids:rec.users,all_users:rec.allUsers,
+      audience:rec.audience,
+      verified_only:!rec.groups.length&&!rec.users.length&&!rec.allUsers,
       notify_admin:notify,enabled:true
     });
     state.pay.schTime=`${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
@@ -5128,13 +5232,18 @@ async function payUseInBroadcast(btn){
   try{
     const r=await post('/api/payment-screenshot/generate',{template:target==='random'?'':target});
     const up=await post('/api/broadcasts/upload',{filename:'payment-screenshot.jpg',content_type:'image/jpeg',kind:'photo',data:r.image});
-    const groups=paySelectedGroups();
+    const rec=payRecipientPayload();
     const cap=payCaptionValue()||r.caption||'';
     const stage=()=>{
       if(state.bc.media?.url&&String(state.bc.media.url).startsWith('blob:'))URL.revokeObjectURL(state.bc.media.url);
       state.bc.media={...up,token:up.media_token,url:''};
       state.bc.aiToken='';
-      if(groups.length){state.bc.groups=new Set(groups);state.bc.users.clear();state.bc.allUsers=false;state.bc.tab='groups';}
+      if(rec.groups.length||rec.users.length||rec.allUsers){
+        state.bc.groups=new Set(rec.groups);
+        state.bc.users=new Set(rec.users);
+        state.bc.allUsers=rec.allUsers;
+        state.bc.tab=(rec.allUsers||rec.users.length)?'users':'groups';
+      }
       try{localStorage.setItem(BC_DRAFT_KEY,cap);}catch(e){}
       if($('#bcText'))$('#bcText').value=cap;
       try{onBcText();}catch(e){}
@@ -5430,6 +5539,9 @@ async function handleAction(act,el){
     case 'pay-caption-clear':return payClearCaption();
     case 'pay-sch-toggle':return payScheduleToggle(el);
     case 'pay-sch-del':return payScheduleDelete(el);
+    case 'pay-tab':return paySwitchTab(el.dataset.tab||'groups');
+    case 'pay-select-all':return paySelectAll(false);
+    case 'pay-select-none':return paySelectAll(true);
     case 'pay-overlay-pick':document.querySelector('#payOverlayFile')?.click();return;
     case 'pay-overlay-remove':return payOverlayRemove();
     case 'pay-overlay-reset':return payOverlayReset();

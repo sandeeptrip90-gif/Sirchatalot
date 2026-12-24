@@ -645,13 +645,24 @@ class ScheduleService:
             str(entry.get('kind') or '').casefold() == 'payment_screenshot'
             or bool(entry.get('payment_screenshot')))
         if is_payment:
-            payment_sent = await self._send_payment_entry(entry, targets)
+            aud = str(entry.get('audience') or '').casefold()
+            user_targets = [str(x) for x in (entry.get('user_ids') or [])
+                            if str(x).strip()]
+            if entry.get('all_users') and not user_targets:
+                # BroadcastService._all_user_ids only reads self.db.
+                user_targets = await BroadcastService._all_user_ids(self)
+            if aud == 'users':
+                targets = []
+            elif aud == 'groups':
+                user_targets = []
+            all_targets = list(dict.fromkeys(list(targets) + user_targets))
+            payment_sent = await self._send_payment_entry(entry, all_targets)
             if entry.get('notify_admin') and self.admin_id and payment_sent:
                 try:
                     await self.bot.send_message(
                         chat_id=int(self.admin_id), **SEND_TIMEOUTS,
                         text=(f"Scheduled payment screenshot sent to "
-                              f"{payment_sent} group(s)"))
+                              f"{payment_sent} target(s)"))
                 except Exception:
                     logger.debug('Could not notify admin about scheduled '
                                  'payment screenshot', exc_info=True)

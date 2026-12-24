@@ -873,6 +873,16 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
     assert any(h['kind'] == 'photo' and h['text'] == 'Edited receipt caption'
                for h in history)
 
+    # Broadcast now also supports user multiselect (DMs) for Master.
+    dm = await (await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'payment_screenshot': True,
+        'payment_template': '', 'text': 'DM receipt caption',
+        'group_ids': [], 'user_ids': ['777'], 'all_users': False,
+        'audience': 'users'})).json()
+    assert dm['ok'] is True and dm['sent'] == 1 and dm['failed'] == 0
+    assert len(photos) == 2 and photos[1]['chat_id'] == 777
+    assert photos[1]['caption'] == 'DM receipt caption'
+
     # Broadcast now rejects album batches and unknown templates cleanly.
     batch = await api.post('/api/broadcasts', json={
         'actor_id': 999, 'payment_screenshot': True,
@@ -930,6 +940,19 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
     remaining = await db.list_scheduled()
     assert next(s for s in remaining
                 if s['id'] == entry['id'])['enabled'] is False
+
+    # User-only payment schedule sends DMs, not groups.
+    dm_saved = await (await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'date': '2026-11-26',
+        'timezone': 'Asia/Kolkata', 'kind': 'payment_screenshot',
+        'payment_template': '', 'text': 'Scheduled DM caption',
+        'group_ids': [], 'user_ids': ['777'], 'all_users': False,
+        'audience': 'users', 'verified_only': False})).json()
+    assert dm_saved['schedule']['audience'] == 'users'
+    assert dm_saved['schedule']['user_ids'] == ['777']
+    await service.tick(datetime(2026, 11, 26, 4, 0, tzinfo=timezone.utc))
+    assert len(bot.photos) == 2 and bot.photos[1]['chat_id'] == 777
+    assert bot.photos[1]['caption'] == 'Scheduled DM caption'
 
     # Batch schedule sends every template as one album per group.
     album_saved = await (await api.post('/api/schedule', json={

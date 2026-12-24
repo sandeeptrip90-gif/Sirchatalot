@@ -7439,6 +7439,15 @@ class DashboardServer:
                 ZoneInfo(zone_name)
             except Exception:
                 return self._fail('Invalid timezone')
+        group_ids = [str(x) for x in (body.get('group_ids') or [])]
+        user_ids = ([str(x) for x in (body.get('user_ids') or [])
+                     if str(x).strip()] if payment_schedule else [])
+        all_users = bool(body.get('all_users')) if payment_schedule else False
+        audience = ''
+        if payment_schedule:
+            has_users = bool(user_ids or all_users)
+            audience = ('all' if (group_ids and has_users)
+                        else ('users' if has_users else 'groups'))
         entry = {
             'id': str(body.get('id') or new_schedule_id()),
             'hour': hour,
@@ -7460,6 +7469,9 @@ class DashboardServer:
             'payment_template_name': payment_template_name,
             'payment_batch': payment_batch,
             'payment_ai_prompt': str(body.get('payment_ai_prompt') or '').strip()[:500],
+            'user_ids': user_ids,
+            'all_users': all_users,
+            'audience': audience,
             'media': str(body.get('media') or ''),
             'media_file_id': str(body.get('media_file_id') or ''),
             'delete_after_seconds': delete_after,
@@ -7468,7 +7480,7 @@ class DashboardServer:
             'ai_prompt': str(body.get('ai_prompt') or '').strip()[:500],
             'text': text[:4000],
             'buttons': buttons,
-            'group_ids': [str(x) for x in (body.get('group_ids') or [])],
+            'group_ids': group_ids,
             'verified_only': bool(body.get('verified_only', True)),
             'enabled': body.get('enabled', True) is not False,
         }

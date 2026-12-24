@@ -998,6 +998,14 @@ body{overflow:hidden}
 </style>
 </head>
 <body>
+<div id="loginOverlay" style="display:none;position:fixed;inset:0;z-index:9999;background:#0b0714;align-items:center;justify-content:center;padding:20px">
+  <div style="max-width:400px;width:100%;text-align:center;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:20px;padding:34px 26px">
+    <div style="font-size:22px;font-weight:800;color:#fff;margin-bottom:6px">SirChatalot</div>
+    <p id="loginMsg" style="color:#c4b5fd;font-size:13px;margin:0 0 20px">Login with your Telegram account to continue.</p>
+    <div id="tgLoginSlot" style="display:flex;justify-content:center;min-height:44px"></div>
+    <p style="color:#8b8fa3;font-size:11px;margin-top:18px;line-height:1.5">Login button ke liye bot par domain set hona chahiye (BotFather → /setdomain). Agar button na dikhe toh yahi wajah hogi.</p>
+  </div>
+</div>
 <div class="bg"><span></span><span></span><span></span><span></span><span></span></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
 <symbol id="i-logo" viewBox="0 0 24 24"><path d="M12 3l2.1 5.4L20 10.5l-5.9 2.1L12 18l-2.1-5.4L4 10.5l5.9-2.1z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
@@ -1044,6 +1052,7 @@ body{overflow:hidden}
 <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
 <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.4 9.4 0 0 1-3.6-.7L4 21l1.8-4.4A8.4 8.4 0 0 1 3 11.5 8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></symbol>
 <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/><path d="M3 3l18 18"/></symbol>
+<symbol id="i-receipt" viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/></symbol>
 </svg>
 <div class="app">
 <aside class="sidebar" id="sidebar">
@@ -1056,6 +1065,7 @@ body{overflow:hidden}
     <button data-nav="overview"><span class="ico"><svg class="i"><use href="#i-home"/></svg></span>Overview</button>
     <button data-nav="studio"><span class="ico"><svg class="i"><use href="#i-spark"/></svg></span>AI Studio<span class="tag">AI</span></button>
     <button data-nav="images"><span class="ico"><svg class="i"><use href="#i-image"/></svg></span>Images</button>
+    <button data-nav="payment"><span class="ico"><svg class="i"><use href="#i-receipt"/></svg></span>Payment Screenshot</button>
     <button data-nav="campaigns"><span class="ico"><svg class="i"><use href="#i-mega"/></svg></span>Campaigns<span class="tag">AI</span></button>
     <button data-nav="quick"><span class="ico"><svg class="i"><use href="#i-zap"/></svg></span>Quick Replies</button>
     <button data-nav="audience"><span class="ico"><svg class="i"><use href="#i-users"/></svg></span>Audience</button>
@@ -1070,6 +1080,12 @@ body{overflow:hidden}
       <span class="pulse"></span>
       <div style="min-width:0"><b id="botState">Bot online</b><small id="botHandle">Connecting…</small></div>
     </div>
+    <div class="bot-chip" id="userChip" style="display:none;margin-top:8px">
+      <span class="pulse" style="background:#8b5cf6"></span>
+      <div style="min-width:0;flex:1"><b data-user-name>User</b><small>Logged in</small></div>
+      <button class="mini" data-act="logout" title="Logout">Logout</button>
+    </div>
+    <button class="btn sm soft wide" id="loginBtn" data-act="show-login" style="display:none;margin-top:8px">Login with Telegram</button>
     <a class="side-link" href="/health" target="_blank" rel="noopener"><svg class="i" style="width:15px;height:15px"><use href="#i-wifi"/></svg>System health</a>
   </div>
 </aside>
@@ -1124,12 +1140,14 @@ const state={
   imgGenerating:false,imgJobId:null,imgPollTimer:null,imgPollFails:0,imgRetryMode:'',imgJobStarted:0,imgLastPrompt:'',invStatusTimer:null,settingsLiveTimer:null,
   campTab:'create',camp:{id:null,data:null,refFile:null,logoFile:null,companyLogo:'',logoSavePick:false,pollTimer:null,pollFails:0,busy:false},campOpen:{},campList:[],campPreviewKey:'',
   pwMediaFile:null,pwSaved:null,pwCleared:false,pwPreviewUrl:null,gwMediaFile:null,gwSaved:null,gwCleared:false,
-  qrList:[],qrFilter:'all',qrEditing:null
+  qrList:[],qrFilter:'all',qrEditing:null,
+  pay:{image:null,caption:'',transaction:null,template:null,data:null,timer:null}
 };
 const SECTIONS={
   overview:{title:'Overview',sub:'Live pulse of your Telegram operation — audience, groups and AI performance.',render:renderOverview},
   studio:{title:'AI Studio',sub:'Chat with the AI, polish the message, then broadcast it to groups and users with media.',render:renderStudio},
   images:{title:'Images',sub:'Generate images locally with InvokeAI, then send them straight into a broadcast.',render:renderImages},
+  payment:{title:'Payment Screenshot',sub:'Generate realistic UPI payment receipt snapshots and send them to Telegram.',render:renderPayment},
   campaigns:{title:'Campaign Studio',sub:'One idea in — AI writes the promo text, designs the visual prompt, generates the image and compiles a ready-to-approve campaign.',render:renderCampaigns},
   broadcast:{title:'Broadcast',sub:'Compose, save templates and automate posts — all in one place.',render:renderBroadcast},
   quick:{title:'Quick Replies',sub:'Instant, human-like answers for questions people keep asking — approve once, never repeat yourself word-for-word.',render:renderQuickReplies},
@@ -1138,7 +1156,7 @@ const SECTIONS={
   behaviour:{title:'Behaviour',sub:'One place for personality, reply style and learning — less clutter, more control.',render:renderBehaviour},
   settings:{title:'Settings',sub:'Bot connection, admins, models and system health.',render:renderSettings}
 };
-const ALIAS={users:'audience',groups:'audience',ai:'studio',scheduler:'broadcast',automation:'broadcast',moderation:'broadcast',chat:'studio',home:'overview',rag:'knowledge',files:'knowledge',docs:'knowledge',documents:'knowledge',training:'knowledge',campaign:'campaigns',promo:'campaigns',quickreplies:'quick',canned:'quick'};
+const ALIAS={users:'audience',groups:'audience',ai:'studio',scheduler:'broadcast',automation:'broadcast',moderation:'broadcast',chat:'studio',home:'overview',rag:'knowledge',files:'knowledge',docs:'knowledge',documents:'knowledge',training:'knowledge',campaign:'campaigns',promo:'campaigns',quickreplies:'quick',canned:'quick','payment-screenshot':'payment',paymentscreenshot:'payment',receipt:'payment',receipts:'payment'};
 const DAY=864e5;
 function activitySeries(days=7){
   const now=Date.now(), out=Array(days).fill(0);
@@ -1161,6 +1179,57 @@ function hydrateBot(){
   const s=state.status||{},tg=state.telegram||{};
   $('#botState').textContent=s.health==='ok'?'Bot online':'Bot degraded';
   $('#botHandle').textContent=tg.bot_username?('@'+tg.bot_username):(s.model||'Not connected');
+}
+/* ---------- platform login (Telegram Login widget) ---------- */
+function onTelegramAuth(user){
+  post('/api/auth/telegram',user).then(()=>location.reload())
+    .catch(e=>{const m=$('#loginMsg');if(m)m.textContent=e.message||'Login failed — try again';});
+}
+window.onTelegramAuth=onTelegramAuth;
+function syncUserChip(){
+  const chip=$('#userChip');if(!chip)return;
+  const u=state.currentUser;
+  chip.style.display=u?'':'none';
+  const lb=$('#loginBtn');if(lb)lb.style.display=u?'none':'';
+  if(u){const el=chip.querySelector('[data-user-name]');if(el)el.textContent=u.username?('@'+u.username):(u.first_name||'User');}
+}
+async function showLoginOverlay(cfg){
+  const ov=$('#loginOverlay');if(ov)ov.style.display='flex';
+  const slot=$('#tgLoginSlot');
+  if(!slot||slot.dataset.rendered)return;
+  if(!cfg){try{cfg=await api('/api/auth/config');}catch(e){cfg={};}}
+  if(cfg.bot_username){
+    slot.dataset.rendered='1';
+    const s=document.createElement('script');
+    s.async=true;
+    s.src='https://telegram.org/js/telegram-widget.js?22';
+    s.setAttribute('data-telegram-login',cfg.bot_username);
+    s.setAttribute('data-size','large');
+    s.setAttribute('data-onauth','onTelegramAuth');
+    s.setAttribute('data-request-access','write');
+    slot.appendChild(s);
+  }else{
+    const m=$('#loginMsg');
+    if(m)m.textContent='Telegram login is not configured yet (bot username unavailable).';
+  }
+}
+async function logoutUser(){
+  try{await post('/api/auth/logout',{});}catch(e){}
+  location.reload();
+}
+async function bootAuth(){
+  let cfg={};
+  try{cfg=await api('/api/auth/config');}catch(e){}
+  state.authRequired=!!cfg.auth_required;
+  let me=null;
+  try{me=await api('/api/auth/me');}catch(e){}
+  state.currentUser=(me&&me.user)||null;
+  if(state.authRequired&&!state.currentUser){
+    await showLoginOverlay(cfg);
+    return false;
+  }
+  syncUserChip();
+  return true;
 }
 async function loadCore(){
   const results=await Promise.allSettled([
@@ -4555,6 +4624,207 @@ async function saveTelegram(quiet=false){
   await post('/api/telegram',{reply_to_message:$('#tgReply').checked,banlist_enabled:$('#tgBan').checked,access_codes:$('#tgAccessCodes').value,admin_ids:state.tgAdmins.map(Number),network});
   state.telegram=await api('/api/telegram');if(!quiet){toast('Admin settings saved');renderSettings();}
 }
+/* ---------- Payment Screenshot ---------- */
+function syncPaymentStatus(d){
+  const st=d.status||{},cfg=d.config||{};
+  const live=$('#payLiveText'),pill=$('#payLivePill');
+  if(live)live.textContent=st.running?'Sending':'Idle';
+  if(pill)pill.className='live-pill'+(st.running?'':' red');
+  const set=(id,val)=>{const el=$('#'+id);if(el)el.textContent=val;};
+  set('payStatusRunning',st.running?'🟢 Active — sending receipts':'🔴 Idle — ready to start');
+  set('payModeText',st.mode||cfg.sending_mode||'batch');
+  set('payDelayText',num(st.delay)+'s');
+  set('payTemplateCount',num(st.template_count));
+  set('paySentCount',num(st.sent));
+  set('payErrorCount',num(st.errors));
+  const err=$('#payLastError');if(err)err.textContent=st.last_error||'';
+}
+function payReadConfig(){
+  const fixed=($('#payFixedAmount')?.value||'').trim();
+  return {
+    sending_mode:$('#paySendMode')?.value||'batch',
+    delay_between_receipts:Number($('#payDelay')?.value||0),
+    receiver_mode:$('#payReceiverMode')?.value||'random',
+    custom_receiver_name:($('#payReceiverName')?.value||'').trim(),
+    receiver_upi_mode:$('#payReceiverUpiMode')?.value||'random',
+    custom_receiver_upi:($('#payReceiverUpi')?.value||'').trim(),
+    payer_mode:$('#payPayerMode')?.value||'random',
+    custom_payer_name:($('#payPayerName')?.value||'').trim(),
+    custom_amount:fixed===''?null:Number(fixed),
+    amount_min:Number($('#payAmountMin')?.value||0),
+    amount_max:Number($('#payAmountMax')?.value||0),
+    amount_rounding:$('#payRounding')?.value||'thousands',
+    utr_mode:$('#payUtrMode')?.value||'random',
+    custom_utr:($('#payCustomUtr')?.value||'').trim(),
+    datetime_mode:$('#payDatetimeMode')?.value||'random',
+    custom_datetime:($('#payCustomDatetime')?.value||'').trim(),
+    data_realism_level:Number($('#payRealism')?.value||3),
+    target_chat_id:($('#payTargetChat')?.value||'').trim()
+  };
+}
+async function renderPayment(){
+  let d;
+  try{d=await api('/api/payment-screenshot');}
+  catch(e){
+    $('#view').innerHTML=`<section class="card"><div class="card-h"><div class="ci">${icon('i-receipt')}</div><div><h2>Payment Screenshot</h2><p>Generate realistic UPI payment receipt snapshots and send them to Telegram.</p></div></div><div class="empty">Could not load payment screenshot settings.<br><span class="hint">${esc(e.message)}</span><br><br><button class="btn sm" data-act="pay-refresh">${icon('i-refresh')}Retry</button></div></section>`;
+    return;
+  }
+  state.pay=state.pay||{};
+  state.pay.data=d;
+  const cfg=d.config||{},st=d.status||{},tpls=d.templates||[],p=state.pay;
+  const selected=p.template?.id||'';
+  const preview=p.image
+    ?`<img src="${p.image}" alt="Payment receipt preview" style="width:100%;max-width:300px;border-radius:16px;border:1px solid var(--line);display:block;margin:0 auto;box-shadow:0 10px 30px rgba(0,0,0,.25)">`
+    :`<div class="empty" style="min-height:260px;display:grid;place-items:center;text-align:center"><div>${icon('i-receipt')}<br>No preview yet<br><span class="hint">Press Generate preview or choose a template.</span></div></div>`;
+  const tx=p.transaction||null;
+  const txHtml=tx?`<div class="divider"></div><div class="comp-title">Last transaction</div>
+    <div class="kv"><b>Receiver</b><span>${esc(tx.receiver_name)}</span></div>
+    <div class="kv"><b>UPI</b><span>${esc(tx.receiver_upi)}</span></div>
+    <div class="kv"><b>Payer</b><span>${esc(tx.payer_name)}</span></div>
+    <div class="kv"><b>Amount</b><span>${esc(tx.amount_text)}</span></div>
+    <div class="kv"><b>UTR</b><span>${esc(tx.utr)}</span></div>
+    <div class="kv"><b>Date/time</b><span>${esc(tx.datetime_formatted)}</span></div>`:'';
+  const fixedVal=cfg.custom_amount!=null?esc(cfg.custom_amount):'';
+  const dtVal=cfg.custom_datetime?esc(String(cfg.custom_datetime).replace('T',' ').slice(0,16)):'';
+  const opt=(v,cur)=>`<option value="${esc(v)}" ${String(cur??'')===String(v)?'selected':''}>${esc(v)}</option>`;
+  const tplOptions=`<option value="">Random template</option>`+tpls.map(t=>`<option value="${esc(t.id)}" ${t.id===selected?'selected':''}>${esc(t.label)}</option>`).join('');
+  $('#view').innerHTML=`
+  <div class="grid g2">
+    <div class="stack">
+      <section class="card">
+        <div class="card-h"><div class="ci" style="background:rgba(52,211,153,.12);color:#6ee7b7;border-color:rgba(52,211,153,.18)">${icon('i-receipt')}</div><div><h2>Payment Screenshot</h2><p>Generate realistic UPI payment receipt snapshots and send them to Telegram.</p></div><div class="right"><span class="live-pill${st.running?'':' red'}" id="payLivePill"><i></i><span id="payLiveText">${st.running?'Sending':'Idle'}</span></span></div></div>
+        <div class="kv"><b>Status</b><span id="payStatusRunning">${st.running?'🟢 Active — sending receipts':'🔴 Idle — ready to start'}</span></div>
+        <div class="kv"><b>Mode</b><span id="payModeText">${esc(st.mode||cfg.sending_mode||'batch')}</span></div>
+        <div class="kv"><b>Delay</b><span id="payDelayText">${num(st.delay)}s</span></div>
+        <div class="kv"><b>Templates</b><span id="payTemplateCount">${num(st.template_count)}</span></div>
+        <div class="kv"><b>Sent this run</b><span id="paySentCount">${num(st.sent)}</span></div>
+        <div class="kv"><b>Errors</b><span id="payErrorCount">${num(st.errors)}</span></div>
+        <div class="hint" id="payLastError" style="color:#fda4af;margin-top:6px">${esc(st.last_error||'')}</div>
+      </section>
+      <section class="card">
+        <div class="card-h"><div class="ci" style="background:rgba(139,92,246,.14);color:#c4b5fd">${icon('i-zap')}</div><div><h2>Features</h2><p>Every former bot command is a one-click control here</p></div></div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+          <button class="btn soft" data-act="pay-generate">${icon('i-image')}Generate preview</button>
+          <button class="btn primary" data-act="pay-send">${icon('i-send')}Send to Telegram</button>
+          <button class="btn soft" data-act="pay-start" data-mode="batch">${icon('i-zap')}Start batch</button>
+          <button class="btn soft" data-act="pay-start" data-mode="continuous">${icon('i-refresh')}Start continuous</button>
+          <button class="btn danger" data-act="pay-stop">${icon('i-mute')}Stop sending</button>
+          <button class="btn ghost" data-act="pay-refresh">${icon('i-refresh')}Refresh status</button>
+        </div>
+        <div class="hint" style="margin-top:9px">Start batch sends every template once. Start continuous keeps cycling until you press Stop. Target chat comes from Configuration${d.default_target?` (default admin: <b>${esc(d.default_target)}</b>)`:''}.</div>
+      </section>
+    </div>
+    <div class="stack">
+      <section class="card">
+        <div class="card-h"><div class="ci">${icon('i-image')}</div><div><h2>Preview</h2><p>Latest generated receipt snapshot</p></div>${p.template?`<div class="right"><span class="badge violet">${esc(p.template.label)}</span></div>`:''}</div>
+        <div class="field"><label>Template</label><select id="payTemplate">${tplOptions}</select></div>
+        <div id="payPreviewBox">${preview}</div>
+        ${p.caption?`<div class="hint" style="text-align:center;margin-top:8px">${esc(p.caption)}</div>`:''}
+        ${p.image?`<div class="row" style="margin-top:9px"><a class="btn sm soft" href="${p.image}" download="payment-screenshot.jpg">${icon('i-down')}Download JPG</a><button class="btn sm ghost" data-act="pay-send">${icon('i-send')}Send this to Telegram</button></div>`:''}
+        ${txHtml}
+      </section>
+      <section class="card">
+        <div class="card-h"><div class="ci" style="background:rgba(251,191,36,.12);color:#fcd34d;border-color:rgba(251,191,36,.18)">${icon('i-settings')}</div><div><h2>Configuration</h2><p>Receiver, amount, UTR, date/time and delivery</p></div></div>
+        <div class="f2">
+          <div class="field"><label>Receiver mode</label><select id="payReceiverMode">${opt('random',cfg.receiver_mode)}${opt('custom',cfg.receiver_mode)}</select></div>
+          <div class="field"><label>Receiver name</label><input id="payReceiverName" value="${esc(cfg.custom_receiver_name||'')}" placeholder="Custom receiver name"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Receiver UPI mode</label><select id="payReceiverUpiMode">${opt('random',cfg.receiver_upi_mode)}${opt('custom',cfg.receiver_upi_mode)}</select></div>
+          <div class="field"><label>Receiver UPI</label><input id="payReceiverUpi" value="${esc(cfg.custom_receiver_upi||'')}" placeholder="name@bank"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Payer mode</label><select id="payPayerMode">${opt('random',cfg.payer_mode)}${opt('custom',cfg.payer_mode)}</select></div>
+          <div class="field"><label>Payer name</label><input id="payPayerName" value="${esc(cfg.custom_payer_name||'')}" placeholder="Custom payer name"></div>
+        </div>
+        <div class="divider"></div>
+        <div class="comp-title">Amount</div>
+        <div class="f2">
+          <div class="field"><label>Fixed amount (₹, blank = range)</label><input id="payFixedAmount" type="number" min="1" value="${fixedVal}" placeholder="e.g. 1050"></div>
+          <div class="field"><label>Rounding</label><select id="payRounding">${opt('thousands',cfg.amount_rounding)}${opt('hundreds',cfg.amount_rounding)}</select></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Min amount (₹)</label><input id="payAmountMin" type="number" min="1" value="${esc(cfg.amount_min)}"></div>
+          <div class="field"><label>Max amount (₹)</label><input id="payAmountMax" type="number" min="1" value="${esc(cfg.amount_max)}"></div>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">${(d.presets||[]).map(x=>`<button class="btn sm ghost" data-act="pay-preset" data-min="${x.min}" data-max="${x.max}">${esc(x.label)}</button>`).join('')}</div>
+        <div class="f2">
+          <div class="field"><label>UTR mode</label><select id="payUtrMode">${opt('random',cfg.utr_mode)}${opt('custom',cfg.utr_mode)}</select></div>
+          <div class="field"><label>Custom UTR (12 digits)</label><input id="payCustomUtr" maxlength="12" value="${esc(cfg.custom_utr||'')}" placeholder="12-digit UTR"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Date/time mode</label><select id="payDatetimeMode">${opt('random',cfg.datetime_mode)}${opt('custom',cfg.datetime_mode)}</select></div>
+          <div class="field"><label>Custom date/time</label><input id="payCustomDatetime" value="${dtVal}" placeholder="YYYY-MM-DD HH:MM"></div>
+        </div>
+        <div class="divider"></div>
+        <div class="f2">
+          <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
+          <div class="field"><label>Delay between receipts (s)</label><input id="payDelay" type="number" min="0" max="3600" value="${esc(cfg.delay_between_receipts)}"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Realism level</label><select id="payRealism">${[1,2,3,4,5].map(n=>opt(n,cfg.data_realism_level)).join('')}</select></div>
+          <div class="field"><label>Target chat ID</label><input id="payTargetChat" value="${esc(cfg.target_chat_id||'')}" placeholder="${esc(d.default_target||'Admin chat ID')}"></div>
+        </div>
+        <div class="row" style="margin-top:4px"><button class="btn primary" data-act="pay-save">${icon('i-check')}Save configuration</button><button class="btn sm soft" data-act="pay-random">${icon('i-refresh')}Randomize fields</button></div>
+      </section>
+      <section class="card">
+        <div class="card-h"><div class="ci" style="background:rgba(34,211,238,.12);color:#67e8f9;border-color:rgba(34,211,238,.18)">${icon('i-image')}</div><div><h2>Templates</h2><p>${tpls.length} receipt design(s) available</p></div></div>
+        <div class="stack" style="gap:6px">${tpls.length?tpls.map(t=>`<div class="item"><div class="grow"><b>${esc(t.label)}</b><small>${esc(t.path)} · ${esc(t.app)}</small></div><button class="mini" data-act="pay-generate" data-template="${esc(t.id)}">Preview</button><button class="mini" data-act="pay-send" data-template="${esc(t.id)}">Send</button></div>`).join(''):'<div class="empty">No templates found</div>'}</div>
+      </section>
+    </div>
+  </div>`;
+  clearInterval(state.pay.timer);
+  state.pay.timer=setInterval(async()=>{
+    if(state.section!=='payment'||!document.querySelector('#payLivePill')){clearInterval(state.pay.timer);return;}
+    if(document.visibilityState!=='visible')return;
+    try{const d2=await api('/api/payment-screenshot');state.pay.data=d2;syncPaymentStatus(d2);}catch(e){}
+  },4000);
+}
+async function payGenerate(template){
+  const tpl=template||$('#payTemplate')?.value||'';
+  try{
+    const r=await post('/api/payment-screenshot/generate',{template:tpl});
+    state.pay=state.pay||{};
+    state.pay.image=r.image;state.pay.caption=r.caption;
+    state.pay.transaction=r.transaction;state.pay.template=r.template;
+    toast('Screenshot generated');
+    await renderPayment();
+  }catch(e){toast(e.message,true)}
+}
+async function paySend(template){
+  const tpl=template||$('#payTemplate')?.value||'';
+  try{
+    const r=await post('/api/payment-screenshot/send',{template:tpl});
+    state.pay=state.pay||{};
+    if(r.template)state.pay.template=r.template;
+    toast('Sent to Telegram'+(r.caption?' · '+r.caption:''));
+    await renderPayment();
+  }catch(e){toast(e.message,true)}
+}
+async function payStart(mode){
+  try{
+    const r=await post('/api/payment-screenshot/start',{mode});
+    state.pay=state.pay||{};state.pay.data=r;
+    toast('Started '+mode+' sending');
+    await renderPayment();
+  }catch(e){toast(e.message,true)}
+}
+async function payStop(){
+  try{
+    const r=await post('/api/payment-screenshot/stop',{});
+    state.pay=state.pay||{};state.pay.data=r;
+    toast('Sending stopped');
+    await renderPayment();
+  }catch(e){toast(e.message,true)}
+}
+async function paySaveConfig(){
+  try{
+    const r=await post('/api/payment-screenshot/config',payReadConfig());
+    state.pay=state.pay||{};state.pay.data=r;
+    toast('Configuration saved');
+    await renderPayment();
+  }catch(e){toast(e.message,true)}
+}
 /* ---------- actions ---------- */
 async function refreshAll(){
   const target=state.section;
@@ -4568,6 +4838,8 @@ async function handleAction(act,el){
   switch(act){
     case 'go':return go(el.dataset.target);
     case 'refresh':return refreshAll();
+    case 'logout':return logoutUser();
+    case 'show-login':return showLoginOverlay();
     case 'drawer-close':return closeDrawer();
     case 'sessions-toggle':state.sessionsOpen=!state.sessionsOpen;renderSessionsPanel();if(state.sessionsOpen)loadSessions();return;
     case 'tools-toggle':state.toolsOpen=!state.toolsOpen;syncToolsPop();if(state.toolsOpen)loadToolToggles();return;
@@ -4813,6 +5085,25 @@ async function handleAction(act,el){
       try{const r=await post('/api/learning/run',{});toast('Learned '+num(r.learned)+' lesson(s), '+num(r.pending)+' pending');state.persona=await api('/api/persona');await loadLearningHistory()}finally{el.disabled=false;el.textContent=old}
       return;
     }
+    case 'pay-refresh':return renderPayment();
+    case 'pay-generate':return payGenerate(el.dataset.template||'');
+    case 'pay-send':return paySend(el.dataset.template||'');
+    case 'pay-start':return payStart(el.dataset.mode||'batch');
+    case 'pay-stop':return payStop();
+    case 'pay-save':return paySaveConfig();
+    case 'pay-preset':{
+      if($('#payAmountMin'))$('#payAmountMin').value=el.dataset.min;
+      if($('#payAmountMax'))$('#payAmountMax').value=el.dataset.max;
+      if($('#payFixedAmount'))$('#payFixedAmount').value='';
+      toast('Amount range filled — press Save configuration');
+      return;
+    }
+    case 'pay-random':{
+      ['payReceiverMode','payReceiverUpiMode','payPayerMode','payUtrMode','payDatetimeMode'].forEach(id=>{const f=$('#'+id);if(f)f.value='random';});
+      if($('#payFixedAmount'))$('#payFixedAmount').value='';
+      toast('Random modes selected — press Save configuration');
+      return;
+    }
     case 'schedule-add':return addSchedule();
     case 'schedule-del':await del('/api/schedule/'+encodeURIComponent(el.dataset.id));const sd=await api('/api/schedule');state.schedules=sd.schedules||[];toast('Schedule removed');return renderSchedules();
     case 'schedule-toggle':{
@@ -5002,6 +5293,7 @@ syncNavFade();
 /* ---------- boot ---------- */
 (async function boot(){
   try{
+    if(!await bootAuth())return;
     await loadCore();
     route();
     syncNavFade();

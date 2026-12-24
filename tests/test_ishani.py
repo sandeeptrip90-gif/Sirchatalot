@@ -5344,6 +5344,11 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert 'localStorage.getItem(PROMPT_KEY' in html
     # the given prompt is also persisted server-side and shown back in the box
     assert 'd.describe_prompt' in html
+    # telegram login widget + overlay are wired into the boot flow
+    assert 'onTelegramAuth' in html
+    assert '/api/auth/telegram' in html
+    assert 'id="loginOverlay"' in html
+    assert 'data-act="show-login"' in html
     assert '{describe_prompt:givenPrompt}' in html
     assert "{describe_prompt:''}" in html
     assert 'Update</button>' in html

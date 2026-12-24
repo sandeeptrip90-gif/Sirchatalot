@@ -6,19 +6,24 @@ application as /health, on the same port as the Telegram process. Every endpoint
 reuses the existing ChatManager / Database / FilesRAG / MemoryStore / registries;
 no second AI engine or duplicated storage is created.
 
-Access: the UI and API are intentionally open (no login token). Bind the port
-to a trusted network / private service; `/health` stays public by design.
+Access: optional platform login (Telegram Login widget + signed session
+cookie). Protection is enforced only when SIRCHATALOT_REQUIRE_AUTH=1 or the
+``auth_required`` meta flag is set, so existing single-operator deployments
+keep working until the operator completes login setup; ``/health`` and the
+auth endpoints stay public by design.
 '''
 
 import base64
 import binascii
 import asyncio
 import hashlib
+import hmac
 import json
 from collections import OrderedDict
 from io import BytesIO
 import mimetypes
 import os
+import random
 import re
 import secrets
 import time
@@ -35,8 +40,9 @@ from sirchatalot.broadcasts import (MEDIA_METHODS, BroadcastService,
                                     ScheduleService, new_schedule_id)
 from sirchatalot.commands import (COMMAND_SPECS, CommandCenter,
                                   CommandContext)
-from sirchatalot.db import (COMMON_USER, RAG_TOOL_GROUPS, WEB_TOOL_GROUPS,
-                            Database)
+from sirchatalot.db import (COMMON_USER, RAG_TOOL_GROUPS, SESSION_TTL_SECONDS,
+                            WEB_TOOL_GROUPS, Database, create_session_token,
+                            verify_session_token)
 from sirchatalot.groups import (DEFAULT_GROUP_SETTINGS, GroupStore,
                                 normalize_settings)
 from sirchatalot.logging_setup import get_logger
@@ -56,6 +62,14 @@ OVERRIDES_KEY = 'dashboard_overrides'
 DESCRIBE_PROMPT_KEY = 'persona_describe_prompt'
 DESCRIBE_PROMPT_UPDATED_KEY = 'persona_describe_prompt_updated'
 DESCRIBE_PROMPT_MAX_CHARS = 20000
+# Platform login (Telegram Login widget): signed cookie session. The public
+# paths below never require a session; every other /api/* route does when
+# auth is required (env SIRCHATALOT_REQUIRE_AUTH or the auth_required meta).
+SESSION_COOKIE = 'sc_session'
+AUTH_PUBLIC_PATHS = frozenset({
+    '/api/auth/config', '/api/auth/telegram', '/api/auth/me',
+    '/api/auth/logout'})
+AUTH_MAX_AGE_SECONDS = 86400  # telegram auth_date freshness window (24h)
 DEFAULT_DASHBOARD_PATH = Path(__file__).resolve().parent.parent / 'web' / 'dashboard.html'
 LOG_PATH = './logs/sirchatalot.log'
 
@@ -279,6 +293,7 @@ class DashboardServer:
         # re-download the OpenAPI spec / re-probe endpoints every tick.
         self._invokeai_status_cache: tuple | None = None
         self._model_test_cache: dict = {}
+        self._account_cache: dict = {}
         # Bounded LRU cache for campaign/generated images (raw + resized
         # thumbnails) so the saved-campaigns grid doesn't re-fetch from
         # InvokeAI or re-decode base64 uploads on every page load.
@@ -289,6 +304,15 @@ class DashboardServer:
         self._campaign_running: set = set()
         # pristine sections, used to re-enable features toggled off at runtime
         self._base_cfg = cfg.model_copy(deep=True)
+        # Payment Screenshot generator: lazy Playwright engine + batch task state.
+        self._pay_service = None
+        self._payment_task = None
+        self._payment_running = False
+        self._payment_active_mode = ''
+        self._payment_sent = 0
+        self._payment_errors = 0
+        self._payment_last_sent = ''
+        self._payment_last_error = ''
 
     # ---- helpers ----
 
@@ -4812,6 +4836,229 @@ class DashboardServer:
         await self._rebuild_services()
         return await self.features(request)
 
+    # ---- payment screenshot ----
+
+    def _pay_screenshot_service(self):
+        if self._pay_service is None:
+            from sirchatalot.payment_screenshot import PaymentScreenshotService
+            self._pay_service = PaymentScreenshotService(self.db)
+        return self._pay_service
+
+    def _default_payment_target(self) -> str:
+        admin = getattr(self.cfg.telegram, 'admin_id', None)
+        if not admin:
+            ids = getattr(self.cfg.telegram, 'admin_ids', None) or []
+            admin = ids[0] if ids else None
+        return str(admin) if admin else ''
+
+    def _resolve_payment_target(self, cfg: dict, override=None):
+        raw = (str(override or '').strip()
+               or str(cfg.get('target_chat_id') or '').strip()
+               or self._default_payment_target())
+        if not raw:
+            raise ValueError('Choose a Telegram target chat ID first')
+        if raw.lstrip('-').isdigit():
+            return int(raw)
+        if raw.startswith('@'):
+            return raw
+        raise ValueError('Target chat ID must be numeric or an @username')
+
+    async def _payment_payload(self) -> dict:
+        svc = self._pay_screenshot_service()
+        config = await svc.get_config()
+        templates = svc.templates()
+        if self._payment_task is not None and self._payment_task.done():
+            self._payment_running = False
+            self._payment_active_mode = ''
+            self._payment_task = None
+        running = self._payment_running
+        return {
+            'config': config,
+            'templates': templates,
+            'default_target': self._default_payment_target(),
+            'presets': [
+                {'label': '₹1k–10k', 'min': 1000, 'max': 10000},
+                {'label': '₹5k–50k', 'min': 5000, 'max': 50000},
+                {'label': '₹10k–1L', 'min': 10000, 'max': 100000},
+                {'label': '₹25k–2L', 'min': 25000, 'max': 200000},
+            ],
+            'status': {
+                'running': running,
+                'mode': self._payment_active_mode or config.get('sending_mode', 'batch'),
+                'delay': config.get('delay_between_receipts', 4),
+                'template_count': len(templates),
+                'sent': self._payment_sent,
+                'errors': self._payment_errors,
+                'last_sent_at': self._payment_last_sent,
+                'last_error': self._payment_last_error,
+            },
+        }
+
+    async def payment_state(self, request):
+        return self._ok(**await self._payment_payload())
+
+    async def payment_config_save(self, request):
+        body = await self._json(request)
+        svc = self._pay_screenshot_service()
+        try:
+            await svc.save_config(body)
+        except ValueError as exc:
+            return self._fail(str(exc))
+        return self._ok(**await self._payment_payload())
+
+    async def payment_generate(self, request):
+        body = await self._json(request)
+        svc = self._pay_screenshot_service()
+        try:
+            result = await svc.generate(body.get('template') or None)
+        except ValueError as exc:
+            return self._fail(str(exc))
+        except Exception as exc:
+            logger.warning('Payment screenshot generation failed (%s)',
+                           type(exc).__name__)
+            return self._fail(str(exc) or 'Could not generate screenshot')
+        return self._ok(image=result['image'], caption=result['caption'],
+                        transaction=result['transaction'],
+                        template=result['template'])
+
+    async def payment_send(self, request):
+        from telegram import InputFile
+        body = await self._json(request)
+        svc = self._pay_screenshot_service()
+        bot = getattr(self.application, 'bot', None)
+        if bot is None:
+            return self._fail('Telegram bot is not connected')
+        try:
+            cfg = await svc.get_config()
+            target = self._resolve_payment_target(cfg, body.get('chat_id'))
+            result = await svc.generate(body.get('template') or None, config=cfg)
+        except ValueError as exc:
+            return self._fail(str(exc))
+        except Exception as exc:
+            logger.warning('Payment screenshot generation failed (%s)',
+                           type(exc).__name__)
+            return self._fail(str(exc) or 'Could not generate screenshot')
+        try:
+            await bot.send_photo(
+                chat_id=target,
+                photo=InputFile(BytesIO(result['jpeg']),
+                                filename='payment-screenshot.jpg'),
+                caption=result['caption'])
+        except Exception as exc:
+            self._payment_errors += 1
+            self._payment_last_error = f'{type(exc).__name__}: {exc}'[:300]
+            logger.warning('Could not send payment screenshot (%s)',
+                           type(exc).__name__)
+            return self._fail('Could not send screenshot to Telegram')
+        self._payment_sent += 1
+        self._payment_last_sent = datetime.now(timezone.utc).isoformat()
+        return self._ok(sent=True, chat_id=str(target),
+                        caption=result['caption'],
+                        template=result['template'],
+                        transaction=result['transaction'])
+
+    async def payment_start(self, request):
+        body = await self._json(request)
+        if self._payment_running and self._payment_task is not None \
+                and not self._payment_task.done():
+            return self._fail('Payment screenshots are already being sent', 409)
+        bot = getattr(self.application, 'bot', None)
+        if bot is None:
+            return self._fail('Telegram bot is not connected')
+        svc = self._pay_screenshot_service()
+        cfg = await svc.get_config()
+        try:
+            target = self._resolve_payment_target(cfg, body.get('chat_id'))
+        except ValueError as exc:
+            return self._fail(str(exc))
+        mode = str(body.get('mode') or cfg.get('sending_mode') or 'batch').lower()
+        if mode not in ('batch', 'continuous'):
+            return self._fail('mode must be batch or continuous')
+        if not svc.templates():
+            return self._fail('No payment screenshot templates were found')
+        self._payment_running = True
+        self._payment_active_mode = mode
+        self._payment_sent = 0
+        self._payment_errors = 0
+        self._payment_last_error = ''
+        self._payment_task = asyncio.create_task(
+            self._payment_run(mode, target, cfg, bot))
+        return self._ok(**await self._payment_payload())
+
+    async def _payment_run(self, mode: str, target, cfg: dict, bot) -> None:
+        svc = self._pay_screenshot_service()
+        templates = svc.templates()
+        delay = max(0, int(cfg.get('delay_between_receipts', 4)))
+        try:
+            while True:
+                order = list(templates)
+                random.shuffle(order)
+                for meta in order:
+                    if not self._payment_running:
+                        return
+                    await self._payment_send_one(svc, bot, meta, target, cfg)
+                    if not self._payment_running:
+                        return
+                    if mode == 'continuous' and delay:
+                        await asyncio.sleep(delay)
+                if mode == 'batch':
+                    try:
+                        await bot.send_message(chat_id=target,
+                                               text='Batch sending completed')
+                    except Exception:
+                        logger.debug('Could not send payment batch completion notice',
+                                     exc_info=True)
+                    return
+                if delay:
+                    await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception('Payment screenshot run failed')
+            self._payment_last_error = f'{type(exc).__name__}: {exc}'[:300]
+            self._payment_errors += 1
+        finally:
+            self._payment_running = False
+            self._payment_active_mode = ''
+            self._payment_task = None
+
+    async def _payment_send_one(self, svc, bot, meta: dict, target, cfg: dict) -> None:
+        from telegram import InputFile
+        try:
+            result = await svc.generate(meta['id'], config=cfg)
+            await bot.send_photo(
+                chat_id=target,
+                photo=InputFile(BytesIO(result['jpeg']),
+                                filename='payment-screenshot.jpg'),
+                caption=result['caption'])
+            self._payment_sent += 1
+            self._payment_last_sent = datetime.now(timezone.utc).isoformat()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._payment_errors += 1
+            self._payment_last_error = (
+                f"{meta.get('label') or meta.get('id')}: "
+                f'{type(exc).__name__}: {exc}')[:300]
+            logger.warning('Could not send payment screenshot %s (%s)',
+                           meta.get('id'), type(exc).__name__)
+
+    async def payment_stop(self, request):
+        self._payment_running = False
+        task = self._payment_task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.debug('Payment screenshot task stopped with an error',
+                             exc_info=True)
+        self._payment_task = None
+        self._payment_active_mode = ''
+        return self._ok(**await self._payment_payload())
+
     async def automation_config(self, request):
         '''Operator automation settings (calculator, deterministic
         routing, chat teach, tool approvals) — all dashboard-editable.'''
@@ -5113,6 +5360,169 @@ class DashboardServer:
         limit = int(request.query.get('limit', '50'))
         history = await self.db.get_web_search_history(user_id, limit)
         return self._ok(history=history)
+
+    # ---- platform login (Telegram Login widget + signed sessions) ----
+
+    async def _auth_required(self) -> bool:
+        env = os.environ.get('SIRCHATALOT_REQUIRE_AUTH', '').strip().casefold()
+        if env in ('0', 'false', 'no', 'off'):
+            return False
+        if env in ('1', 'true', 'yes', 'on'):
+            return True
+        try:
+            return (await self.db.get_meta('auth_required') or '').strip() == '1'
+        except Exception:
+            return False
+
+    def _session_uid(self, request) -> int | None:
+        token = ''
+        auth = request.headers.get('Authorization', '') or ''
+        if auth.casefold().startswith('bearer '):
+            token = auth[7:].strip()
+        if not token:
+            token = request.cookies.get(SESSION_COOKIE, '') or ''
+        return verify_session_token(token) if token else None
+
+    async def _current_account(self, request) -> dict | None:
+        uid = self._session_uid(request)
+        if uid is None:
+            return None
+        hit = self._account_cache.get(uid)
+        if hit is not None and time.monotonic() - hit[0] < 30:
+            return hit[1]
+        try:
+            doc = await self.db.collection('platform_users').find_one(
+                {'_id': str(uid)})
+        except Exception:
+            logger.debug('Could not load platform account', exc_info=True)
+            return None
+        if doc is not None:
+            self._account_cache[uid] = (time.monotonic(), doc)
+        return doc
+
+    @staticmethod
+    def _account_view(doc: dict | None) -> dict | None:
+        if not doc:
+            return None
+        return {
+            'id': str(doc.get('_id')),
+            'first_name': doc.get('first_name') or '',
+            'last_name': doc.get('last_name') or '',
+            'username': doc.get('username') or '',
+            'photo_url': doc.get('photo_url') or '',
+            'role': doc.get('role') or 'user',
+            'created_at': _json_safe(doc.get('created_at')),
+        }
+
+    def _verify_telegram_login(self, data: dict) -> dict | None:
+        '''Verify a Telegram Login Widget payload per the official spec:
+        data-check-string of the present fields (sorted ``key=value`` lines),
+        HMAC-SHA256 keyed by SHA256(bot_token). Returns the normalized
+        Telegram user or None when invalid/stale.'''
+        token = (self.cfg.telegram.token or '').strip()
+        if not token or not isinstance(data, dict):
+            return None
+        provided = str(data.get('hash') or '').casefold()
+        if not provided:
+            return None
+        fields = ('id', 'first_name', 'last_name', 'username', 'photo_url',
+                  'auth_date')
+        pairs = [(k, str(data[k])) for k in fields
+                 if data.get(k) not in (None, '')]
+        if not any(k == 'id' for k, _ in pairs):
+            return None
+        check = '\n'.join(f'{k}={v}' for k, v in sorted(pairs))
+        secret = hashlib.sha256(token.encode()).digest()
+        expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, provided):
+            return None
+        try:
+            auth_date = int(data.get('auth_date') or 0)
+            uid = int(data['id'])
+        except (TypeError, ValueError):
+            return None
+        if abs(time.time() - auth_date) > AUTH_MAX_AGE_SECONDS:
+            return None
+        return {
+            'id': uid,
+            'first_name': str(data.get('first_name') or ''),
+            'last_name': str(data.get('last_name') or ''),
+            'username': str(data.get('username') or ''),
+            'photo_url': str(data.get('photo_url') or ''),
+            'auth_date': auth_date,
+        }
+
+    @staticmethod
+    def _request_is_secure(request) -> bool:
+        proto = (request.headers.get('X-Forwarded-Proto', '')
+                 .split(',')[0].strip().casefold())
+        return proto == 'https' or getattr(request, 'scheme', '') == 'https'
+
+    async def auth_config(self, request):
+        username = self._bot_username_cache or ''
+        if not username:
+            bot = getattr(self.application, 'bot', None)
+            if bot is not None and hasattr(bot, 'get_me'):
+                try:
+                    me = await asyncio.wait_for(bot.get_me(), timeout=3)
+                    username = getattr(me, 'username', '') or ''
+                    if username:
+                        self._bot_username_cache = username
+                except Exception:
+                    username = ''
+        return self._ok(
+            bot_username=username,
+            auth_required=await self._auth_required(),
+            login_enabled=bool(username and (self.cfg.telegram.token or '').strip()))
+
+    async def auth_telegram(self, request):
+        body = await self._json(request)
+        user = self._verify_telegram_login(body)
+        if user is None:
+            return self._fail('Invalid Telegram login', 401)
+        uid = user['id']
+        coll = self.db.collection('platform_users')
+        existing = await coll.find_one({'_id': str(uid)})
+        configured_admins = {
+            int(v) for v in ([self.cfg.telegram.admin_id]
+                             if self.cfg.telegram.admin_id is not None else [])
+            + list(self.cfg.telegram.admin_ids or []) if v is not None}
+        role = (existing or {}).get('role') or 'user'
+        if uid in configured_admins:
+            role = 'admin'
+        elif not existing and not configured_admins \
+                and await coll.count_documents({}) == 0:
+            # Bootstrap: with no configured admin, the first account owns
+            # the platform (the operator logging in first claims it).
+            role = 'admin'
+        now = datetime.now(timezone.utc)
+        doc = {
+            '_id': str(uid),
+            'first_name': user['first_name'], 'last_name': user['last_name'],
+            'username': user['username'], 'photo_url': user['photo_url'],
+            'role': role,
+            'created_at': (existing or {}).get('created_at') or now,
+            'updated_at': now, 'last_login_at': now,
+        }
+        await coll.update_one({'_id': str(uid)}, {'$set': doc}, upsert=True)
+        self._account_cache[uid] = (time.monotonic(), doc)
+        response = self._ok(user=self._account_view(doc), authenticated=True)
+        response.set_cookie(
+            SESSION_COOKIE, create_session_token(uid),
+            httponly=True, samesite='Lax', path='/',
+            max_age=SESSION_TTL_SECONDS, secure=self._request_is_secure(request))
+        return response
+
+    async def auth_me(self, request):
+        account = await self._current_account(request)
+        if account is None:
+            return self._fail('Not logged in', 401)
+        return self._ok(user=self._account_view(account), authenticated=True)
+
+    async def auth_logout(self, request):
+        response = self._ok(authenticated=False)
+        response.del_cookie(SESSION_COOKIE, path='/')
+        return response
 
     # ---- persona / behaviour / learning / personal chat ----
 
@@ -7586,6 +7996,11 @@ class DashboardServer:
         def route(method, path, handler):
             async def wrapped(request):
                 try:
+                    if path.startswith('/api/') \
+                            and path not in AUTH_PUBLIC_PATHS \
+                            and await self._auth_required() \
+                            and await self._current_account(request) is None:
+                        return self._fail('Authentication required', 401)
                     return await handler(request)
                 except Exception as exc:
                     logger.error('Dashboard %s %s failed (%s)', method, path,
@@ -7594,6 +8009,10 @@ class DashboardServer:
             app.router.add_route(method, path, wrapped)
 
         for method, path, handler in [
+            ('GET', '/api/auth/config', self.auth_config),
+            ('POST', '/api/auth/telegram', self.auth_telegram),
+            ('GET', '/api/auth/me', self.auth_me),
+            ('POST', '/api/auth/logout', self.auth_logout),
             ('GET', '/api/status', self.status),
             ('GET', '/api/config', self.config),
             ('GET', '/api/users', self.users),
@@ -7674,6 +8093,12 @@ class DashboardServer:
             ('POST', '/api/behaviour', self.behaviour_save),
             ('GET', '/api/features', self.features),
             ('POST', '/api/features', self.features_save),
+            ('GET', '/api/payment-screenshot', self.payment_state),
+            ('POST', '/api/payment-screenshot/config', self.payment_config_save),
+            ('POST', '/api/payment-screenshot/generate', self.payment_generate),
+            ('POST', '/api/payment-screenshot/send', self.payment_send),
+            ('POST', '/api/payment-screenshot/start', self.payment_start),
+            ('POST', '/api/payment-screenshot/stop', self.payment_stop),
             ('GET', '/api/automation', self.automation_config),
             ('POST', '/api/automation', self.automation_config),
             ('GET', '/api/leads/config', self.lead_config),
@@ -7782,6 +8207,24 @@ class DashboardServer:
             await self.stop()
 
     async def stop(self) -> None:
+        self._payment_running = False
+        task = self._payment_task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        self._payment_task = None
+        if self._pay_service is not None:
+            try:
+                await self._pay_service.close()
+            except Exception:
+                logger.debug('Could not close payment screenshot engine',
+                             exc_info=True)
+            self._pay_service = None
         if self._runner is not None:
             await self._runner.cleanup()
         self._runner = None

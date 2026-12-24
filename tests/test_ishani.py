@@ -883,6 +883,25 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
     assert len(photos) == 2 and photos[1]['chat_id'] == 777
     assert photos[1]['caption'] == 'DM receipt caption'
 
+    # Payment broadcast user targeting is available to every actor, and
+    # All users resolves reachable DM users.
+    nonmaster = await (await api.post('/api/broadcasts', json={
+        'actor_id': 555, 'payment_screenshot': True,
+        'payment_template': '', 'text': 'Non-master DM',
+        'group_ids': [], 'user_ids': ['778'], 'all_users': False,
+        'audience': 'users'})).json()
+    assert nonmaster['ok'] is True and nonmaster['sent'] == 1
+    assert photos[2]['chat_id'] == 778
+    await db.collection('users').insert_one(
+        {'_id': 889, 'name': 'All DM', 'private_seen_at': 1})
+    everyone = await (await api.post('/api/broadcasts', json={
+        'actor_id': 555, 'payment_screenshot': True,
+        'payment_template': '', 'text': 'All users DM',
+        'group_ids': [], 'user_ids': [], 'all_users': True,
+        'audience': 'users'})).json()
+    assert everyone['ok'] is True and everyone['sent'] == 1
+    assert photos[3]['chat_id'] == 889
+
     # Broadcast now rejects album batches and unknown templates cleanly.
     batch = await api.post('/api/broadcasts', json={
         'actor_id': 999, 'payment_screenshot': True,

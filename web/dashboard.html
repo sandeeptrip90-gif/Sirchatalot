@@ -4804,7 +4804,7 @@ async function renderPayment(){
               <button type="button" data-act="pay-tab" data-tab="groups" class="${payTab==='groups'?'on':''}">Groups <b id="payGroupN">${p.groups.size}</b></button>
               <button type="button" data-act="pay-tab" data-tab="users" class="${payTab==='users'?'on':''}">Users <b id="payUserN">${p.users.size}${p.allUsers?'+':''}</b></button>
             </div>
-            <label class="check" style="padding:6px 9px;font-size:10.5px" title="Master only"><input type="checkbox" id="payAllUsers" ${p.allUsers?'checked':''}>All users</label>
+            <label class="check" style="padding:6px 9px;font-size:10.5px"><input type="checkbox" id="payAllUsers" ${p.allUsers?'checked':''}>All users</label>
           </div>
           <input id="paySearch" placeholder="Search groups or users…" value="${esc(p.search||'')}" style="margin-bottom:2px">
           <div class="pick-list" id="payGroupPicks" style="max-height:140px;display:${payTab==='groups'?'block':'none'}">${payGroupPicks}</div>
@@ -4837,7 +4837,7 @@ async function renderPayment(){
           <button class="btn sm soft" data-act="pay-schedule">${icon('i-calendar')}Add schedule</button>
         </div>
         <label class="check" style="margin-top:8px"><input type="checkbox" id="paySchNotify" ${state.pay.schNotify===false?'':'checked'}>Notify admin after scheduled send</label>
-        <div class="hint" style="margin-top:6px">Broadcast now sends one fresh receipt through Broadcast history to selected groups/users (blank = all allowed groups; All users requires Master). Add schedule saves into Automation's scheduler; All templates sends every design as a grouped album. Blank recipients = all verified groups for schedules. Edit the caption yourself or press AI caption to draft it from your model.</div>
+        <div class="hint" style="margin-top:6px">Broadcast now sends one fresh receipt through Broadcast history to selected groups/users (blank = all allowed groups; All users sends to every reachable bot user). Add schedule saves into Automation's scheduler; All templates sends every design as a grouped album. Blank recipients = all verified groups for schedules. Edit the caption yourself or press AI caption to draft it from your model.</div>
         <div class="divider"></div>
         <div class="comp-title">Payment schedules</div>
         <div id="payScheduleList" class="stack" style="gap:7px">${paySchedRows}</div>

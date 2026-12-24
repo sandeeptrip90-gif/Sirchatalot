@@ -212,7 +212,8 @@ class BroadcastService:
     async def send(self, *, actor_id: int, kind: str, text: str,
                    group_ids=None, user_ids=None, all_users=False,
                    media=None, buttons=None, delete_after_seconds: float = 0,
-                   audience: str = 'all', on_progress=None) -> dict:
+                   audience: str = 'all', allow_user_targets: bool = False,
+                   on_progress=None) -> dict:
         '''Send to the selected targets. `on_progress`, when given, is
         awaited after every target with a cumulative
         {done, total, sent, failed, target, kind, ok, error} payload —
@@ -250,7 +251,7 @@ class BroadcastService:
         # unauthorized user broadcast fails before anything is sent.
         recipients = []
         if audience != 'groups' and (user_ids or all_users):
-            if role != ROLE_MASTER:
+            if role != ROLE_MASTER and not allow_user_targets:
                 return {'ok': False,
                         'error': 'User broadcasts are Master Owner only.'}
             recipients = [str(x) for x in (user_ids or []) if str(x).strip()]

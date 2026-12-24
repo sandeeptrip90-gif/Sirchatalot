@@ -6937,6 +6937,7 @@ class DashboardServer:
                 'all_users': bool(body.get('all_users')),
                 'media': stream, 'delete_after_seconds': delete_after,
                 'audience': str(body.get('audience') or 'all'),
+                'allow_user_targets': True,
             }, '', '', None
         media = body.get('media')
         image_token = str(body.get('image_token') or '')

@@ -17,6 +17,7 @@ import hashlib
 import json
 from collections import OrderedDict
 from contextvars import ContextVar
+from copy import deepcopy
 from io import BytesIO
 import mimetypes
 import os
@@ -38,7 +39,8 @@ from sirchatalot.broadcasts import (MEDIA_METHODS, BroadcastService,
 from sirchatalot.commands import (COMMAND_SPECS, CommandCenter,
                                   CommandContext)
 from sirchatalot.db import (COMMON_USER, RAG_TOOL_GROUPS, WEB_TOOL_GROUPS,
-                            Database)
+                            Database, _parse_json_dict,
+                            _sanitize_inherited_overrides)
 from sirchatalot.groups import (DEFAULT_GROUP_SETTINGS, GroupStore,
                                 normalize_settings)
 from sirchatalot.logging_setup import get_logger
@@ -153,8 +155,32 @@ async def load_overrides(db: Database) -> dict:
         return {}
 
 
+def _deep_diff(base, data):
+    '''Minimal overlay that turns ``base`` into ``data`` (for secondary bots
+    so inherited primary settings keep propagating for unchanged keys).'''
+    if isinstance(base, dict) and isinstance(data, dict):
+        out = {}
+        for key, value in data.items():
+            if key not in base:
+                out[key] = deepcopy(value)
+            elif isinstance(base[key], dict) and isinstance(value, dict):
+                diff = _deep_diff(base[key], value)
+                if diff:
+                    out[key] = diff
+            elif base[key] != value:
+                out[key] = deepcopy(value)
+        return out
+    return deepcopy(data)
+
+
 async def save_overrides(db: Database, data: dict) -> None:
-    await db.set_meta(OVERRIDES_KEY, json.dumps(data, default=_json_safe))
+    payload = data
+    parent = getattr(db, 'inherit_db', None)
+    if parent is not None:
+        base = _sanitize_inherited_overrides(
+            _parse_json_dict(await parent.get_meta(OVERRIDES_KEY)))
+        payload = _deep_diff(base, data)
+    await db.set_meta(OVERRIDES_KEY, json.dumps(payload, default=_json_safe))
 
 
 async def persist_model_vision_off(db: Database, model_name: str) -> bool:

@@ -180,6 +180,52 @@ COLLECTIONS = {
 # whitelist/banlist documents (``_id`` = "whitelist"/"banlist") untouched.
 SETTING_PREFIX = 'cfg:'
 
+# Meta keys that belong to one bot's runtime and must never be inherited from
+# the primary database by secondary bots (their own state, schedules,
+# encryption key and per-database index bookkeeping).
+NON_INHERITED_META = frozenset({
+    'bot_paused', 'groups_last_sync', 'embeddings_fingerprint',
+    'sirchatalot_encryption_key', 'rag_inherited_hidden',
+})
+OVERRIDES_META_KEY = 'dashboard_overrides'
+RAG_HIDDEN_META_KEY = 'rag_inherited_hidden'
+
+
+def _parse_json_dict(raw) -> dict:
+    if isinstance(raw, dict):
+        return deepcopy(raw)
+    if not raw or not isinstance(raw, str):
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _deep_merge(base: dict, overlay: dict) -> dict:
+    '''Recursively merge ``overlay`` onto ``base`` (dicts merge, everything
+    else in the overlay replaces the base value).'''
+    out = {key: deepcopy(value) for key, value in (base or {}).items()}
+    for key, value in (overlay or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = deepcopy(value)
+    return out
+
+
+def _sanitize_inherited_overrides(data: dict) -> dict:
+    '''Dashboard overrides inherited by a secondary bot: the primary bot's
+    Telegram token must never leak into (or be applied to) another bot.'''
+    out = deepcopy(data or {})
+    telegram = out.get('telegram')
+    if isinstance(telegram, dict):
+        telegram.pop('token', None)
+        if not telegram:
+            out.pop('telegram', None)
+    return out
+
 # Tool-group names controlled by the RAG / Web dashboard toggles. These are
 # registry group keys (see tools/__init__.py: group defaults to tool name).
 RAG_TOOL_GROUPS = frozenset({'semantic_search', 'read_file'})
@@ -233,9 +279,16 @@ class Database:
     def __init__(self, uri: str | None = None, db_name: str | None = None,
                  collection_prefix: str | None = None, *,
                  client=None, bucket_factory=None,
-                 server_selection_timeout_ms: int | None = None):
+                 server_selection_timeout_ms: int | None = None,
+                 inherit_db: 'Database | None' = None,
+                 seed_collections: tuple[str, ...] = ()):
         self.uri = uri if uri is not None else os.environ.get('MONGODB_URI', '')
         self.db_name = db_name or os.environ.get('MONGODB_DATABASE', DEFAULT_DATABASE)
+        # Secondary bots inherit operator settings, dashboard overrides and
+        # the shared knowledge base from this primary/control database on
+        # read, while every write stays in the bot's own database.
+        self.inherit_db = inherit_db
+        self.seed_collections = tuple(seed_collections or ())
         self.prefix = (collection_prefix if collection_prefix is not None
                        else os.environ.get('MONGODB_COLLECTION_PREFIX',
                                            DEFAULT_COLLECTION_PREFIX))
@@ -280,8 +333,30 @@ class Database:
         self._scheduled_cache = None
         await self._ensure_indexes()
         await self._load_persistent_encryption_key()
+        await self._seed_inherited_collections()
         logger.info('MongoDB connected (database=%s, prefix=%s)',
                     self.db_name, self.prefix)
+
+    async def _seed_inherited_collections(self) -> None:
+        '''One-time copy of content collections from the inherited primary
+        database (training examples, quick replies, MCP servers) into a new
+        secondary bot database when it has none of its own yet.'''
+        if self.inherit_db is None or not self.seed_collections:
+            return
+        for logical in self.seed_collections:
+            try:
+                if await self.collection(logical).count_documents({}) > 0:
+                    continue
+                parent = self.inherit_db.collection(logical)
+                docs = [deepcopy(doc) async for doc in parent.find({})]
+                if not docs:
+                    continue
+                await self.collection(logical).insert_many(docs)
+                logger.info('Seeded %s document(s) into %s from %s',
+                            len(docs), logical, self.db_name)
+            except Exception:
+                logger.warning('Could not seed inherited collection %s',
+                               logical, exc_info=True)
 
     async def _load_persistent_encryption_key(self) -> None:
         '''Load (or generate once) the stable encryption key from meta.
@@ -386,13 +461,38 @@ class Database:
 
     # ---- meta (key-value) ----
 
+    def _meta_inherits(self, key: str) -> bool:
+        if self.inherit_db is None:
+            return False
+        if key in NON_INHERITED_META or key.startswith('sched:'):
+            return False
+        return True
+
+    async def _read_raw_meta(self, key: str):
+        '''Own meta document value, bypassing inheritance and the cache.'''
+        doc = await self.collection('meta').find_one({'_id': key})
+        return doc.get('value') if doc else None
+
+    async def _inherited_meta(self, key: str):
+        parent_raw = await self.inherit_db.get_meta(key)
+        if key != OVERRIDES_META_KEY:
+            return parent_raw
+        base = _sanitize_inherited_overrides(_parse_json_dict(parent_raw))
+        own = _parse_json_dict(await self._read_raw_meta(key))
+        if not base and not own:
+            return None
+        return json.dumps(_deep_merge(base, own), default=str)
+
     @guard(None)
     async def get_meta(self, key: str) -> str | None:
         cached = self._meta_cache.get(key)
         if cached is not None and cached[1] > time.monotonic():
             return cached[0]
-        doc = await self.collection('meta').find_one({'_id': key})
-        value = doc['value'] if doc else None
+        if self._meta_inherits(key):
+            value = await self._inherited_meta(key)
+            self._meta_cache[key] = (value, time.monotonic() + 30.0)
+            return value
+        value = await self._read_raw_meta(key)
         self._meta_cache[key] = (value, time.monotonic() + 30.0)
         return value
 
@@ -400,7 +500,12 @@ class Database:
     async def set_meta(self, key: str, value: str) -> None:
         await self.collection('meta').update_one(
             {'_id': key}, {'$set': {'value': value}}, upsert=True)
-        self._meta_cache[key] = (value, time.monotonic() + 30.0)
+        if self._meta_inherits(key):
+            # Inherited keys are merged with the primary layer on read; drop
+            # the cached merged value so the next read recomputes it.
+            self._meta_cache.pop(key, None)
+        else:
+            self._meta_cache[key] = (value, time.monotonic() + 30.0)
 
     # ---- JSON settings documents (persona, behaviour, groups, commands) ----
 
@@ -422,6 +527,8 @@ class Database:
         if doc:
             stored = doc.get('value')
             value = stored if isinstance(stored, dict) else None
+        if value is None and self.inherit_db is not None:
+            value = await self.inherit_db.get_setting(name)
         self._setting_cache[name] = (value, time.monotonic() + 15.0)
         return deepcopy(value) if value is not None else None
 
@@ -1019,12 +1126,26 @@ class Database:
                 'metadata.owner': str(owner), 'filename': filename,
         }).sort('uploadDate', -1):
             return doc._id
-        return await self._registry_blob_id(owner, filename)
+        own_id = await self._registry_blob_id(owner, filename)
+        if own_id is not None:
+            return own_id
+        if self.inherit_db is not None:
+            key = registry_key(str(owner), filename)
+            if key not in await self._hidden_rag_keys():
+                return await self.inherit_db.get_document_id(owner, filename)
+        return None
 
     @guard(None)
     async def get_document(self, owner: str, filename: str) -> bytes | None:
         '''Fetch a document only for its owner (or the shared "common" owner).'''
         blob_id = await self._registry_blob_id(owner, filename)
+        if blob_id is None and self.inherit_db is not None:
+            # A document uploaded on the primary bot is readable by secondary
+            # bots (owner-scoped) unless the secondary bot deleted it.
+            key = registry_key(str(owner), filename)
+            if key not in await self._hidden_rag_keys():
+                return await self.inherit_db.get_document(owner, filename)
+            return None
         if blob_id and str(blob_id).startswith('s3:'):
             client = await self._media_client()
             if client is None:
@@ -1160,12 +1281,47 @@ class Database:
 
     # ---- RAG documents / chunks ----
 
+    async def _hidden_rag_keys(self) -> set[str]:
+        '''Document keys inherited from the primary bot but removed on this
+        bot (tombstones kept in this bot's own meta, never in the primary).'''
+        if self.inherit_db is None:
+            return set()
+        raw = await self.get_meta(RAG_HIDDEN_META_KEY)
+        if not raw:
+            return set()
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return set()
+        return {str(item) for item in data} if isinstance(data, list) else set()
+
+    async def _update_hidden_rag_keys(self, *, add=(), remove=()) -> None:
+        if self.inherit_db is None:
+            return
+        current = await self._hidden_rag_keys()
+        changed = False
+        for key in add:
+            key = str(key)
+            if key not in current:
+                current.add(key)
+                changed = True
+        for key in remove:
+            key = str(key)
+            if key in current:
+                current.discard(key)
+                changed = True
+        if changed:
+            await self.set_meta(RAG_HIDDEN_META_KEY,
+                                json.dumps(sorted(current)))
+
     @guard(None, write=True)
     async def _upsert_rag_document(self, owner: str, filename: str, *,
                                    chunk_count: int | None = None,
                                    blob_id: str | None = None,
                                    source: str | None = None,
                                    fingerprint: str | None = None) -> None:
+        await self._update_hidden_rag_keys(
+            remove=[registry_key(owner, filename)])
         set_fields = {'updated_at': self._now()}
         if chunk_count is not None:
             set_fields['chunk_count'] = chunk_count
@@ -1188,6 +1344,8 @@ class Database:
                                blob_id: str | None = None,
                                fingerprint: str | None = None,
                                replace: bool = True) -> None:
+        await self._update_hidden_rag_keys(
+            remove=[registry_key(owner, filename)])
         set_fields = {}
         if chunk_count is not None:
             set_fields['chunk_count'] = chunk_count
@@ -1215,16 +1373,38 @@ class Database:
     async def list_rag_documents(self, owner: str | None = None) -> list[dict]:
         query = {'owner': str(owner)} if owner is not None else {}
         cursor = self.collection('rag_documents').find(query).sort('added_at', ASCENDING)
-        return [doc async for doc in cursor]
+        own = [doc async for doc in cursor]
+        if self.inherit_db is None:
+            return own
+        hidden = await self._hidden_rag_keys()
+        own_ids = {doc.get('_id') for doc in own}
+        inherited = [
+            doc for doc in await self.inherit_db.list_rag_documents(owner)
+            if doc.get('_id') not in own_ids and doc.get('_id') not in hidden
+        ]
+        merged = inherited + own
+        merged.sort(key=lambda doc: str(doc.get('added_at') or ''))
+        return merged
 
     @guard(None, write=True)
     async def delete_rag_document(self, owner: str, filename: str) -> None:
-        await self.collection('rag_documents').delete_one(
-            {'_id': registry_key(str(owner), filename)})
+        key = registry_key(str(owner), filename)
+        await self.collection('rag_documents').delete_one({'_id': key})
+        if self.inherit_db is not None:
+            parent_doc = await self.inherit_db.collection(
+                'rag_documents').find_one({'_id': key})
+            if parent_doc is not None:
+                await self._update_hidden_rag_keys(add=[key])
 
     @guard(0, write=True)
     async def delete_rag_documents(self, owner: str) -> int:
         result = await self.collection('rag_documents').delete_many({'owner': str(owner)})
+        if self.inherit_db is not None:
+            inherited = await self.inherit_db.list_rag_documents(str(owner))
+            keys = [doc.get('_id') for doc in inherited
+                    if doc.get('_id') and doc.get('owner') == str(owner)]
+            if keys:
+                await self._update_hidden_rag_keys(add=keys)
         return result.deleted_count
 
     @guard(0, write=True)
@@ -1240,11 +1420,33 @@ class Database:
         if filename is not None:
             query['filename'] = filename
         cursor = self.collection('rag_chunks').find(query).sort('chunk_number', ASCENDING)
-        return [doc async for doc in cursor]
+        own = [doc async for doc in cursor]
+        if self.inherit_db is None:
+            return own
+        own_ids = {doc.get('document_id') for doc in own}
+        hidden = await self._hidden_rag_keys()
+        excluded = own_ids | hidden
+        inherited = [
+            doc for doc in await self.inherit_db.find_chunks(owners, filename)
+            if doc.get('document_id') not in excluded
+        ]
+        merged = own + inherited
+        merged.sort(key=lambda doc: (doc.get('chunk_number') is None,
+                                     doc.get('chunk_number') or 0))
+        return merged
 
     @guard(0)
     async def count_chunks(self) -> int:
-        return await self.collection('rag_chunks').count_documents({})
+        own_count = await self.collection('rag_chunks').count_documents({})
+        if self.inherit_db is None:
+            return own_count
+        own_ids = set(await self.collection('rag_chunks').distinct('document_id'))
+        hidden = await self._hidden_rag_keys()
+        excluded = own_ids | hidden
+        parent_query = {'document_id': {'$nin': list(excluded)}} if excluded else {}
+        parent_count = await self.inherit_db.collection(
+            'rag_chunks').count_documents(parent_query)
+        return own_count + parent_count
 
     @guard(0, write=True)
     async def delete_chunks(self, query: dict) -> int:

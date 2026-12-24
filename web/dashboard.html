@@ -464,6 +464,15 @@ border-color:rgba(255,255,255,.2);
 backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);
 box-shadow:inset 0 1px 0 rgba(255,255,255,.24),0 24px 50px -18px rgba(0,0,0,.75)}
 @media(max-width:640px){.drawer{border-radius:0}}
+/* Action buttons: glowing loading bar while a request is in flight. */
+.load-glow{position:relative!important;overflow:hidden;isolation:isolate;pointer-events:none;cursor:progress}
+.load-glow::after{content:"";position:absolute;left:7px;right:7px;bottom:2px;height:2px;border-radius:99px;z-index:9;pointer-events:none;
+background:linear-gradient(90deg,transparent 0%,rgba(167,139,250,.9) 22%,#67e8f9 48%,#ffffff 60%,#67e8f9 72%,rgba(167,139,250,.9) 84%,transparent 100%);
+background-size:220% 100%;box-shadow:0 0 8px rgba(139,92,246,.95),0 0 16px rgba(34,211,238,.65);
+animation:btnGlowSweep 1s linear infinite}
+.btn.primary.load-glow::after{background:linear-gradient(90deg,transparent 0%,#ffffff 25%,#a5f3fc 50%,#ffffff 62%,#67e8f9 82%,transparent 100%);background-size:220% 100%;box-shadow:0 0 10px rgba(255,255,255,.9),0 0 18px rgba(34,211,238,.85)}
+.mini.load-glow::after,.ratio-chip.load-glow::after,.img-chip.load-glow::after{left:4px;right:4px;bottom:1px;height:1.5px}
+@keyframes btnGlowSweep{0%{background-position:210% 0}100%{background-position:-110% 0}}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
 .aud-card,.sched{background:rgba(15,20,36,.94)}
 .ins,.btn,.icon-btn,.tabs,.drawer,#toast{background-color:rgba(15,20,36,.94)}
@@ -5280,7 +5289,12 @@ document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-act]');
   if(!el)return;
   if(e.target.closest('input,textarea,select')&&el.tagName!=='LABEL')return;
+  const loadBtn=el.closest('button,.btn,.mini,.icon-btn,.img-chip,.ratio-chip,.tpl-chip,.session-main');
+  const canGlow=loadBtn&&!loadBtn.classList.contains('send-btn')&&!loadBtn.disabled;
+  let loadTimer=null;
+  if(canGlow)loadTimer=setTimeout(()=>{if(loadBtn.isConnected!==false)loadBtn.classList.add('load-glow')},70);
   try{await handleAction(el.dataset.act,el)}catch(err){console.error(err);toast(err.message||'Something went wrong',true)}
+  finally{if(loadTimer)clearTimeout(loadTimer);if(loadBtn)loadBtn.classList.remove('load-glow')}
 });
 document.addEventListener('change',async e=>{
   const t=e.target;

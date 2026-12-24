@@ -366,7 +366,11 @@ class BotManager:
 
         cfg = self.primary_cfg.model_copy(deep=True)
         cfg.telegram.token = token
-        bot_db = Database(db_name=str(record.get('db_name') or ''))
+        bot_db = Database(
+            db_name=str(record.get('db_name') or ''),
+            inherit_db=self.primary_db or self.control_db,
+            seed_collections=('training_examples', 'quick_replies',
+                              'mcp_servers'))
         application = build_application(cfg, bot_db, _NoopWatchdog(),
                                         shared_bot_data={},
                                         enable_dashboard=False)

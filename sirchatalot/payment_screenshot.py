@@ -537,7 +537,12 @@ def _template_meta(path: Path) -> dict[str, Any]:
     app, label = 'Payment', path.stem.replace('_', ' ').title()
     if 'gpay' in stem or 'google' in stem:
         app = 'Google Pay'
-        label = 'Google Pay · Light' if 'light' in stem else 'Google Pay · Dark'
+        if 'dark_light' in stem:
+            label = 'Google Pay · Light'
+        elif 'light' in stem:
+            label = 'Google Pay · Light (Classic)'
+        else:
+            label = 'Google Pay · Dark'
     elif 'slice' in stem:
         app = 'Slice'
         label = 'Slice'

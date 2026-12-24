@@ -849,19 +849,21 @@ class SnapshotEngine:
         if not self._page or not src:
             return
         rot = random.uniform(-22, 22)
-        size = random.randint(100, 140)
-        jitter_x, jitter_y = random.randint(-14, 14), random.randint(-12, 12)
+        size = random.randint(82, 100)
+        jitter_x, jitter_y = random.randint(-6, 6), random.randint(-4, 4)
         await self._page.evaluate(
             '''(opts) => {
               const { src, rot, size, jitterX, jitterY } = opts;
-              const node = document.querySelector('.utr') ||
-                document.querySelector('.utr-line .utr');
-              let anchorTop = window.innerHeight * 0.62;
+              // Anchor to the whole UPI transaction line (label + number)
+              // so the stamp sits over that line, not just the digits.
+              const node = document.querySelector('.utr-line') ||
+                document.querySelector('.utr');
+              let anchorTop = window.innerHeight * 0.80;
               let anchorLeft = window.innerWidth * 0.5;
               if (node) {
                 const r = node.getBoundingClientRect();
                 if (r.width > 0 && r.height > 0) {
-                  anchorTop = r.top + r.height / 2 + jitterY;
+                  anchorTop = r.top + r.height / 2 + 8 + jitterY;
                   anchorLeft = r.left + r.width / 2 + jitterX;
                 }
               }

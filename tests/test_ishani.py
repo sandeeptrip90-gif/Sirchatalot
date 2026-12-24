@@ -5354,7 +5354,7 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert 'id="botSwitcher"' not in html
     assert '/api/bots/switch' in html
     assert 'id="newBotToken"' in html
-    assert 'bot-switcher-hero' in html
+    assert 'bot-switch-pill' in html and 'bsp-plus' in html
     assert '{describe_prompt:givenPrompt}' in html
     assert "{describe_prompt:''}" in html
     assert 'Update</button>' in html

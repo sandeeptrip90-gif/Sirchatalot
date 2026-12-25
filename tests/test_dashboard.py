@@ -200,6 +200,55 @@ async def test_prompt_preview_remembers_the_given_prompt(client, dashboard,
     assert status == 400
 
 
+async def test_prompt_preview_fills_master_prompt_from_base_persona_section(
+        client, dashboard, monkeypatch):
+    '''When the model omits master_prompt, the preview deterministically
+    extracts the instruction's "Base persona:" section into it, so
+    applying the patch actually updates Base persona instructions.'''
+    server, db, _ = dashboard
+    service = server._services()
+
+    class Result:
+        # Model mapped everything into styles and omitted master_prompt.
+        message = {'content': '{"patch":{"persona":{"name":"Sharvari",'
+                              '"styles":{"Friendly":{"system_message":'
+                              '"Type like a person on their phone."}}}}}'}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+
+    prompt = ('Bot name: Sharvari\nAge: 25\nBase persona:\n'
+              'You are Sharvari, a 25-year-old Indian girl. '
+              'Never say you are an AI.\n\n'
+              'HARD RULES (never break these):\n'
+              '- Exactly ONE question per message.\n\n'
+              'Company: (the only facts allowed from memory)\n'
+              'Name: Spurs Live\nSignup link: [Spurs signup link]\n')
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': prompt}, headers=headers())
+    assert status == 200
+    master = preview['patch']['persona']['master_prompt']
+    assert 'You are Sharvari' in master
+    assert 'HARD RULES' in master
+    assert 'Signup link' not in master
+    assert 'Spurs Live\nSignup link' not in master
+
+    # Applying the patch lands the extracted text in Base persona
+    # instructions (master_prompt), not just styles.
+    status, saved = await jpost(client, '/api/persona',
+                                {k: v for k, v in preview['patch'].items()
+                                 if k != 'runtime'},
+                                headers=headers())
+    assert status == 200
+    assert 'You are Sharvari' in saved['persona']['master_prompt']
+
+
 async def test_prompt_preview_retries_transient_connection_error(
         client, dashboard, monkeypatch):
     '''A blip from the model endpoint is retried once before failing.'''

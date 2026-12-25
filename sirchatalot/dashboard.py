@@ -84,6 +84,34 @@ def _redact_url(url: str | None) -> str | None:
     return url
 
 
+_MASTER_PROMPT_STOP_RE = re.compile(
+    r'(?im)^\s*(company|private chat instructions|group chat instructions|'
+    r'objection handling|keyword responses|fallback|behaviour|'
+    r'personal chat|groups \(global defaults\)|runtime|learning|memory|'
+    r'profit walkthrough|welcome message|goodbye message)\b[^:\n]*:')
+
+
+def _extract_master_prompt(text: str) -> str:
+    '''Pull the "Base persona:" section out of a Describe-your-bot prompt.
+
+    The preview AI sometimes maps personality instructions only into
+    styles/system_prompts and omits master_prompt, so "Base persona
+    instructions" never changes. This deterministic fallback extracts the
+    explicit base-persona section (up to the next top-level section such
+    as Company:/Private chat instructions:) for use as master_prompt.'''
+    match = re.search(
+        r'(?im)^\s*(?:base\s+persona|persona\s+instructions|personality|'
+        r'character(?:\s+instructions|\s+prompt)?|how\s+to\s+behave)'
+        r'\s*:\s*(.*)$', text or '')
+    if not match:
+        return ''
+    body = match.group(1) + '\n' + text[match.end():]
+    stop = _MASTER_PROMPT_STOP_RE.search(body, len(match.group(1)) + 1)
+    if stop:
+        body = body[:stop.start()]
+    return body.strip()[:12000]
+
+
 def _message_text(message: dict) -> str:
     content = message.get('content')
     if isinstance(content, str):
@@ -5943,7 +5971,7 @@ class DashboardServer:
             return self._fail('Model services are not ready', 503)
         configured_styles = (await self._persona_store().get_persona()).get('styles') or {}
         schema = ('Return only a JSON object named patch. Include only explicitly stated settings. '
-                  'Put general personality instructions in master_prompt only when they are not represented by another returned field; never repeat the same instruction in both places. '
+                  'ALWAYS include persona.master_prompt whenever a persona or baseline identity is described: copy the base-persona section of the instruction (e.g. the text after "Base persona:") into master_prompt, even if similar points also appear in styles or system_prompts; never omit master_prompt and never return it empty when personality instructions are given. '
                   'Allowed top-level keys: persona, behaviour, learning, personal, groups, runtime. '
                   'persona fields: name, age, language, master_prompt, company{name,role,join_link,platform_link,end_goal,notes,facts}, system_prompts{private,group}, keyword_responses (object of text replies), fallback, styles (object keyed by style name with description and system_message; use null only to remove a specifically named style), prewritten_messages{welcome,left,dm_welcome}. '
                   'behaviour fields: reply_mode (all|mentions), max_emojis (integer 0-10), ignore_bots, ignore_stickers, ignore_link_only, ignore_acknowledgements, ignore_endings, acknowledgements (array of strings), endings (array of strings), quality{enabled, max_emojis (integer 0-10), strip_markdown_tables, max_characters (integer 0-8000; 0 = no limit)}. '
@@ -6245,6 +6273,21 @@ class DashboardServer:
                     clean[section] = result
             if not clean:
                 raise ValueError('No usable settings were found in the patch')
+            # Deterministic master_prompt fallback: models often map the
+            # base persona only into styles/system_prompts and omit
+            # master_prompt, leaving "Base persona instructions" stale.
+            # When the instruction has an explicit base-persona section,
+            # extract it verbatim into persona.master_prompt.
+            _persona_clean = clean.get('persona')
+            if isinstance(_persona_clean, dict):
+                if not str(_persona_clean.get('master_prompt') or '').strip():
+                    _extracted = _extract_master_prompt(prompt)
+                    if _extracted:
+                        _persona_clean['master_prompt'] = _extracted
+            elif 'persona' not in clean:
+                _extracted = _extract_master_prompt(prompt)
+                if _extracted:
+                    clean['persona'] = {'master_prompt': _extracted}
             if 'runtime' in clean:
                 style = clean['runtime'].get('style')
                 # A single prompt may create a style and select it in the same

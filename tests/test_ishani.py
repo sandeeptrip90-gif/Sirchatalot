@@ -412,6 +412,47 @@ async def test_denied_user_group_message_still_moderated(db):
     assert deleted == [(-1001, 1)]
 
 
+async def test_anonymous_admin_message_is_never_moderated(db):
+    '''Admins posting anonymously (no from_user, sender_chat = the group)
+    must be treated as admins: their messages are never deleted, while a
+    message from any other chat-as-sender still is.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    await groups.ensure_group(-1001, 'Test Group')
+    await groups.update_settings(-1001, {
+        'links_allowed': False, 'link_removal': True,
+        'abuse_removal': True, 'fraud_removal': True})
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    deleted = []
+    ctx = SimpleNamespace(
+        bot=_moderation_bot(deleted),
+        application=type('A', (), {'bot_data': {'services': services}})())
+
+    anon = FakeUpdate('you are a chutiya https://spam.example', 42,
+                      chat_id=-1001, chat_type='supergroup')
+    anon.effective_chat.title = 'Test Group'
+    anon.effective_user = None  # anonymous admin: no from_user
+    anon.message.sender_chat = SimpleNamespace(id=-1001)
+    assert await handlers._is_group_admin(anon, ctx) is True
+    await handlers._group_message_allowed(anon, ctx, services)
+    assert deleted == []
+
+    # Sender is a *different* chat (e.g. a linked channel post): not an
+    # anonymous admin, so moderation still deletes the abusive message.
+    other = FakeUpdate('you are a chutiya', 42, chat_id=-1001,
+                       chat_type='supergroup')
+    other.effective_chat.title = 'Test Group'
+    other.effective_user = None
+    other.message.sender_chat = SimpleNamespace(id=-9999)
+    assert await handlers._is_group_admin(other, ctx) is False
+    await handlers._group_message_allowed(other, ctx, services)
+    assert deleted == [(-1001, 1)]
+
+
 async def test_masked_text_link_entity_is_moderated(db):
     '''A masked link (visible text differs from the target URL) must be
     moderated by its hidden entity URL, not just its visible text.'''

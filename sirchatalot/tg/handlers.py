@@ -125,9 +125,18 @@ def _is_group_chat(chat) -> bool:
 
 async def _is_group_admin(update, context) -> bool:
     chat = update.effective_chat
-    user = update.effective_user
-    if not _is_group_chat(chat) or user is None:
+    if not _is_group_chat(chat):
         return False
+    user = update.effective_user
+    if user is None:
+        # Anonymous admin: an admin posting as the group itself arrives
+        # with no from_user but sender_chat set to this same group chat.
+        # Only admins can post that way, so treat it as an admin message
+        # (moderation-exempt) exactly like a named admin.
+        message = _effective_message(update)
+        sender_chat = getattr(message, 'sender_chat', None)
+        return bool(sender_chat is not None
+                    and int(getattr(sender_chat, 'id', 0) or 0) == int(chat.id))
     try:
         member = await context.bot.get_chat_member(chat.id, user.id)
         return member.status in ('administrator', 'creator')

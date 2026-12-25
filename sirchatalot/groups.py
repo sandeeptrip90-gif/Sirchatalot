@@ -19,6 +19,27 @@ logger = get_logger('groups')
 GROUP_DEFAULTS_KEY = 'group_defaults'
 OWNERS_KEY = 'group_owners'
 
+# Built-in moderation value lists. These are the defaults for the editable
+# abuse_words / fraud_phrases group settings: the dashboard textareas are
+# prefilled with them, so what is shown there is exactly what is checked.
+BUILTIN_ABUSE_WORDS = [
+    'fuck', 'fucking', 'fucker', 'bitch', 'bastard', 'asshole', 'dickhead',
+    'madarchod', 'madarchood', 'maderchod', 'bhosdi', 'bhosdike', 'bhosda',
+    'bhosde', 'bhenchod', 'behenchod', 'bhenchodo', 'behenchodo', 'chutiya',
+    'chutiye', 'chutiyon', 'chutiyapa', 'randi', 'harami', 'haramkhor',
+    'kamina', 'kamine', 'gandu', 'gand', 'saala', 'sala', 'kutta', 'kutte',
+    'lund', 'lavde', 'loda',
+]
+BUILTIN_FRAUD_PHRASES = [
+    'scam', 'fraud', 'fraudster', 'scammer', 'ponzi', 'pyramid scheme',
+    'fake investment', 'guaranteed return', 'guaranteed profit',
+    'guaranteed income', 'guaranteed earning', 'guaranteed paisa',
+    'risk-free', 'risk free', 'double your money', '100% sure',
+    '100% guaranteed', '100% profit', '100% return', 'no loss',
+    'pakka profit', 'pakka return', 'pakka paise', 'pakka income',
+    'fixed daily return', 'fixed daily profit', 'fixed daily income',
+]
+
 # The exact settings keys requested for group management.
 DEFAULT_GROUP_SETTINGS = {
     'group_mode': 'mentions',       # all | mentions | all_except_admins
@@ -29,8 +50,8 @@ DEFAULT_GROUP_SETTINGS = {
     'fraud_removal': True,
     'bot_removal': True,
     'blocked_keywords': [],
-    'abuse_words': [],
-    'fraud_phrases': [],
+    'abuse_words': list(BUILTIN_ABUSE_WORDS),
+    'fraud_phrases': list(BUILTIN_FRAUD_PHRASES),
     'blocked_links': [],
     'allowed_links': [],
     'flood_enabled': False,
@@ -84,28 +105,9 @@ def _link_matches(entry_key: str, link_key: str) -> bool:
     return link_key == entry_key or link_key.startswith(entry_key + '/')
 
 
-ABUSE_RE = re.compile(
-    r'\b(fuck|fucking|fucker|bitch|bastard|asshole|dickhead|'
-    r'madarchod|madarchood|maderchod|bhosdi|bhosdike|bhosda|bhosde|'
-    r'bhenchod|behenchod|bhenchodo|behenchodo|chutiya|chutiye|chutiyon|'
-    r'chutiyapa|randi|harami|haramkhor|kamina|kamine|gandu|gand|'
-    r'saala|sala|kutta|kutte|lund|lavde|loda)\b',
-    re.IGNORECASE,
-)
-
 THREAT_RE = re.compile(
     r'\b(i will kill|kill you|i\'ll kill|maar dunga|maar dalunga|'
     r'jaan se maar|tujhe maar|gala ghont|destroy you|hurt you)\b',
-    re.IGNORECASE,
-)
-
-FRAUD_RE = re.compile(
-    r'\b(scams?|frauds?|fraudster|scammer|ponzi(?: scheme)?|'
-    r'pyramid scheme|fake investment|guaranteed? (?:return|returns|profit|profits|income|earning|earnings)|'
-    r'risk[ -]?free (?:return|profit|investment)|double your money|'
-    r'100% (?:sure|guaranteed|profit|returns?)|no loss|'
-    r'pakka (?:profit|return|paise|income)|guaranteed paisa|'
-    r'fixed daily (?:return|profit|income))\b',
     re.IGNORECASE,
 )
 
@@ -562,13 +564,18 @@ class GroupStore:
                        for entry in (entries or [])
                        if str(entry).strip())
 
-        if settings.get('abuse_removal') and (
-                ABUSE_RE.search(text)
-                or _listed(settings.get('abuse_words'))):
+        # The editable settings lists are the source of truth: effective
+        # settings always carry them (built-ins via the defaults), so what
+        # the operator sees/edits in the dashboard is exactly what matches.
+        abuse_entries = settings.get('abuse_words')
+        if abuse_entries is None:
+            abuse_entries = BUILTIN_ABUSE_WORDS
+        fraud_entries = settings.get('fraud_phrases')
+        if fraud_entries is None:
+            fraud_entries = BUILTIN_FRAUD_PHRASES
+        if settings.get('abuse_removal') and _listed(abuse_entries):
             actions.append({'action': 'delete', 'reason': 'abuse'})
-        if settings.get('fraud_removal') and (
-                FRAUD_RE.search(text)
-                or _listed(settings.get('fraud_phrases'))):
+        if settings.get('fraud_removal') and _listed(fraud_entries):
             actions.append({'action': 'delete', 'reason': 'fraud claim'})
         if THREAT_RE.search(text):
             actions.append({'action': 'delete', 'reason': 'threat'})

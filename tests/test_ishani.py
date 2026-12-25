@@ -205,6 +205,9 @@ async def test_group_defaults_contain_required_keys(db):
                 'join_link', 'welcome_message', 'notes'):
         assert key in defaults
     assert defaults['group_mode'] == 'mentions'
+    # Built-in moderation lists ship as the defaults (prefilled/editable).
+    assert 'chutiya' in defaults['abuse_words']
+    assert 'scam' in defaults['fraud_phrases']
 
 
 async def test_group_default_welcome_is_blank(db):
@@ -335,6 +338,12 @@ async def test_group_moderation_links_abuse_fraud_threat():
     # Allowed-links entry protects the link even with links off.
     strict = dict(custom, links_allowed=False)
     assert GroupStore.moderate('visit btcindia.online/join now', strict) == []
+    # Removing a built-in word from the editable list really removes it:
+    # the saved list is the source of truth, there is no hidden regex.
+    trimmed = dict(DEFAULT_GROUP_SETTINGS, abuse_words=['nalayak'])
+    assert GroupStore.moderate('you are a chutiya', trimmed) == []
+    assert any(a['reason'] == 'abuse'
+               for a in GroupStore.moderate('tu nalayak hai', trimmed))
 
 
 def _moderation_bot(deleted):
@@ -5741,8 +5750,8 @@ def test_prompt_setup_has_complete_example_and_sliders():
                    '/api/learning/history', 'id="lAutoLearn"',
                    'Group defaults', 'data-act="group-defaults"',
                    'abuseWords', 'fraudPhrases', 'blockedLinks', 'allowedLinks',
-                   'Built-in abuse words (script me added',
-                   'Built-in fraud/scam patterns (script me added',
+                   'script ki built-in values pehle se bhari hui hain',
+                   'script ki built-in phrases pehle se bhari hui hain',
                    'data-act="save-identity"', 'data-act="save-behaviour"',
                    'data-act="model-connect"', 'data-act="tg-save"'):
         assert marker in html, marker

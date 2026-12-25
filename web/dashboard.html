@@ -3846,6 +3846,7 @@ function groupSettingsHtml(prefix,s,defaults){
   s=s||{};
   const keys=['bot_muted','links_allowed','link_removal','abuse_removal','fraud_removal','bot_removal','flood_enabled'];
   const custom=k=>defaults&&JSON.stringify(s[k]??null)!==JSON.stringify(defaults[k]??null)?' <span class="badge violet">custom</span>':'';
+  const lines=v=>(v||[]).join('\n');
   return `<div class="field"><label>Reply mode${custom('group_mode')}</label><select id="${prefix}mode"><option value="all" ${s.group_mode==='all'?'selected':''}>All messages</option><option value="all_except_admins" ${s.group_mode==='all_except_admins'?'selected':''}>Everyone except admins (RAG-grounded)</option><option value="mentions" ${s.group_mode==='mentions'?'selected':''}>Mentions / replies only</option></select><div class="hint" style="margin-top:4px">“Everyone except admins”: bot answers all members but never admins; replies are grounded in this group's knowledge (RAG).</div></div>
   <div class="f2"><div class="field"><label>Business name${custom('name')}</label><input id="${prefix}name" value="${esc(s.name||'')}"></div><div class="field"><label>Join link${custom('join_link')}</label><input id="${prefix}join" value="${esc(s.join_link||'')}"></div></div>
   <div class="field"><label>Welcome message${custom('welcome_message')}</label><input id="${prefix}welcome" value="${esc(s.welcome_message||'')}"><div class="hint" style="margin-top:4px">Supports {name}, {group}, {bot}, {join_link}.</div></div>
@@ -3855,12 +3856,19 @@ function groupSettingsHtml(prefix,s,defaults){
     ${keys.map(k=>`<label class="check"><input type="checkbox" id="${prefix}${k}" ${s[k]?'checked':''}>${esc(k.replaceAll('_',' '))}${custom(k)}</label>`).join('')}
   </div>
   <div class="f2"><div class="field"><label>Flood limit${custom('flood_limit')}</label><input id="${prefix}floodLimit" type="number" min="1" max="100" value="${esc(s.flood_limit??8)}"></div><div class="field"><label>Flood window (s)${custom('flood_window_seconds')}</label><input id="${prefix}floodWindow" type="number" min="1" max="300" value="${esc(s.flood_window_seconds??10)}"></div></div>
-  <div class="field"><label>Blocked keywords (one per line)${custom('blocked_keywords')}</label><textarea id="${prefix}blockedKeywords" rows="2">${esc((s.blocked_keywords||[]).join('\n'))}</textarea></div>`;
+  <div class="field"><label>Blocked keywords (one per line)${custom('blocked_keywords')}</label><textarea id="${prefix}blockedKeywords" rows="2">${esc((s.blocked_keywords||[]).join('\n'))}</textarea></div>
+  <div class="divider"></div>
+  <div class="comp-title">Abuse, fraud &amp; link value lists</div>
+  <div class="field"><label>Abuse words (one per line)${custom('abuse_words')}</label><textarea id="${prefix}abuseWords" rows="2" placeholder="ek line me ek abusive word/phrase">${esc(lines(s.abuse_words))}</textarea><div class="hint" style="margin-top:4px">Built-in abuse list ke upar ye custom words bhi match hone par message delete hoga (abuse removal ON ho to).</div></div>
+  <div class="field"><label>Fraud / scam phrases (one per line)${custom('fraud_phrases')}</label><textarea id="${prefix}fraudPhrases" rows="2" placeholder="e.g. instant paisa scheme">${esc(lines(s.fraud_phrases))}</textarea><div class="hint" style="margin-top:4px">Built-in fraud patterns (guaranteed returns, scam, fraud…) ke upar ye phrases bhi match hone par delete hoga (fraud removal ON ho to).</div></div>
+  <div class="field"><label>Blocked links / domains (one per line)${custom('blocked_links')}</label><textarea id="${prefix}blockedLinks" rows="2" placeholder="e.g. spam.example&#10;t.me/scamchannel">${esc(lines(s.blocked_links))}</textarea><div class="hint" style="margin-top:4px">Inse match karne wale links hamesha delete honge (link removal ON ho to), chahe links allowed ON ho.</div></div>
+  <div class="field"><label>Allowed links / domains (one per line)${custom('allowed_links')}</label><textarea id="${prefix}allowedLinks" rows="2" placeholder="e.g. btcindia.online">${esc(lines(s.allowed_links))}</textarea><div class="hint" style="margin-top:4px">Inse match karne wale links delete nahi honge, chahe links allowed OFF ho.</div></div>`;
 }
 function readGroupSettings(prefix){
   const keys=['bot_muted','links_allowed','link_removal','abuse_removal','fraud_removal','bot_removal','flood_enabled'];
   const val=id=>$('#'+prefix+id)?.value||'';
-  const out={group_mode:val('mode'),name:val('name').trim(),join_link:val('join').trim(),welcome_message:val('welcome'),goodbye_message:val('goodbye'),notes:val('notes'),flood_limit:Number(val('floodLimit'))||8,flood_window_seconds:Number(val('floodWindow'))||10,blocked_keywords:val('blockedKeywords').split('\n').map(x=>x.trim()).filter(Boolean)};
+  const lines=id=>val(id).split('\n').map(x=>x.trim()).filter(Boolean);
+  const out={group_mode:val('mode'),name:val('name').trim(),join_link:val('join').trim(),welcome_message:val('welcome'),goodbye_message:val('goodbye'),notes:val('notes'),flood_limit:Number(val('floodLimit'))||8,flood_window_seconds:Number(val('floodWindow'))||10,blocked_keywords:lines('blockedKeywords'),abuse_words:lines('abuseWords'),fraud_phrases:lines('fraudPhrases'),blocked_links:lines('blockedLinks'),allowed_links:lines('allowedLinks')};
   keys.forEach(k=>{out[k]=!!$('#'+prefix+k)?.checked});
   return out;
 }

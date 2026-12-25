@@ -261,6 +261,8 @@ async def test_global_defaults_save_all_fields_and_reload(db):
         'abuse_removal': True, 'fraud_removal': True, 'bot_removal': True,
         'flood_enabled': True, 'flood_limit': 8, 'flood_window_seconds': 10,
         'blocked_keywords': ['spamword', 'crypto scam'],
+        'abuse_words': ['nalayak'], 'fraud_phrases': ['instant paisa scheme'],
+        'blocked_links': ['spam.example'], 'allowed_links': ['btcindia.online'],
     }
     saved = await groups.save_global_settings(payload)
     for key, value in payload.items():
@@ -273,6 +275,10 @@ async def test_global_defaults_save_all_fields_and_reload(db):
     assert effective['notes'] == 'AI notes here'
     assert effective['flood_enabled'] is True
     assert effective['blocked_keywords'] == ['spamword', 'crypto scam']
+    assert effective['abuse_words'] == ['nalayak']
+    assert effective['fraud_phrases'] == ['instant paisa scheme']
+    assert effective['blocked_links'] == ['spam.example']
+    assert effective['allowed_links'] == ['btcindia.online']
 
 
 async def test_group_moderation_links_abuse_fraud_threat():
@@ -311,6 +317,24 @@ async def test_group_moderation_links_abuse_fraud_threat():
     # Common Hinglish abuse variants are caught too.
     assert any(a['reason'] == 'abuse'
                for a in GroupStore.moderate('bhenchod tu', settings))
+    # Custom value lists from group settings (editable in Group defaults):
+    # abuse words, fraud phrases, blocked/allowed links.
+    custom = dict(DEFAULT_GROUP_SETTINGS,
+                  abuse_words=['nalayak'],
+                  fraud_phrases=['instant paisa scheme'],
+                  blocked_links=['spam.example'],
+                  allowed_links=['btcindia.online'])
+    assert any(a['reason'] == 'abuse'
+               for a in GroupStore.moderate('tu nalayak hai', custom))
+    assert any(a['reason'] == 'fraud claim'
+               for a in GroupStore.moderate(
+                   'join my instant paisa scheme today', custom))
+    assert any(a['reason'] == 'disallowed link'
+               for a in GroupStore.moderate(
+                   'visit spam.example/page now', custom))
+    # Allowed-links entry protects the link even with links off.
+    strict = dict(custom, links_allowed=False)
+    assert GroupStore.moderate('visit btcindia.online/join now', strict) == []
 
 
 def _moderation_bot(deleted):
@@ -5716,6 +5740,7 @@ def test_prompt_setup_has_complete_example_and_sliders():
                    'id="learningHistory"', '/api/learning/run',
                    '/api/learning/history', 'id="lAutoLearn"',
                    'Group defaults', 'data-act="group-defaults"',
+                   'abuseWords', 'fraudPhrases', 'blockedLinks', 'allowedLinks',
                    'data-act="save-identity"', 'data-act="save-behaviour"',
                    'data-act="model-connect"', 'data-act="tg-save"'):
         assert marker in html, marker

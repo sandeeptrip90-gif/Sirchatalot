@@ -29,6 +29,10 @@ DEFAULT_GROUP_SETTINGS = {
     'fraud_removal': True,
     'bot_removal': True,
     'blocked_keywords': [],
+    'abuse_words': [],
+    'fraud_phrases': [],
+    'blocked_links': [],
+    'allowed_links': [],
     'flood_enabled': False,
     'flood_limit': 8,
     'flood_window_seconds': 10,
@@ -46,7 +50,8 @@ BOOLEAN_KEYS = {
 TEXT_KEYS = {
     'name', 'join_link', 'welcome_message', 'goodbye_message', 'notes',
 }
-LIST_KEYS = {'blocked_keywords'}
+LIST_KEYS = {'blocked_keywords', 'abuse_words', 'fraud_phrases',
+             'blocked_links', 'allowed_links'}
 INT_KEYS = {
     'flood_limit': (1, 100),
     'flood_window_seconds': (1, 300),
@@ -529,8 +534,14 @@ class GroupStore:
 
         links = [m.group(0).rstrip('.,;:!?)\'"]') for m in LINK_RE.finditer(text)]
         if links:
-            allowed = [_link_key(x) for x in (allowed_links or [])]
-            blocked = [_link_key(x) for x in (blocked_links or [])]
+            # Group-settings lists (Group defaults) merge with the global
+            # learning allowed/blocked lists.
+            allowed = [_link_key(x) for x in
+                       list(settings.get('allowed_links') or [])
+                       + list(allowed_links or [])]
+            blocked = [_link_key(x) for x in
+                       list(settings.get('blocked_links') or [])
+                       + list(blocked_links or [])]
             bad = []
             for link in links:
                 low = _link_key(link)
@@ -544,9 +555,20 @@ class GroupStore:
                 actions.append({'action': 'delete', 'reason': 'disallowed link',
                                 'matches': bad})
 
-        if settings.get('abuse_removal') and ABUSE_RE.search(text):
+        lowered_text = text.casefold()
+
+        def _listed(entries) -> bool:
+            return any(str(entry).strip().casefold() in lowered_text
+                       for entry in (entries or [])
+                       if str(entry).strip())
+
+        if settings.get('abuse_removal') and (
+                ABUSE_RE.search(text)
+                or _listed(settings.get('abuse_words'))):
             actions.append({'action': 'delete', 'reason': 'abuse'})
-        if settings.get('fraud_removal') and FRAUD_RE.search(text):
+        if settings.get('fraud_removal') and (
+                FRAUD_RE.search(text)
+                or _listed(settings.get('fraud_phrases'))):
             actions.append({'action': 'delete', 'reason': 'fraud claim'})
         if THREAT_RE.search(text):
             actions.append({'action': 'delete', 'reason': 'threat'})

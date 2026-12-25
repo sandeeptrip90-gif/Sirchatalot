@@ -4799,29 +4799,16 @@ async function renderPayment(){
   <div class="grid g2">
     <div class="stack">
       <section class="card" id="payDispatchCard">
-        <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Generate receipts, broadcast a batch now, schedule it, or auto-broadcast on an interval</p></div><div class="right"><span class="live-pill${st.running?'':' red'}" id="payLivePill"><i></i><span id="payLiveText">${st.running?'Sending':'Idle'}</span></span></div></div>
-        <div class="kv"><b>Status</b><span id="payStatusRunning">${st.running?'🟢 Active — sending receipts':'🔴 Idle — ready to start'}</span></div>
-        <div class="kv"><b>Mode</b><span id="payModeText">${esc(st.mode||cfg.sending_mode||'batch')}</span></div>
-        <div class="kv"><b>Delay</b><span id="payDelayText">${num(st.delay)}s</span></div>
-        <div class="kv"><b>Templates</b><span id="payTemplateCount">${num(st.template_count)}</span></div>
-        <div class="kv"><b>Per batch</b><span id="payBatchText">${payBatchText(st)}</span></div>
-        <div class="kv"><b>Target</b><span id="payTargetText">${esc(d.target_display||'—')}</span></div>
-        <div class="kv"><b>Sent this run</b><span id="paySentCount">${num(st.sent)}</span></div>
-        <div class="kv"><b>Errors</b><span id="payErrorCount">${num(st.errors)}</span></div>
-        <div class="hint" id="payLastError" style="color:#fda4af;margin-top:6px">${esc(st.last_error||'')}</div>
-        <div class="divider"></div>
-        <div class="comp-title">Quick actions</div>
-        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
-          <button class="btn soft" data-act="pay-generate">${icon('i-image')}Generate preview</button>
-          <button class="btn primary" data-act="pay-send">${icon('i-send')}Send to Telegram</button>
-          <button class="btn soft" data-act="pay-start" data-mode="batch">${icon('i-zap')}Start batch</button>
-          <button class="btn soft" data-act="pay-start" data-mode="continuous">${icon('i-refresh')}Start continuous</button>
-          <button class="btn danger" data-act="pay-stop">${icon('i-mute')}Stop sending</button>
-          <button class="btn ghost" data-act="pay-refresh">${icon('i-refresh')}Refresh status</button>
+        <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Broadcast a batch now, schedule it, or auto-broadcast on an interval</p></div><div class="right"><span class="live-pill${st.running?'':' red'}" id="payLivePill"><i></i><span id="payLiveText">${st.running?'Sending':'Idle'}</span></span></div></div>
+        <div class="hint" style="margin-top:2px">
+          <span id="payStatusRunning">${st.running?'🟢 Active — sending receipts':'🔴 Idle — ready to start'}</span>
+          · Batch: <span id="payBatchText">${payBatchText(st)}</span>
+          · Sent this run: <span id="paySentCount">${num(st.sent)}</span>
+          · Errors: <span id="payErrorCount">${num(st.errors)}</span>
+          ${st.running?`<button class="mini" data-act="pay-stop" style="margin-left:6px">Stop sending</button>`:''}
         </div>
-        <div class="hint" style="margin-top:9px">Start batch sends exactly the per-batch image count (Configuration → Images per batch; 0 = every template once, templates repeat freshly if the count exceeds the template count) as grouped albums of max 10 to the Target above. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. For groups/users with a caption, use Broadcast batch / Schedule / Auto interval below — all images fully load first, then the glowing bar turns ready and the batch is delivered.${d.default_target?` Default admin: <b>${esc(d.default_target)}</b>`:''}</div>
-        <div class="divider"></div>
-        <div class="comp-title">Broadcast batch · Schedule · Auto interval</div>
+        <div class="hint" id="payLastError" style="color:#fda4af;margin-top:4px">${esc(st.last_error||'')}</div>
+        <div class="hint" style="margin-top:6px">All images fully load first, then the glowing bar turns ready and the batch is delivered with your caption. Preview / single send: Preview &amp; Templates cards on the right.</div>
         <div class="field"><label>Recipients (blank = all allowed groups)</label>
           <div class="row between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap">
             <div class="seg" id="paySeg">
@@ -4859,10 +4846,7 @@ async function renderPayment(){
         </div>
         <div id="payModeBatch" class="pay-mode-box" style="display:${payMode==='batch'?'':'none'}">
           <div class="hint" style="margin-bottom:8px">Generates all <b>${batchCount}</b> batch image(s) (Configuration → Images per batch; 0 = all templates), fully loads every receipt, then sends them as albums with your caption to selected groups/users.</div>
-          <div class="row" style="flex-wrap:wrap;gap:6px">
-            <button class="btn primary" data-act="pay-broadcast">${icon('i-mega')}Broadcast batch now</button>
-            <button class="btn sm ghost" data-act="pay-use-broadcast">${icon('i-send')}Use single in Broadcast</button>
-          </div>
+          <button class="btn primary wide" data-act="pay-broadcast">${icon('i-mega')}Broadcast batch now</button>
         </div>
         <div id="payModeSchedule" class="pay-mode-box" style="display:${payMode==='schedule'?'':'none'}">
           <div class="f2">
@@ -4890,7 +4874,7 @@ async function renderPayment(){
         </div>
         <div id="payGlowBar" class="pay-progress" style="display:none"><div class="pay-progress-fill" id="payGlowFill"></div></div>
         <div class="hint" id="payGlowHint" style="display:none;margin-top:6px"></div>
-        <label class="check" style="margin-top:8px"><input type="checkbox" id="paySchNotify" ${state.pay.schNotify===false?'':'checked'}>Notify admin after each send</label>
+        <label class="check" style="margin-top:8px"><input type="checkbox" id="paySchNotify" ${state.pay.schNotify===false?'':'checked'}>Notify admin after each scheduled / interval send</label>
         <div class="divider"></div>
         <div class="comp-title">Payment schedules &amp; auto-broadcasts</div>
         <div id="payScheduleList" class="stack" style="gap:7px">${paySchedRows}</div>
@@ -4899,7 +4883,8 @@ async function renderPayment(){
     <div class="stack">
       <section class="card">
         <div class="card-h"><div class="ci">${icon('i-image')}</div><div><h2>Preview</h2><p>Latest generated receipt snapshot</p></div>${p.template?`<div class="right"><span class="badge violet">${esc(p.template.label)}</span></div>`:''}</div>
-        <div class="field"><label>Template</label><select id="payTemplate">${tplOptions}</select></div>
+        <div class="field"><label>Template</label><select id="payTemplate">${tplOptions}</select>
+          <button class="btn sm soft wide" data-act="pay-generate" style="margin-top:6px">${icon('i-image')}Generate preview</button></div>
         <div id="payPreviewBox">${preview}</div>
         ${p.caption?`<div class="hint" style="text-align:center;margin-top:8px">${esc(p.caption)}</div>`:''}
         ${p.image?`<div class="row" style="margin-top:9px"><a class="btn sm soft" href="${p.image}" download="payment-screenshot.jpg">${icon('i-down')}Download JPG</a><button class="btn sm ghost" data-act="pay-send">${icon('i-send')}Send this to Telegram</button></div>`:''}

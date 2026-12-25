@@ -4587,7 +4587,14 @@ class DashboardServer:
             return self._fail('Unknown model')
         if not key:
             return self._ok(model=name, configured=bool(spec.api_key))
-        spec.api_key = key
+        # One key per link: every model served from the same base_url
+        # shares this key, so all users on those models use identical
+        # credentials until someone explicitly changes a model's key.
+        link = (spec.base_url or '').rstrip('/')
+        affected = [m for m in self.cfg.models
+                    if m is spec or (link and (m.base_url or '').rstrip('/') == link)]
+        for model in affected:
+            model.api_key = key
         if self.cfg.files is not None:
             self.cfg.files.embeddings.api_key = key
         os.environ['MODEL_API_KEY'] = key
@@ -4608,8 +4615,21 @@ class DashboardServer:
             env_path.write_text('\n'.join(out) + '\n', encoding='utf-8')
         except OSError:
             return self._fail('Could not write the local .env file', 500)
+        # Persist into the saved model specs too: without this the key
+        # only lives in memory (and .env) and a restart restores the old
+        # per-model key from the overrides.
+        overrides = await load_overrides(self.db)
+        affected_names = {m.name for m in affected}
+        changed = False
+        for entry in overrides.get('models') or []:
+            if isinstance(entry, dict) and entry.get('name') in affected_names:
+                entry['api_key'] = key
+                changed = True
+        if changed:
+            await save_overrides(self.db, overrides)
         await self._rebuild_services()
-        return self._ok(model=name, configured=bool(key))
+        return self._ok(model=name, configured=bool(key),
+                        shared_with=[m.name for m in affected])
 
     async def model_connect(self, request):
         '''Add/update an OpenAI-compatible model purely from the dashboard.'''
@@ -4627,8 +4647,17 @@ class DashboardServer:
              and (m.base_url or '').rstrip('/') == base_url.rstrip('/')),
             None)
         provided_key = str(body.get('api_key') or '').strip()
+        # Same-link sharing: a model on an endpoint that already has a
+        # saved key inherits it, even under a different model id, so the
+        # same API key + link details serve every model/user by default.
+        same_link_key = next(
+            (m.api_key for m in self.cfg.models
+             if base_url and m.api_key and m.api_key != 'not-needed'
+             and (m.base_url or '').rstrip('/') == base_url.rstrip('/')),
+            '')
         key = provided_key or (existing.api_key if existing else '') \
-            or (renamed_from.api_key if renamed_from else '') or 'not-needed'
+            or (renamed_from.api_key if renamed_from else '') \
+            or same_link_key or 'not-needed'
         # The connect form has no chat-template-kwargs field: preserve the
         # saved spec's kwargs instead of wiping them to {} (losing e.g.
         # enable_thinking=false made every reply 3x slower).
@@ -4666,6 +4695,13 @@ class DashboardServer:
                 self.cfg.default_model = name
         use_default = body.get('set_default', True) is not False
         self.cfg.models = [m for m in self.cfg.models if m.name != name] + [spec]
+        # An explicitly provided key updates every sibling model on the
+        # same link too (live specs; persisted entries below).
+        if provided_key and base_url:
+            for sibling in self.cfg.models:
+                if sibling.name != name \
+                        and (sibling.base_url or '').rstrip('/') == base_url.rstrip('/'):
+                    sibling.api_key = key
         if use_default:
             self.cfg.default_model = name
             services = self._services()
@@ -4676,6 +4712,11 @@ class DashboardServer:
                   if m.get('name') != name
                   and (renamed_from is None
                        or m.get('name') != renamed_from.name)]
+        if provided_key and base_url:
+            for entry in custom:
+                if isinstance(entry, dict) \
+                        and (entry.get('base_url') or '').rstrip('/') == base_url.rstrip('/'):
+                    entry['api_key'] = key
         data = spec.model_dump()
         data['default'] = use_default
         custom.append(data)

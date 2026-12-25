@@ -4332,6 +4332,59 @@ async def test_model_connect_persists_and_preserves_key(api, db):
     assert fresh.default_model == 'my-qwen'
 
 
+async def test_model_same_link_shares_key_and_per_user_selection(api, db,
+                                                                monkeypatch,
+                                                                tmp_path):
+    '''Same endpoint link = same shared API key for every model/user.
+    A blank key on a new model inherits the link's saved key; saving a
+    key persists it to all same-link models (survives restart); a user's
+    own model selection never changes anyone else's.'''
+    from sirchatalot.dashboard import apply_overrides, load_overrides
+
+    monkeypatch.chdir(tmp_path)  # credentials endpoint writes ./.env
+    link = 'http://127.0.0.1:18436/v1'
+    r = await api.post('/api/models/connect', json={
+        'name': 'local', 'model': 'qwen-a', 'base_url': link,
+        'api_key': 'secret123'})
+    assert r.status == 200
+    # Different model id, same link, blank key -> inherits the saved key.
+    r = await api.post('/api/models/connect', json={
+        'name': 'other', 'model': 'qwen-b', 'base_url': link, 'api_key': ''})
+    assert r.status == 200
+    overrides = await load_overrides(db)
+    by_name = {m['name']: m for m in overrides['models']}
+    assert by_name['local']['api_key'] == 'secret123'
+    assert by_name['other']['api_key'] == 'secret123'
+    assert by_name['other']['model'] == 'qwen-b'
+
+    # Saving a key for one model updates every same-link model, persisted.
+    r = await api.post('/api/models/credentials',
+                       json={'name': 'local', 'api_key': 'shared42'})
+    assert r.status == 200
+    data = await r.json()
+    assert set(data['shared_with']) == {'local', 'other'}
+    overrides = await load_overrides(db)
+    by_name = {m['name']: m for m in overrides['models']}
+    assert by_name['local']['api_key'] == 'shared42'
+    assert by_name['other']['api_key'] == 'shared42'
+
+    # Restart path: fresh config + overrides keeps the shared key.
+    fresh = make_config()
+    await apply_overrides(fresh, db)
+    assert fresh.model_spec('local').api_key == 'shared42'
+    assert fresh.model_spec('other').api_key == 'shared42'
+
+    # Per-user selection is personal: user 555 switches, default/admin
+    # (and therefore every other user) keep the shared default model.
+    r = await api.post('/api/models/select',
+                       json={'model': 'local', 'user_id': 555})
+    assert r.status == 200
+    assert await db.get_selected_model(555) == 'local'
+    assert await db.get_selected_model(999) is None
+    data = await (await api.get('/api/models')).json()
+    assert data['default'] == 'other'  # last connected became default
+
+
 async def test_private_welcome_claim_render_and_send(db):
     '''Claim is once-only (atomic stamp), mention rendering escapes names,
     and disabled config never claims or sends.'''

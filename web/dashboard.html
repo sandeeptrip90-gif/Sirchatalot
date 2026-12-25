@@ -4716,7 +4716,7 @@ async function renderSettings(){
       <div class="card-h"><div class="ci" style="background:rgba(34,211,238,.12);color:#67e8f9;border-color:rgba(34,211,238,.18)">${icon('i-bot')}</div><div><h2>AI models</h2><p>Current model: <b>${esc(m.current||s.model||'—')}</b></p></div><div class="right"><span class="live-pill red" id="modelLivePill"><i></i><span id="modelLiveText">Checking…</span></span></div></div>
       <div id="modelList">${(m.models||[]).map(x=>`<div class="model-row ${x.name===m.current?'on':''}"><div class="grow">${x.name===m.current?'<span class="live-dot" id="modelRowLiveDot"></span>':''}<b>${esc(x.name)}${x.name===m.default?' <span class="badge violet">default</span>':''}</b><small class="hint">${esc(x.model||'')}${x.vision?' · vision':''}${x.tools?' · tools':''}</small></div><button class="mini" data-act="model-select" data-name="${esc(x.name)}">Use</button><button class="mini" data-act="model-default" data-name="${esc(x.name)}">Default</button></div>`).join('')||'<div class="empty">No models configured</div>'}</div>
       <div class="divider"></div>
-      <div class="field"><label>API key for current model</label><input id="modelKey" type="password" placeholder="Paste provider API key to update"></div>
+      <div class="field"><label>API key for current model</label><input id="modelKey" type="password" placeholder="Paste provider API key to update"><div class="hint" style="margin-top:4px">Ye key current model par aur usi link (base URL) wale saare models par lagti hai — sabhi users jab tak apna model khud na badlein isi shared key/link se chalenge.</div></div>
       <button class="btn sm soft wide" data-act="model-key">${icon('i-key')}Save key</button>
       <details style="margin-top:12px"><summary style="cursor:pointer;font-size:11.5px;font-weight:700">Add or update a model</summary>
         <div class="hint" style="margin-top:6px">Prefilled from the last saved custom model. Use a new name to add another.</div>
@@ -5856,7 +5856,7 @@ async function handleAction(act,el){
     case 'model-default':clearModelFormDraft();await post('/api/models/select',{model:el.dataset.name,set_default:true});state.models=await api('/api/models');state.status=await api('/api/status');hydrateBot();toast('Default model updated');return renderSettings();
     case 'model-key':{
       const key=($('#modelKey')?.value||'').trim();if(!key)return toast('Paste an API key first',true);
-      await post('/api/models/credentials',{api_key:key});if($('#modelKey'))$('#modelKey').value='';toast('API key saved');return;
+      await post('/api/models/credentials',{api_key:key,name:state.models?.current||''});if($('#modelKey'))$('#modelKey').value='';toast('API key saved for current model (shared by all models on same link)');return;
     }
     case 'model-test':return testModelConnection();
     case 'model-connect':{

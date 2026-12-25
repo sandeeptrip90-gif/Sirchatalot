@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>PhonePe – Transaction Successful</title>
+<style>
+  @font-face {
+    font-family: 'Google Sans';
+    font-style: normal;
+    font-weight: 400;
+    src: local('Google Sans'), local('Google Sans Regular'), local('GoogleSans-Regular'),
+         url('https://fonts.cdnfonts.com/s/14955/ProductSans-Regular.woff') format('woff');
+  }
+  @font-face {
+    font-family: 'Google Sans';
+    font-style: normal;
+    font-weight: 500;
+    src: local('Google Sans Medium'), local('GoogleSans-Medium'),
+         url('https://fonts.cdnfonts.com/s/14955/ProductSans-Medium.woff') format('woff');
+  }
+  @font-face {
+    font-family: 'Google Sans';
+    font-style: normal;
+    font-weight: 700;
+    src: local('Google Sans Bold'), local('GoogleSans-Bold'),
+         url('https://fonts.cdnfonts.com/s/14955/ProductSans-Bold.woff') format('woff');
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #000000;
+  }
+
+  body {
+    font-family: 'Google Sans', 'Google Sans Text', 'Segoe UI', Arial, sans-serif;
+    font-weight: 400;
+    color: #ffffff;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  .page {
+    width: 100%;
+    max-width: 412px;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0 auto;
+    padding: 20px 20px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
+    background: #000000;
+  }
+
+  /* ---- header ---- */
+  .top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+
+  .pp-logo {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: #ffffff;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+  }
+  .pp-logo svg { width: 38px; height: 38px; display: block; }
+
+  .top-title {
+    font-size: 25px;
+    font-weight: 700;
+    color: #ffffff;
+    line-height: 1.2;
+    letter-spacing: 0.1px;
+  }
+  .top-sub {
+    margin-top: 5px;
+    font-size: 18px;
+    font-weight: 400;
+    color: #bdbdbd;
+    line-height: 1.3;
+  }
+
+  /* ---- card ---- */
+  .card {
+    margin-top: 22px;
+    width: 100%;
+    flex-shrink: 0;
+    background: #1a1a1a;
+    border-radius: 20px;
+    padding: 28px 24px 20px;
+    color: #ffffff;
+  }
+
+  .paid-to {
+    font-size: 25px;
+    font-weight: 700;
+    color: #ffffff;
+    line-height: 1.25;
+  }
+
+  .payee-row {
+    margin-top: 18px;
+    display: flex;
+    align-items: flex-start;
+    gap: 18px;
+  }
+
+  .avatar {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    background: #2ca6dd;
+    color: #ffffff;
+    font-size: 22px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    line-height: 1;
+  }
+
+  .payee-main { flex: 1; min-width: 0; }
+
+  .receiver_name {
+    font-size: 24px;
+    font-weight: 500;
+    color: #ffffff;
+    line-height: 1.3;
+    letter-spacing: 0.2px;
+  }
+
+  .receiver_upi {
+    margin-top: 8px;
+    font-size: 18px;
+    font-weight: 400;
+    color: #b5b5b5;
+    line-height: 1.35;
+    word-break: break-all;
+  }
+
+  .amount {
+    font-size: 27px;
+    font-weight: 700;
+    color: #ffffff;
+    line-height: 1.25;
+    white-space: nowrap;
+    padding-top: 2px;
+  }
+
+  .divider {
+    border: 0;
+    border-top: 1px solid #333333;
+    margin: 22px 0 0;
+  }
+
+  .transfer-row {
+    margin-top: 18px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+  }
+  .list-icon { width: 32px; height: 32px; flex: 0 0 auto; display: block; }
+  .transfer-title {
+    flex: 1;
+    font-size: 24px;
+    font-weight: 400;
+    color: #ffffff;
+    line-height: 1.25;
+  }
+  .chevron { width: 22px; height: 22px; flex: 0 0 auto; display: block; }
+
+  .field-label {
+    margin-top: 20px;
+    font-size: 20px;
+    font-weight: 400;
+    color: #9e9e9e;
+    line-height: 1.35;
+  }
+  .field-value {
+    margin-top: 8px;
+    font-size: 23px;
+    font-weight: 500;
+    color: #e6e6e6;
+    line-height: 1.35;
+    word-break: break-all;
+  }
+
+  .debit-row {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+  }
+
+  .debit-logo {
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    background: #ffffff;
+    overflow: hidden;
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+  }
+  .debit-logo-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .debit_acct {
+    flex: 1;
+    font-size: 25px;
+    font-weight: 500;
+    color: #ffffff;
+    line-height: 1.3;
+    letter-spacing: 0.3px;
+  }
+
+  .utr-line {
+    margin-top: 20px;
+    margin-left: 68px;
+    font-size: 21px;
+    font-weight: 400;
+    color: #9e9e9e;
+    line-height: 1.35;
+  }
+
+  /* ---- powered by ---- */
+  .powered {
+    margin-top: 20px;
+    text-align: center;
+    font-size: 20px;
+    font-weight: 400;
+    color: #9e9e9e;
+    line-height: 1.3;
+    flex-shrink: 0;
+  }
+  .powered-row {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .powered-row .upi { height: 19px; width: auto; display: block; opacity: 0.9; }
+  .powered-row .tick { width: 20px; height: 20px; display: block; }
+  .yesbank {
+    color: #3d8bc2;
+    font-size: 19px;
+    font-weight: 800;
+    font-style: italic;
+    letter-spacing: 0.4px;
+    line-height: 1;
+  }
+</style>
+</head>
+<body>
+
+  <main class="page">
+
+    <header class="top">
+      <div class="pp-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+          <path fill="#5F259F" d="M10.206 9.941h2.949v4.692c-.402.201-.938.268-1.34.268-1.072 0-1.609-.536-1.609-1.743V9.941zm7.239-1.072a.887.887 0 0 0-.871-.871h-1.609l-3.686-4.222c-.335-.402-.871-.536-1.407-.402l-1.274.401c-.201.067-.268.335-.134.469l4.021 3.82H6.386c-.201 0-.335.134-.335.335v.67c0 .469.402.871.871.871h.938v3.217c0 2.413 1.273 3.82 3.418 3.82.67 0 1.206-.067 1.877-.335v2.145c0 .603.469 1.072 1.072 1.072h.938a.432.432 0 0 0 .402-.402V9.874h1.542c.201 0 .335-.134.335-.335v-.67z"/>
+        </svg>
+      </div>
+      <div>
+        <div class="top-title">Transaction Successful</div>
+        <div class="top-sub"><span class="datetime_formatted">01:34 PM on 02 Dec 2026</span></div>
+      </div>
+    </header>
+
+    <article class="card">
+      <div class="paid-to">Paid to</div>
+
+      <div class="payee-row">
+        <div class="avatar"><span class="avatar_initials">SR</span></div>
+        <div class="payee-main">
+          <div class="receiver_name">SIKUN KUMAR ROUT</div>
+          <div class="receiver_upi">boim-540210553950@boi</div>
+        </div>
+        <div class="amount">₹30,000</div>
+      </div>
+
+      <hr class="divider" />
+
+      <div class="transfer-row">
+        <svg class="list-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="4" y="3" width="24" height="26" rx="3" stroke="#ffffff" stroke-width="2"/>
+          <circle cx="9.5" cy="11" r="1.3" fill="#ffffff"/>
+          <path d="M14 11h9" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="9.5" cy="16.5" r="1.3" fill="#ffffff"/>
+          <path d="M14 16.5h9" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="9.5" cy="22" r="1.3" fill="#ffffff"/>
+          <path d="M14 22h6" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <div class="transfer-title">Transfer Details</div>
+        <svg class="chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M5 15l7-7 7 7" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+
+      <div class="field-label">Message</div>
+      <div class="field-value">22c</div>
+
+      <div class="field-label">PhonePe Transaction ID</div>
+      <div class="field-value phonepe_txn_id">T2612021334157604574051</div>
+
+      <div class="field-label">Debited from</div>
+      <div class="debit-row">
+        <div class="debit-logo">
+          <img class="debit-logo-img" src="../Bank logo/UCO Bank.jpg" alt="" />
+        </div>
+        <div class="debit_acct">XXXX7888</div>
+        <div class="amount">₹30,000</div>
+      </div>
+
+      <div class="utr-line">UTR: <span class="utr">047549150473</span></div>
+    </article>
+
+    <div class="powered">
+      <div>Powered by</div>
+      <div class="powered-row">
+        <img class="upi" src="../upi_logo/upi-logo.png" alt="UPI" />
+        <svg class="tick" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3.5 13.5 9.5 19.5 20.5 5" fill="none" stroke="#E31837" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="yesbank">YES BANK</span>
+      </div>
+    </div>
+
+  </main>
+</body>
+</html>

@@ -658,6 +658,109 @@ class _NaviModifier:
         return self.soup.decode(formatter='html') if self.soup else ''
 
 
+class _PhonePeModifier:
+    app_name = 'phonepe'
+    data_style = 'phonepe'
+
+    def __init__(self, html_template: Path):
+        self.html_template = Path(html_template)
+        self.html_source = self.html_template.read_text(encoding='utf-8')
+        self.soup: BeautifulSoup | None = None
+
+    def reset(self) -> None:
+        self.soup = BeautifulSoup(self.html_source, 'html.parser')
+
+    def _set_class_text(self, class_name: str, text: str) -> None:
+        if self.soup is None:
+            return
+        node = self.soup.select_one(f'.{class_name}')
+        if node is not None:
+            node.string = str(text)
+
+    def _set_class_text_all(self, class_name: str, text: str) -> None:
+        if self.soup is None:
+            return
+        for node in self.soup.select(f'.{class_name}'):
+            node.string = str(text)
+
+    def _fix_asset_urls(self) -> None:
+        if self.soup is None:
+            return
+        base = self.html_template.parent.resolve()
+        for img in self.soup.select('img[src]'):
+            src = img.get('src', '')
+            if not src or src.startswith(('http://', 'https://', 'data:', 'file:')):
+                continue
+            path = (base / src).resolve()
+            if path.is_file():
+                img['src'] = path.as_uri()
+
+    @staticmethod
+    def _initials(name: str) -> str:
+        parts = [p for p in str(name).strip().split() if p]
+        if not parts:
+            return 'U'
+        if len(parts) == 1:
+            return parts[0][:2].upper()
+        return (parts[0][0] + parts[-1][0]).upper()
+
+    @staticmethod
+    def _phonepe_datetime(data: dict[str, Any]) -> str:
+        '''Reference style: `01:34 PM on 02 Dec 2026`.'''
+        dt = data.get('datetime')
+        if dt is None:
+            return str(data.get('datetime_formatted') or '')
+        return dt.strftime('%I:%M %p on %d %b %Y')
+
+    @staticmethod
+    def _phonepe_txn_id(data: dict[str, Any]) -> str:
+        '''PhonePe-style id: `T` + `YYMMDDHHMMSS` + 10 digits (22 digits).'''
+        dt = data.get('datetime')
+        tail = ''.join(secrets.choice(string.digits) for _ in range(10))
+        if dt is None:
+            digits = ''.join(secrets.choice(string.digits) for _ in range(22))
+            return f'T{digits}'
+        return f"T{dt.strftime('%y%m%d%H%M%S')}{tail}"
+
+    def _set_debit_bank(self) -> None:
+        if self.soup is None:
+            return
+        img = self.soup.select_one('.debit-logo-img')
+        if img is None:
+            return
+        available = []
+        for bank in _LIGHT_BANK_LOGOS:
+            path = _GPayModifier._find_logo_file(tuple(bank['hints']))
+            if path is not None:
+                available.append((bank, path))
+        if not available:
+            return
+        bank, path = random.choice(available)
+        img['src'] = path.as_uri()
+        img['alt'] = str(bank['name'])
+
+    def modify(self, data: dict[str, Any]) -> str:
+        self.reset()
+        amount = int(data['amount'])
+        self._set_class_text_all('amount', f'₹{amount:,}')
+        self._set_class_text('receiver_name',
+                             str(data['receiver_name']).upper())
+        self._set_class_text('avatar_initials',
+                             self._initials(str(data['receiver_name'])))
+        self._set_class_text('receiver_upi', data['receiver_upi'])
+        self._set_class_text('datetime_formatted',
+                             self._phonepe_datetime(data))
+        self._set_class_text('phonepe_txn_id', self._phonepe_txn_id(data))
+        tail = ''.join(ch for ch in str(data.get('payer_account') or '')
+                       if ch.isdigit())
+        last4 = tail[-4:] if len(tail) >= 4 else str(random.randint(1000, 9999))
+        self._set_class_text('debit_acct', f'XXXX{last4}')
+        self._set_class_text('utr', data['utr'])
+        self._set_debit_bank()
+        self._fix_asset_urls()
+        return self.soup.decode(formatter='html') if self.soup else ''
+
+
 def _pick_modifier(template_path: Path):
     haystack = f'{template_path.stem} {template_path.parent.name}'.lower()
     if 'slice' in haystack:
@@ -666,6 +769,8 @@ def _pick_modifier(template_path: Path):
         return _PopModifier(template_path)
     if 'navi' in haystack:
         return _NaviModifier(template_path)
+    if 'phonepe' in haystack:
+        return _PhonePeModifier(template_path)
     return _GPayModifier(template_path)
 
 
@@ -678,6 +783,8 @@ def _snapshot_caption(template_path: Path, data: dict[str, Any]) -> str:
         return f'pop · ₹{amount:,}'
     if 'navi' in haystack:
         return f'Navi UPI · ₹{amount:,}'
+    if 'phonepe' in haystack:
+        return f'PhonePe · ₹{amount:,}'
     if 'gpay' in haystack or 'google' in haystack:
         return f'Google Pay · ₹{amount:,}.00'
     return f"{data.get('receiver_bank', 'Payment')} · ₹{amount:,}"
@@ -704,6 +811,9 @@ def _template_meta(path: Path) -> dict[str, Any]:
     elif 'navi' in stem:
         app = 'Navi'
         label = 'Navi UPI'
+    elif 'phonepe' in stem:
+        app = 'PhonePe'
+        label = 'PhonePe'
     return {
         'id': rel[:-5] if rel.endswith('.html') else rel,
         'path': rel,

@@ -4338,16 +4338,16 @@ async function renderBehaviour(){
         <div id="qaList" class="stack" style="gap:5px;margin-top:9px;max-height:190px;overflow-y:auto"></div>
         <div class="hint" style="margin-top:6px">Approved Q&amp;A pairs bot ke replies ko guide karte hain. Group chats se auto-captured pending Q&amp;A bhi yahin approve/reject ho sakte hain.</div>
         <div class="divider"></div>
-        <div class="comp-title">Learning assets</div>
-        <div class="field" style="margin-bottom:7px"><label>Tag / topic line (optional)</label><input id="learnAssetTag" placeholder="Is asset ka topic — e.g. BTC platform, refund policy, office timings"></div>
+        <div class="comp-title">Company files</div>
+        <div class="field" style="margin-bottom:7px"><label>Tag / topic (har file ke liye)</label><input id="learnAssetTag" placeholder="e.g. BTC platform, refund policy, office timings"></div>
         <label class="media-drop">
-          <input type="file" id="learnAssetFile" accept=".pdf,.docx,.pptx,.txt,.md,.csv,.log,image/*">
+          <input type="file" id="learnAssetFile">
           <div class="md-ico">${icon('i-db')}</div>
-          <b>Add PDF or image asset</b>
-          <small>Company ki files yahan rakho — text index hoga, aur jab user maangega to bot yehi file bhej dega</small>
+          <b>Add any file with tag</b>
+          <small>PDF, image, document, zip, audio, video — koi bhi file. Filebase me save hogi; user maangte hi bot yehi file bhej dega</small>
         </label>
         <div id="assetList" class="stack" style="gap:5px;margin-top:9px;max-height:170px;overflow-y:auto"></div>
-        <div class="hint" style="margin-top:6px">Tag line se file pehchani jati hai: user chat me file/tag maange ya <b>/pdf &lt;tag&gt;</b> likhe to bot yehi original file bhej dega. Scanned PDF ka OCR vision model se hoga; text bilkul na mile to bhi file store reh jayegi (status: stored). Same filename dobara upload karne par purana asset replace ho jata hai.</div>
+        <div class="hint" style="margin-top:6px">Flow: 1) Tag likho 2) File choose karo — file tag ke saath Filebase (configured ho to) me save hogi 3) User chat me file/tag maange ya <b>/pdf &lt;tag&gt;</b> likhe to bot yehi original file bhej dega. Text wali files (PDF/document/image OCR) ka text index bhi hota hai taaki bot sawalon ke jawab de sake. Same filename dobara upload karne par purani file replace ho jati hai.</div>
         <div class="divider" style="margin-top:12px"></div>
         <div class="f2"><div class="field"><label>Link policy</label><select id="lPolicy"><option value="allow" ${learn.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${learn.link_policy==='block'?'selected':''}>Block</option></select></div><div class="field"><label>Run learning</label><button class="btn sm wide" data-act="learning-run-now">Learn from recent chats</button></div></div>
         <div class="field"><label>Allowed links (one per line)</label><textarea id="lAllowed" rows="2">${esc((learn.allowed_links||[]).join('\n'))}</textarea></div>
@@ -4433,7 +4433,7 @@ async function loadLearningExtras(){
   }catch(e){}
   try{
     const d=await api('/api/learning/assets'),box=$('#assetList');
-    if(box)box.innerHTML=(d.assets||[]).length?d.assets.map(a=>`<div class="item"><span class="grow" style="font-size:11px"><b>${esc(a.filename)}</b> <span class="badge ${a.kind==='image'?'violet':'lime'}">${esc(a.kind)}</span>${a.tag?` <span class="badge cyan">${esc(a.tag)}</span>`:''}<small>${num(a.chars)} chars extracted · ${num(a.size)} bytes</small></span><button class="mini" data-act="asset-del" data-id="${esc(a.id)}" title="Remove asset">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No assets yet — upload a PDF or image.</div>';
+    if(box)box.innerHTML=(d.assets||[]).length?d.assets.map(a=>`<div class="item"><span class="grow" style="font-size:11px"><b>${esc(a.filename)}</b> <span class="badge ${a.kind==='image'?'violet':'lime'}">${esc(a.kind)}</span>${a.storage?` <span class="badge ${a.storage==='filebase'?'cyan':'amber'}">${a.storage==='filebase'?'Filebase':'MongoDB'}</span>`:''}${a.tag?` <span class="badge cyan">${esc(a.tag)}</span>`:''}<small>${num(a.chars)} chars extracted · ${num(a.size)} bytes · ${a.status==='indexed'?'text indexed':'stored only'}</small></span><button class="mini" data-act="asset-del" data-id="${esc(a.id)}" title="Remove file">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No files yet — tag likhkar koi bhi file upload karo.</div>';
   }catch(e){}
 }
 async function qaAdd(btn){
@@ -4462,12 +4462,12 @@ async function assetDel(el){
 async function handleLearnAsset(file){
   if(!file)return;
   if(file.size>20*1024*1024)return toast('File exceeds the 20 MB limit',true);
-  toast(`Learning from ${file.name}…`);
+  toast(`Saving ${file.name}…`);
   try{
     const data=await fileData(file);
     const tag=($('#learnAssetTag')?.value||'').trim();
     const r=await post('/api/learning/assets',{filename:file.name,data,content_type:file.type||'',tag});
-    toast(`${file.name} indexed — ${num(r.extracted_chars)} chars learned`);
+    toast(`${file.name} saved${r.asset?.storage==='filebase'?' in Filebase':''} — user maangne par bot yehi file bhej dega`);
     await loadLearningExtras();
   }catch(e){toast(e.message,true);}
 }

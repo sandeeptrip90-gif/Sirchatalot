@@ -1109,6 +1109,28 @@ async def test_learning_asset_scanned_pdf_ocr_and_store_anyway(client, dashboard
         'report.pdf', 'scan-only.pdf'}
 
 
+async def test_learning_asset_any_file_type_is_stored(client, dashboard):
+    '''Any file type (zip, spreadsheet, audio...) uploads as a stored
+    company file with its tag — no text extraction required.'''
+    for filename, payload in (('bundle.zip', b'PK\x03\x04zip-bytes'),
+                              ('sheet.xlsx', b'PK\x03\x04sheet-bytes')):
+        status, data = await jpost(client, '/api/learning/assets', {
+            'filename': filename, 'tag': 'Company kit',
+            'data': base64.b64encode(payload).decode(),
+            'content_type': 'application/octet-stream'}, headers=headers())
+        assert status == 200, (filename, data)
+        assert data['asset']['kind'] == 'file'
+        assert data['asset']['status'] == 'stored'
+        assert data['asset']['tag'] == 'Company kit'
+        assert data['asset']['storage'] in ('filebase', 'mongodb')
+    _, listing = await jget(client, '/api/learning/assets', headers=headers())
+    assert {a['filename'] for a in listing['assets']} >= {
+        'bundle.zip', 'sheet.xlsx'}
+    # Stored bytes are retrievable for delivery to users.
+    _, db, _ = dashboard
+    assert await db.get_document('common', 'bundle.zip') == b'PK\x03\x04zip-bytes'
+
+
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(
         client, dashboard, monkeypatch):
     server, db, _ = dashboard

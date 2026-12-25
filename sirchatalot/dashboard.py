@@ -7691,6 +7691,7 @@ class DashboardServer:
             'filename': doc.get('filename') or '',
             'kind': doc.get('kind') or '',
             'tag': doc.get('tag') or '',
+            'storage': doc.get('storage') or '',
             'content_type': doc.get('content_type') or '',
             'size': doc.get('size') or 0,
             'chars': doc.get('chars') or 0,
@@ -7764,9 +7765,11 @@ class DashboardServer:
         return '\n\n'.join(parts).strip()
 
     async def learning_assets(self, request):
-        '''List/upload learning assets. PDFs and documents contribute their
-        extracted text; images are OCR-read with the current vision model.
-        Extracted text is indexed into the shared knowledge base.'''
+        '''Company file library: every uploaded file is stored with its
+        tag (in Filebase/S3 when media storage is configured, else the
+        MongoDB fallback) and delivered back to users on request. Text
+        that can be extracted (PDF/document text, image/PDF OCR) is also
+        indexed into the shared knowledge base.'''
         col = self.db.collection('learning_assets')
         if request.method == 'GET':
             docs = [self._asset_view(doc) async for doc in
@@ -7791,51 +7794,48 @@ class DashboardServer:
         if len(data) > max(1, limit_mb) * 1024 * 1024:
             return self._fail(f'File exceeds the {limit_mb} MB limit')
         services = self._services()
-        if services is None or services.files_rag is None:
-            return self._fail('RAG is not enabled', 503)
+        if services is None:
+            return self._fail('Chat services are not ready', 503)
         ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
         # PDFs never need a vision model — their text is extracted directly.
         is_pdf = ext == 'pdf' or content_type == 'application/pdf'
         is_image = not is_pdf and (
-            ext in ('png', 'jpg', 'jpeg', 'webp', 'gif')
+            ext in ('png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif')
             or content_type.startswith('image/'))
         doc_exts = ('pdf', 'docx', 'doc', 'pptx', 'ppt', 'txt', 'md', 'csv', 'log')
-        if not is_image and not is_pdf and ext not in doc_exts:
-            return self._fail(
-                'Unsupported asset type — upload a PDF, document or image')
-        kind = 'pdf' if is_pdf else ('image' if is_image else 'document')
+        # Every other file type (zip, xlsx, audio, video, ...) is stored
+        # as-is for delivery; only text-bearing kinds get indexed text.
+        kind = ('pdf' if is_pdf else 'image' if is_image
+                else 'document' if ext in doc_exts else 'file')
+        text = ''
         if is_image:
-            if services.registry is None or services.chat is None:
-                return self._fail('Chat services are not ready', 503)
-            spec = await services.registry.spec_for_user(ADMIN_CHAT_USER_ID)
-            if not spec.vision:
-                return self._fail(
-                    f'Current model ({spec.name}) does not support images. '
-                    'Switch to a vision-capable model first.')
-            from sirchatalot.tg.utils import resize_image_b64
-            image_b64 = await resize_image_b64(data, self.cfg.chat.image_size)
-            if not image_b64:
-                return self._fail(
-                    'Could not read this image. Upload a valid JPG, PNG, '
-                    'WebP or GIF photo.')
+            # Best-effort OCR for indexing; the file itself is kept for
+            # delivery even when no vision model is available.
             try:
-                text = await self._vision_ocr_text(services, image_b64)
+                if services.registry is not None and services.chat is not None:
+                    spec = await services.registry.spec_for_user(
+                        ADMIN_CHAT_USER_ID)
+                    if spec.vision:
+                        from sirchatalot.tg.utils import resize_image_b64
+                        image_b64 = await resize_image_b64(
+                            data, self.cfg.chat.image_size)
+                        if image_b64:
+                            text = await self._vision_ocr_text(
+                                services, image_b64)
             except Exception:
-                logger.warning('Learning image OCR failed', exc_info=True)
-                return self._fail(
-                    'The current model could not read this image. '
-                    'Check the model endpoint and try again.', 502)
-            if not text:
-                return self._fail(
-                    'No text could be extracted from this image.', 502)
-        else:
-            if services.files_proc is None:
-                return self._fail('Document processing is not available', 503)
-            extract_name = (filename + '.pdf'
-                            if is_pdf and ext != 'pdf' else filename)
-            extracted = await services.files_proc.convert_bytes_to_text(
-                data, extract_name)
-            text = str(extracted).strip() if extracted else ''
+                logger.warning('Learning image OCR failed; storing only',
+                               exc_info=True)
+                text = ''
+        elif is_pdf or ext in doc_exts:
+            if services.files_proc is not None:
+                extract_name = (filename + '.pdf'
+                                if is_pdf and ext != 'pdf' else filename)
+                try:
+                    extracted = await services.files_proc.convert_bytes_to_text(
+                        data, extract_name)
+                except Exception:
+                    extracted = ''
+                text = str(extracted).strip() if extracted else ''
             # Scanned/image-only PDFs have no embedded text: OCR the
             # rendered pages with the vision model when one is available.
             if is_pdf and len(text) < 100:
@@ -7853,21 +7853,25 @@ class DashboardServer:
         else:
             indexed_text = f'Filename: {filename}'
         try:
-            await self.db.put_document(
+            blob_id = await self.db.put_document(
                 COMMON_USER, filename, data,
                 content_type=content_type or None, source='learning',
                 replace=True)
-            indexed_ok = await services.files_rag.process_text(
-                indexed_text, user_id=COMMON_USER, filename=filename)
-            if text and not indexed_ok:
-                return self._fail('Could not index that asset')
+            storage_kind = ('filebase' if str(blob_id or '').startswith('s3:')
+                            else 'mongodb')
+            if services.files_rag is not None:
+                indexed_ok = await services.files_rag.process_text(
+                    indexed_text, user_id=COMMON_USER, filename=filename)
+                if text and not indexed_ok:
+                    return self._fail('Could not index that asset')
             await self.db.upsert_file(
                 COMMON_USER, filename, indexed_text[:300], True)
         except RuntimeError as exc:
             return self._fail(str(exc))
         asset_id = 'asset_' + secrets.token_hex(6)
         doc = {'_id': asset_id, 'id': asset_id, 'filename': filename,
-               'kind': kind, 'tag': tag, 'content_type': content_type,
+               'kind': kind, 'tag': tag, 'storage': storage_kind,
+               'content_type': content_type,
                'size': len(data), 'chars': len(indexed_text),
                'status': 'indexed' if text else 'stored',
                'created_at': datetime.now(timezone.utc)}

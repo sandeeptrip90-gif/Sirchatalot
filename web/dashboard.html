@@ -4798,8 +4798,8 @@ async function renderPayment(){
   $('#view').innerHTML=`
   <div class="grid g2">
     <div class="stack">
-      <section class="card">
-        <div class="card-h"><div class="ci" style="background:rgba(52,211,153,.12);color:#6ee7b7;border-color:rgba(52,211,153,.18)">${icon('i-receipt')}</div><div><h2>Payment Screenshot</h2><p>Generate realistic UPI payment receipt snapshots and send them to Telegram.</p></div><div class="right"><span class="live-pill${st.running?'':' red'}" id="payLivePill"><i></i><span id="payLiveText">${st.running?'Sending':'Idle'}</span></span></div></div>
+      <section class="card" id="payDispatchCard">
+        <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Generate receipts, broadcast a batch now, schedule it, or auto-broadcast on an interval</p></div><div class="right"><span class="live-pill${st.running?'':' red'}" id="payLivePill"><i></i><span id="payLiveText">${st.running?'Sending':'Idle'}</span></span></div></div>
         <div class="kv"><b>Status</b><span id="payStatusRunning">${st.running?'🟢 Active — sending receipts':'🔴 Idle — ready to start'}</span></div>
         <div class="kv"><b>Mode</b><span id="payModeText">${esc(st.mode||cfg.sending_mode||'batch')}</span></div>
         <div class="kv"><b>Delay</b><span id="payDelayText">${num(st.delay)}s</span></div>
@@ -4809,9 +4809,8 @@ async function renderPayment(){
         <div class="kv"><b>Sent this run</b><span id="paySentCount">${num(st.sent)}</span></div>
         <div class="kv"><b>Errors</b><span id="payErrorCount">${num(st.errors)}</span></div>
         <div class="hint" id="payLastError" style="color:#fda4af;margin-top:6px">${esc(st.last_error||'')}</div>
-      </section>
-      <section class="card">
-        <div class="card-h"><div class="ci" style="background:rgba(139,92,246,.14);color:#c4b5fd">${icon('i-zap')}</div><div><h2>Features</h2><p>Every former bot command is a one-click control here</p></div></div>
+        <div class="divider"></div>
+        <div class="comp-title">Quick actions</div>
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
           <button class="btn soft" data-act="pay-generate">${icon('i-image')}Generate preview</button>
           <button class="btn primary" data-act="pay-send">${icon('i-send')}Send to Telegram</button>
@@ -4820,10 +4819,9 @@ async function renderPayment(){
           <button class="btn danger" data-act="pay-stop">${icon('i-mute')}Stop sending</button>
           <button class="btn ghost" data-act="pay-refresh">${icon('i-refresh')}Refresh status</button>
         </div>
-        <div class="hint" style="margin-top:9px">Start batch sends exactly the per-batch image count (Configuration → Images per batch; 0 = every template once, templates repeat freshly if the count exceeds the template count) as grouped albums of max 10. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. Target chat is the Target shown above (Configuration → Target chat ID; unsaved field values are used too)${d.default_target?` — default admin: <b>${esc(d.default_target)}</b>`:''}.</div>
-      </section>
-      <section class="card" id="payDispatchCard">
-        <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Broadcast batch now, schedule at a time, or auto-broadcast on an interval</p></div></div>
+        <div class="hint" style="margin-top:9px">Start batch sends exactly the per-batch image count (Configuration → Images per batch; 0 = every template once, templates repeat freshly if the count exceeds the template count) as grouped albums of max 10 to the Target above. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. For groups/users with a caption, use Broadcast batch / Schedule / Auto interval below — all images fully load first, then the glowing bar turns ready and the batch is delivered.${d.default_target?` Default admin: <b>${esc(d.default_target)}</b>`:''}</div>
+        <div class="divider"></div>
+        <div class="comp-title">Broadcast batch · Schedule · Auto interval</div>
         <div class="field"><label>Recipients (blank = all allowed groups)</label>
           <div class="row between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap">
             <div class="seg" id="paySeg">
@@ -5097,21 +5095,27 @@ async function paySend(template){
   }catch(e){setPayGlow(false);toast(e.message,true)}
 }
 async function payStart(mode){
+  setPayGlow(true,'Starting '+mode+' sending — receipts load fully before each send…',0,true);
   try{
     const chatId=($('#payTargetChat')?.value||'').trim();
     const r=await post('/api/payment-screenshot/start',{mode,chat_id:chatId||undefined});
     state.pay=state.pay||{};state.pay.data=r;
     toast('Started '+mode+' sending');
     await renderPayment();
-  }catch(e){toast(e.message,true)}
+    setPayGlow(true,mode==='batch'?'Batch sending started — images fully loaded':'Continuous sending started',100,false,true);
+    setTimeout(()=>setPayGlow(false),1600);
+  }catch(e){setPayGlow(false);toast(e.message,true)}
 }
 async function payStop(){
+  setPayGlow(true,'Stopping sending…',0,true);
   try{
     const r=await post('/api/payment-screenshot/stop',{});
     state.pay=state.pay||{};state.pay.data=r;
     toast('Sending stopped');
     await renderPayment();
-  }catch(e){toast(e.message,true)}
+    setPayGlow(true,'Sending stopped',100,false,true);
+    setTimeout(()=>setPayGlow(false),1600);
+  }catch(e){setPayGlow(false);toast(e.message,true)}
 }
 async function payOverlayUpload(file){
   try{

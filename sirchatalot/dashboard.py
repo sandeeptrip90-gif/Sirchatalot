@@ -606,10 +606,33 @@ class DashboardServer:
 
     @staticmethod
     def _decode_data(value: str) -> bytes:
-        try:
-            return base64.b64decode(value.split(',', 1)[-1], validate=True)
-        except (binascii.Error, ValueError):
+        raw = str(value or '').strip()
+        if raw.startswith('data:') and ',' in raw:
+            raw = raw.split(',', 1)[1]
+        raw = ''.join(raw.split())
+        if not raw:
             raise RuntimeError('Invalid file data')
+        try:
+            return base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError):
+            pass
+        try:
+            padded = raw + '=' * (-len(raw) % 4)
+            return base64.urlsafe_b64decode(padded)
+        except Exception:
+            raise RuntimeError('Invalid file data')
+
+    @staticmethod
+    def _data_url_content_type(value: str) -> str:
+        '''Content type carried by a data: URL ('' when not a data URL).'''
+        raw = str(value or '').strip()
+        if not raw.startswith('data:') or ',' not in raw:
+            return ''
+        head = raw[5:].split(',', 1)[0]
+        if ';' in head:
+            head = head.split(';', 1)[0]
+        head = head.strip().lower()
+        return head if '/' in head else ''
 
     # ---- status / config ----
 
@@ -7780,12 +7803,16 @@ class DashboardServer:
             return self._fail('filename and data are required')
         from sirchatalot.tg.handlers import sanitize_filename
         filename = sanitize_filename(str(body['filename']))
-        content_type = str(body.get('content_type') or '')
-        # Optional topic tag line: tells the bot (and the asset list) what
-        # this document is about; prepended to the indexed text.
+        # A tag is required: files are saved and delivered by their tag.
         tag = str(body.get('tag') or '').strip()[:200]
+        if not tag:
+            return self._fail('Tag is required — har file tag ke saath save hoti hai')
+        raw_data = str(body['data'])
+        content_type = (str(body.get('content_type') or '').strip().lower()
+                        or self._data_url_content_type(raw_data)
+                        or (mimetypes.guess_type(filename)[0] or ''))
         try:
-            data = self._decode_data(str(body['data']))
+            data = self._decode_data(raw_data)
         except RuntimeError as exc:
             return self._fail(str(exc))
         if not data:
@@ -7799,9 +7826,13 @@ class DashboardServer:
         ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
         # PDFs never need a vision model — their text is extracted directly.
         is_pdf = ext == 'pdf' or content_type == 'application/pdf'
+        image_exts = ('png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff',
+                      'tif', 'heic', 'heif', 'avif', 'ico', 'svg')
         is_image = not is_pdf and (
-            ext in ('png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif')
-            or content_type.startswith('image/'))
+            ext in image_exts or content_type.startswith('image/'))
+        if is_image and not content_type:
+            content_type = (mimetypes.guess_type(filename)[0]
+                            or 'application/octet-stream')
         doc_exts = ('pdf', 'docx', 'doc', 'pptx', 'ppt', 'txt', 'md', 'csv', 'log')
         # Every other file type (zip, xlsx, audio, video, ...) is stored
         # as-is for delivery; only text-bearing kinds get indexed text.
@@ -7869,12 +7900,16 @@ class DashboardServer:
         except RuntimeError as exc:
             return self._fail(str(exc))
         asset_id = 'asset_' + secrets.token_hex(6)
+        summary = ' '.join(text.split()).strip()
         doc = {'_id': asset_id, 'id': asset_id, 'filename': filename,
                'kind': kind, 'tag': tag, 'storage': storage_kind,
                'content_type': content_type,
                'size': len(data), 'chars': len(indexed_text),
+               'excerpt': summary[:600],
                'status': 'indexed' if text else 'stored',
                'created_at': datetime.now(timezone.utc)}
+        # Re-uploading the same filename replaces the old library entry.
+        await col.delete_many({'filename': filename})
         await col.insert_one(doc)
         return self._ok(asset=self._asset_view(doc),
                         extracted_chars=len(indexed_text),

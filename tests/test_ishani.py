@@ -559,6 +559,123 @@ async def test_learning_asset_natural_ask_delivery(db):
     assert sent == []
 
 
+async def test_learning_asset_image_delivery_sends_photo_and_text(db):
+    '''Image asks deliver the saved image as a photo with tag + excerpt
+    caption and the remaining excerpt as text (text + image combo).'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    await db.put_document('common', 'shop.jpg', b'jpeg-shop', source='learning',
+                          replace=True)
+    await db.collection('learning_assets').insert_one({
+        '_id': 'asset_img_1', 'id': 'asset_img_1', 'filename': 'shop.jpg',
+        'kind': 'image', 'tag': 'Shop photo',
+        'excerpt': 'Shop front hoarding: open 9am to 9pm. ' + ('x' * 1100),
+        'status': 'stored'})
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    photos, texts, docs = [], [], []
+
+    class Bot:
+        username = 'testbot'
+        id = 777
+
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
+            photos.append((chat_id, caption))
+
+        async def send_document(self, chat_id, document, filename=None,
+                                caption=None, **kwargs):
+            docs.append(filename)
+
+        async def send_message(self, chat_id, text, **kwargs):
+            texts.append(text)
+
+    fake_ctx = SimpleNamespace(
+        bot=Bot(),
+        application=type('A', (), {'bot_data': {'services': services}})())
+
+    upd = FakeUpdate('shop photo bhej do', 42)
+    assert await handlers._maybe_deliver_learning_asset(
+        upd, fake_ctx, services, upd.message.text) is True
+    assert len(photos) == 1 and docs == []
+    caption = photos[0][1]
+    assert caption.startswith('Shop photo\n')
+    assert 'open 9am to 9pm.' in caption
+    assert len(caption) <= 1024
+    assert texts and texts[0].startswith('x')
+
+
+async def test_rag_knowledge_files_are_never_delivered(db):
+    '''Knowledge-base (RAG) files are never sent, listed or offered by the
+    document commands or natural chat asks; only tagged company files are.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    await db.upsert_file('999', 'internal-notes.pdf', 'secret rag text', True)
+    await db.put_document('999', 'internal-notes.pdf', b'%PDF-secret',
+                          'application/pdf')
+    await db.upsert_file('common', 'shared-rag.pdf', 'shared rag text', True)
+    await db.put_document('common', 'shared-rag.pdf', b'%PDF-shared-rag',
+                          'application/pdf')
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    sent = []
+
+    class Bot:
+        username = 'testbot'
+        id = 777
+
+        async def send_document(self, chat_id, document, filename=None,
+                                caption=None, **kwargs):
+            sent.append(filename)
+
+        async def send_message(self, chat_id, text, **kwargs):
+            pass
+
+    fake_ctx = SimpleNamespace(
+        bot=Bot(),
+        application=type('A', (), {'bot_data': {'services': services}})())
+
+    for text in ('internal notes pdf bhej do', 'shared rag pdf',
+                 'internal-notes.pdf', '/pdf internal-notes'):
+        upd = FakeUpdate(text, 999)
+        assert await handlers._maybe_deliver_learning_asset(
+            upd, fake_ctx, services, text) is False
+    assert sent == []
+
+    cmd_ctx = ctx(999, role=ROLE_MASTER, chat_id=-5, args=[])
+    cmd_ctx.bot = Bot()
+    pdf = await center._send_configured_document(cmd_ctx)
+    assert pdf.ok is False
+    details = await center._cmd_details(ctx(999, role=ROLE_MASTER, chat_id=-5),
+                                        {})
+    assert 'internal-notes.pdf' not in details.text
+    assert 'shared-rag.pdf' not in details.text
+    assert sent == []
+
+    # A tagged company file is still delivered (and only it).
+    await db.put_document('common', 'company-profile.pdf',
+                          b'%PDF-company', 'application/pdf',
+                          source='learning', replace=True)
+    await db.collection('learning_assets').insert_one({
+        '_id': 'asset_company', 'id': 'asset_company',
+        'filename': 'company-profile.pdf', 'kind': 'pdf',
+        'tag': 'Company profile', 'status': 'indexed'})
+    upd = FakeUpdate('company profile pdf bhej do', 999)
+    assert await handlers._maybe_deliver_learning_asset(
+        upd, fake_ctx, services, upd.message.text) is True
+    assert sent == ['company-profile.pdf']
+    details = await center._cmd_details(ctx(999, role=ROLE_MASTER, chat_id=-5),
+                                        {})
+    assert 'company-profile.pdf' in details.text
+    assert 'internal-notes.pdf' not in details.text
+    assert 'shared-rag.pdf' not in details.text
+
+
 async def test_masked_text_link_entity_is_moderated(db):
     '''A masked link (visible text differs from the target URL) must be
     moderated by its hidden entity URL, not just its visible text.'''

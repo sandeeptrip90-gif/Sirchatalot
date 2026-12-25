@@ -1034,7 +1034,7 @@ async def test_learning_assets_pdf_image_and_delete(client, dashboard,
     monkeypatch.setattr(services.registry, 'engine_for_user', _engine)
     monkeypatch.setattr(services.registry, 'complete', _complete)
     status, data = await jpost(client, '/api/learning/assets', {
-        'filename': 'sign.png',
+        'filename': 'sign.png', 'tag': 'Office hours',
         'data': base64.b64encode(buf.getvalue()).decode(),
         'content_type': 'image/png'}, headers=headers())
     assert status == 200, data
@@ -1129,6 +1129,54 @@ async def test_learning_asset_any_file_type_is_stored(client, dashboard):
     # Stored bytes are retrievable for delivery to users.
     _, db, _ = dashboard
     assert await db.get_document('common', 'bundle.zip') == b'PK\x03\x04zip-bytes'
+
+
+async def test_learning_asset_requires_tag_and_decodes_data_url_image(
+        client, dashboard):
+    '''Every company file needs a tag; any image type (data-URL encoded,
+    no vision model) is decoded and saved as an image asset with its
+    excerpt for image + text delivery.'''
+    import base64
+    import io as _io
+
+    from PIL import Image as PILImage
+
+    server, db, _ = dashboard
+    buf = _io.BytesIO()
+    PILImage.new('RGB', (8, 8), (12, 34, 56)).save(buf, format='JPEG')
+    data_url = ('data:image/jpeg;base64,'
+                + base64.b64encode(buf.getvalue()).decode())
+
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'photo.jpg', 'data': data_url}, headers=headers())
+    assert status == 400
+    assert 'tag' in data['error'].casefold()
+
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'photo.jpg', 'tag': 'Office photo',
+        'data': data_url}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['kind'] == 'image'
+    assert data['asset']['tag'] == 'Office photo'
+    assert data['asset']['content_type'] == 'image/jpeg'
+    assert data['asset']['filename'] == 'photo.jpg'
+    stored = await db.get_document('common', 'photo.jpg')
+    assert stored == buf.getvalue()
+    saved = await db.collection('learning_assets').find_one(
+        {'filename': 'photo.jpg'})
+    assert saved['kind'] == 'image'
+    assert saved['tag'] == 'Office photo'
+    assert saved['excerpt'] == ''
+
+    # Re-saving the same filename replaces the old library entry.
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'photo.jpg', 'tag': 'Office photo v2',
+        'data': data_url}, headers=headers())
+    assert status == 200, data
+    docs = [d async for d in
+            db.collection('learning_assets').find({'filename': 'photo.jpg'})]
+    assert len(docs) == 1
+    assert docs[0]['tag'] == 'Office photo v2'
 
 
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(

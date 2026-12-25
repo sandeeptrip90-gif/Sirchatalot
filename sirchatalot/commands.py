@@ -452,8 +452,11 @@ class CommandCenter:
             return False
 
     async def _document_list(self, owner: str) -> list[str]:
-        files = await self.db.list_files(owner)
-        return [f['filename'] for f in files]
+        '''Tagged company files (Learning > Company files) only. Knowledge
+        base / RAG files are never listed, sent or leaked to users.'''
+        docs = [d async for d in self.db.collection('learning_assets').find({})
+                .sort('created_at', -1).limit(100)]
+        return [str(d.get('filename')) for d in docs if d.get('filename')]
 
     @staticmethod
     def _join(args, start=0) -> str:
@@ -620,19 +623,12 @@ class CommandCenter:
                 None)
             return str(asset['filename']) if asset and asset.get('filename') else None
 
-        files = await self._document_list(owner)
+        files = await self._document_list(str(ctx.actor_id))
         if not files:
-            files = await self._document_list('common')
-            owner = 'common'
-        if not files:
-            asset_name = await _asset_filename_by_tag(requested)
-            if asset_name:
-                sent = await self._send_document(ctx, 'common', asset_name)
-                if sent:
-                    return CommandResult(
-                        True, f'Sent {asset_name}.',
-                        data={'owner': 'common', 'filename': asset_name})
-            return CommandResult(False, 'No document is available yet.')
+            return CommandResult(
+                False, 'No company file is saved yet. Learning > Company files '
+                       'me tag ke saath file upload karo.')
+        owner = 'common'
         filename = requested
         if filename:
             match = next((f for f in files if f.casefold() == filename.casefold()), None)
@@ -641,7 +637,6 @@ class CommandCenter:
                 asset_name = await _asset_filename_by_tag(filename)
                 if asset_name:
                     filename = asset_name
-                    owner = 'common'
                 else:
                     return CommandResult(
                         False, f'Document not found: {filename}\nAvailable: '
@@ -679,7 +674,6 @@ class CommandCenter:
         if company.get('join_link'):
             lines.append(f'Join link: {company["join_link"]}')
         files = await self._document_list(str(ctx.actor_id))
-        files += [f for f in await self._document_list('common') if f not in files]
         if files:
             lines.append('Documents: ' + ', '.join(files[:20]))
         if not lines:

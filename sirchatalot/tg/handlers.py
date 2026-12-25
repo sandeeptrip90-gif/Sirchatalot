@@ -604,12 +604,32 @@ _ASSET_TYPE_GROUPS = {
     'document': {'file', 'document', 'doc'},
 }
 _ASSET_KIND_EXTS = {
-    'image': {'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif'},
+    'image': {'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif',
+              'heic', 'heif', 'avif', 'ico', 'svg'},
     'video': {'mp4', 'mov', 'webm', 'avi', 'mkv', 'm4v'},
     'audio': {'mp3', 'wav', 'ogg', 'aac', 'flac', 'm4a'},
     'document': {'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx',
                  'txt', 'md', 'csv'},
 }
+
+
+def _asset_text_parts(best: dict, filename: str) -> tuple[str, str]:
+    '''Caption and follow-up text for a delivered company file: the tag
+    plus the saved text excerpt, so media arrives with its context (text +
+    image/file combination).'''
+    tag = str(best.get('tag') or '').strip() or filename
+    excerpt = ' '.join(str(best.get('excerpt') or '').split()).strip()
+    caption = tag
+    followup = ''
+    if excerpt:
+        room = 1000 - len(caption)
+        if room > 80:
+            caption = (caption + '\n' + excerpt)[:1000]
+            if len(excerpt) > room:
+                followup = excerpt[room:].strip()
+        else:
+            followup = excerpt
+    return caption[:1024], followup[:4000]
 
 
 async def _maybe_deliver_learning_asset(update, context, services,
@@ -679,16 +699,42 @@ async def _maybe_deliver_learning_asset(update, context, services,
     data = await db.get_document(COMMON_USER, filename)
     if not data:
         return False
+    caption, followup = _asset_text_parts(best, filename)
+    ext = filename.rsplit('.', 1)[-1].casefold() if '.' in filename else ''
+    is_image = (str(best.get('kind') or '').casefold() == 'image'
+                or ext in _ASSET_KIND_EXTS['image'])
+    chat_id = update.effective_chat.id
     try:
-        await context.bot.send_document(
-            chat_id=update.effective_chat.id,
-            document=BytesIO(data), filename=filename,
-            caption=(str(best.get('tag') or filename))[:200] or None)
-        return True
+        if is_image:
+            # Image assets go as a photo (with caption text); if Telegram
+            # rejects the photo (size/format), fall back to a document.
+            try:
+                await context.bot.send_photo(
+                    chat_id=chat_id, photo=BytesIO(data),
+                    caption=caption or None)
+            except Exception:
+                logger.debug('send_photo failed for %s; sending document',
+                             filename, exc_info=True)
+                await context.bot.send_document(
+                    chat_id=chat_id, document=BytesIO(data),
+                    filename=filename, caption=caption or None)
+        else:
+            await context.bot.send_document(
+                chat_id=chat_id, document=BytesIO(data),
+                filename=filename, caption=caption or None)
     except Exception:
         logger.warning('Could not deliver learning asset %s', filename,
                        exc_info=True)
         return False
+    if followup:
+        # Text + media combination: the rest of the excerpt follows so the
+        # user understands what the file actually says.
+        try:
+            await context.bot.send_message(chat_id=chat_id, text=followup)
+        except Exception:
+            logger.debug('Could not send asset context text for %s',
+                         filename, exc_info=True)
+    return True
 
 
 @is_authorized

@@ -817,7 +817,9 @@ async def _group_message_allowed(update, context, services) -> bool:
             try:
                 await context.bot.delete_message(chat.id, message.message_id)
             except Exception:
-                logger.debug('Could not delete flood message', exc_info=True)
+                logger.warning('Could not delete flood message in chat %s '
+                             'message %s (bot needs delete permission there)',
+                             chat.id, message.message_id, exc_info=True)
             try:
                 await services.db.log_moderation(sender.id, 'flood')
             except Exception:
@@ -845,7 +847,9 @@ async def _group_message_allowed(update, context, services) -> bool:
         try:
             await context.bot.delete_message(chat.id, message.message_id)
         except Exception:
-            logger.debug('Could not delete a moderated group message', exc_info=True)
+            logger.warning('Could not delete moderated group message %s in '
+                         'chat %s (bot needs delete permission there)',
+                         message.message_id, chat.id, exc_info=True)
         try:
             await services.db.log_moderation(
                 sender.id if sender else 0, str(action.get('reason')))
@@ -878,6 +882,20 @@ async def _group_message_allowed(update, context, services) -> bool:
         mentioned=mentioned,
         is_bot=bool(sender and sender.is_bot), behaviour=behaviour,
         is_admin=telegram_admin)
+
+
+async def moderate_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    '''Moderation for edited group messages. Reply handlers ignore edits
+    (they must never re-trigger), but editing a clean message into a scam
+    link or abuse must not bypass link/abuse/fraud removal — run the gate
+    for its deletion side-effect only.'''
+    services = get_services(context)
+    if services is None or not _is_group_chat(update.effective_chat):
+        return
+    try:
+        await _group_message_allowed(update, context, services)
+    except Exception:
+        logger.debug('Edited-message moderation failed', exc_info=True)
 
 
 @is_authorized

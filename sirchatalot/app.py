@@ -538,6 +538,11 @@ def register_handlers(application: Application) -> None:
         filters.UpdateType.MESSAGE & filters.PHOTO, handlers.process_image))
     application.add_handler(MessageHandler(
         filters.UpdateType.MESSAGE & DOCUMENT_FILTER, handlers.downloader))
+    # Edited messages must not re-trigger replies, but moderation still
+    # applies: editing a clean message into a scam/abuse message would
+    # otherwise bypass link/abuse/fraud removal entirely.
+    application.add_handler(MessageHandler(
+        filters.UpdateType.EDITED_MESSAGE, handlers.moderate_edited_message))
 
 
 class _EarlyApplication:

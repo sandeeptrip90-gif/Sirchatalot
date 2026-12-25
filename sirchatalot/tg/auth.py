@@ -116,6 +116,24 @@ async def check_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
     return True
 
 
+async def _moderate_denied(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    '''Denied users (no access / banned / rate-limited) never reach the
+    handler body — and with it group moderation. Run the group gate once
+    so their abusive, fraud or disallowed-link messages are still
+    deleted instead of sitting in the group untouched.'''
+    try:
+        chat = update.effective_chat
+        if chat is None or chat.type not in ('group', 'supergroup'):
+            return
+        from sirchatalot.tg.handlers import _group_message_allowed
+        services = get_services(context)
+        if services is None:
+            return
+        await _group_message_allowed(update, context, services)
+    except Exception:
+        logger.debug('Denied-user group moderation failed', exc_info=True)
+
+
 def is_authorized(func):
     '''Handler decorator: run the handler only when access is granted.'''
     check_rate = func.__name__ not in NO_RATE_CHECK
@@ -126,6 +144,8 @@ def is_authorized(func):
         text = _em.text if _em is not None else None
         access = await check_user(update, context, text, check_rate=check_rate)
         if access is not True:
+            if access is False:
+                await _moderate_denied(update, context)
             return None
         return await func(update, context, *args, **kwargs)
     return wrapped

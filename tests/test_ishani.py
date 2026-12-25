@@ -270,6 +270,72 @@ async def test_group_moderation_links_abuse_fraud_threat():
     assert any(a['reason'] == 'abuse' for a in caption)
 
 
+def _moderation_bot(deleted):
+    from types import SimpleNamespace
+
+    class Bot:
+        username = 'testbot'
+        id = 777
+
+        async def delete_message(self, chat_id, message_id):
+            deleted.append((chat_id, message_id))
+
+        async def get_chat_member(self, chat_id, user_id):
+            return SimpleNamespace(status='member')
+
+    return Bot()
+
+
+async def test_edited_group_message_is_moderated(db):
+    '''Editing a clean group message into a scam/abuse message must not
+    bypass moderation (edited updates never reach reply handlers).'''
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    await groups.ensure_group(-1001, 'Test Group')
+    await groups.update_settings(-1001, {
+        'links_allowed': False, 'link_removal': True,
+        'abuse_removal': True, 'fraud_removal': True})
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    deleted = []
+    from types import SimpleNamespace
+    ctx = SimpleNamespace(
+        bot=_moderation_bot(deleted),
+        application=type('A', (), {'bot_data': {'services': services}})())
+    update = FakeUpdate('guaranteed returns, double your money', 42,
+                        chat_id=-1001, chat_type='supergroup')
+    update.message = None  # edited_message update shape
+    update.effective_chat.title = 'Test Group'
+    await handlers.moderate_edited_message(update, ctx)
+    assert deleted == [(-1001, 1)]
+
+
+async def test_denied_user_group_message_still_moderated(db):
+    '''Users without bot access never reach the handler body (auth
+    decorator returns first) — their abusive group messages must still
+    be deleted by the pre-moderation hook.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    cfg.telegram.access_codes = ('secretcode',)
+    await groups.ensure_group(-1001, 'Test Group')
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    center.services = services
+    deleted = []
+    ctx = SimpleNamespace(
+        bot=_moderation_bot(deleted),
+        application=type('A', (), {'bot_data': {'services': services}})())
+    update = FakeUpdate('you are a chutiya', 42, chat_id=-1001,
+                        chat_type='supergroup')
+    update.effective_chat.title = 'Test Group'
+    await handlers.answer(update, ctx)
+    assert deleted == [(-1001, 1)]
+
+
 async def test_group_reply_gating_modes():
     behaviour = {'ignore_bots': True, 'ignore_stickers': True,
                  'ignore_link_only': True, 'ignore_acknowledgements': True,

@@ -5900,11 +5900,17 @@ class DashboardServer:
             client = None
         if client is not None and client.configured and client.bucket:
             try:
+                import hashlib as _hashlib
+                # Per-bot key + content-version query: a fixed shared key
+                # made every bot serve (and browser-cache) the same URL,
+                # so changing one bot's picture still showed the old one.
                 storage_key = await client.put_object(
-                    'profile/profile.jpg', jpeg_bytes, 'image/jpeg')
+                    f'profile/{self._cache_bot_key()}/profile.jpg',
+                    jpeg_bytes, 'image/jpeg')
+                version = _hashlib.sha256(jpeg_bytes).hexdigest()[:12]
                 profile_value = (
                     f"/api/storage/object?bucket={quote(client.bucket, safe='')}"
-                    f"&key={quote(storage_key, safe='/')}")
+                    f"&key={quote(storage_key, safe='/')}&v={version}")
                 location = {'storage': 'filebase', 'bucket': client.bucket,
                             'key': storage_key}
             except Exception:

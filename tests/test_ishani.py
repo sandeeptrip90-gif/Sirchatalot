@@ -2365,6 +2365,61 @@ async def test_profile_decode_saves_description_and_prompt_uses_it(api, db, monk
     assert 'without listing appearance, clothing or background details' in prompt
 
 
+async def test_profile_decode_storage_key_is_per_bot_and_versioned(api, db,
+                                                                   monkeypatch):
+    '''With Filebase storage configured, the profile object key is scoped
+    to the active bot and the URL carries a content version — otherwise
+    every bot shares one cached URL and a new picture never shows.'''
+    import base64
+    import io
+
+    from PIL import Image
+
+    from sirchatalot.chat_manager import ChatManager
+    from sirchatalot.dashboard import DashboardServer
+
+    stored = {}
+
+    class FakeStorage:
+        configured = True
+        bucket = 'test-bucket'
+
+        async def put_object(self, key, data, content_type):
+            stored[key] = data
+            return key
+
+    async def fake_client(self):
+        return FakeStorage()
+
+    async def fake_describe(self, user_id, image_b64):
+        return 'A decoded profile description.'
+
+    monkeypatch.setattr(DashboardServer, '_media_storage_client', fake_client)
+    monkeypatch.setattr(ChatManager, 'describe_profile_image', fake_describe)
+
+    def png_data(color):
+        buf = io.BytesIO()
+        Image.new('RGB', (32, 32), color).save(buf, format='PNG')
+        return 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
+
+    r1 = await api.post('/api/persona/profile-decode',
+                        json={'image': png_data('red')})
+    assert r1.status == 200
+    url1 = (await r1.json())['profile_image']
+    assert 'profile%2Fprimary%2Fprofile.jpg' in url1 or \
+        'profile/primary/profile.jpg' in url1
+    assert '&v=' in url1
+    assert list(stored) == ['profile/primary/profile.jpg']
+
+    # A second, different picture gets a NEW versioned URL (no stale cache).
+    r2 = await api.post('/api/persona/profile-decode',
+                        json={'image': png_data('blue')})
+    assert r2.status == 200
+    url2 = (await r2.json())['profile_image']
+    assert url2 != url1
+    assert url2.rsplit('&v=', 1)[0] == url1.rsplit('&v=', 1)[0]
+
+
 def test_profile_upload_ui_has_decode_button_no_explanation():
     '''Behaviour app: upload + Decode pic/save button, no explanation field.'''
     with open('web/dashboard.html', 'r', encoding='utf-8') as f:

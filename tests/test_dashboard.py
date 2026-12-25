@@ -940,17 +940,21 @@ async def test_learning_assets_pdf_image_and_delete(client, dashboard,
     page.insert_text((72, 72), 'Refund policy: returns within 7 days.')
     pdf_bytes = doc.tobytes()
     doc.close()
+    # PDF works without any vision model (none is monkeypatched yet here).
     status, data = await jpost(client, '/api/learning/assets', {
-        'filename': 'policy.pdf',
+        'filename': 'policy.pdf', 'tag': 'Refund policy docs',
         'data': base64.b64encode(pdf_bytes).decode(),
         'content_type': 'application/pdf'}, headers=headers())
     assert status == 200, data
     assert data['asset']['kind'] == 'pdf'
     assert data['asset']['filename'] == 'policy.pdf'
+    assert data['asset']['tag'] == 'Refund policy docs'
+    assert 'Topic: Refund policy docs' in data['preview']
     assert data['extracted_chars'] > 0
     asset_id = data['asset']['id']
     _, listing = await jget(client, '/api/learning/assets', headers=headers())
     assert [a['id'] for a in listing['assets']] == [asset_id]
+    assert listing['assets'][0]['tag'] == 'Refund policy docs'
     _, hits = await jpost(client, '/api/rag/search',
                           {'query': 'refund', 'owner': 'common'},
                           headers=headers())

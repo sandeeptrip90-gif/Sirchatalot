@@ -7600,6 +7600,7 @@ class DashboardServer:
             'id': str(doc.get('id') or doc.get('_id') or ''),
             'filename': doc.get('filename') or '',
             'kind': doc.get('kind') or '',
+            'tag': doc.get('tag') or '',
             'content_type': doc.get('content_type') or '',
             'size': doc.get('size') or 0,
             'chars': doc.get('chars') or 0,
@@ -7622,6 +7623,9 @@ class DashboardServer:
         from sirchatalot.tg.handlers import sanitize_filename
         filename = sanitize_filename(str(body['filename']))
         content_type = str(body.get('content_type') or '')
+        # Optional topic tag line: tells the bot (and the asset list) what
+        # this document is about; prepended to the indexed text.
+        tag = str(body.get('tag') or '').strip()[:200]
         try:
             data = self._decode_data(str(body['data']))
         except RuntimeError as exc:
@@ -7635,13 +7639,16 @@ class DashboardServer:
         if services is None or services.files_rag is None:
             return self._fail('RAG is not enabled', 503)
         ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
-        is_image = (ext in ('png', 'jpg', 'jpeg', 'webp', 'gif')
-                    or content_type.startswith('image/'))
+        # PDFs never need a vision model — their text is extracted directly.
+        is_pdf = ext == 'pdf' or content_type == 'application/pdf'
+        is_image = not is_pdf and (
+            ext in ('png', 'jpg', 'jpeg', 'webp', 'gif')
+            or content_type.startswith('image/'))
         doc_exts = ('pdf', 'docx', 'doc', 'pptx', 'ppt', 'txt', 'md', 'csv', 'log')
-        if not is_image and ext not in doc_exts:
+        if not is_image and not is_pdf and ext not in doc_exts:
             return self._fail(
                 'Unsupported asset type — upload a PDF, document or image')
-        kind = 'image' if is_image else ('pdf' if ext == 'pdf' else 'document')
+        kind = 'pdf' if is_pdf else ('image' if is_image else 'document')
         if is_image:
             if services.registry is None or services.chat is None:
                 return self._fail('Chat services are not ready', 503)
@@ -7696,30 +7703,38 @@ class DashboardServer:
         else:
             if services.files_proc is None:
                 return self._fail('Document processing is not available', 503)
+            extract_name = (filename + '.pdf'
+                            if is_pdf and ext != 'pdf' else filename)
             extracted = await services.files_proc.convert_bytes_to_text(
-                data, filename)
+                data, extract_name)
             if not extracted or not str(extracted).strip():
                 return self._fail('Could not extract text from that document')
             text = str(extracted)
+        indexed_text = text
+        if tag:
+            indexed_text = f'Topic: {tag}\nFilename: {filename}\n\n{text}'
         try:
             await self.db.put_document(
                 COMMON_USER, filename, data,
                 content_type=content_type or None, source='learning',
                 replace=True)
             if not await services.files_rag.process_text(
-                    text, user_id=COMMON_USER, filename=filename):
+                    indexed_text, user_id=COMMON_USER, filename=filename):
                 return self._fail('Could not index that asset')
-            await self.db.upsert_file(COMMON_USER, filename, text[:300], True)
+            await self.db.upsert_file(
+                COMMON_USER, filename, indexed_text[:300], True)
         except RuntimeError as exc:
             return self._fail(str(exc))
         asset_id = 'asset_' + secrets.token_hex(6)
         doc = {'_id': asset_id, 'id': asset_id, 'filename': filename,
-               'kind': kind, 'content_type': content_type,
-               'size': len(data), 'chars': len(text), 'status': 'indexed',
+               'kind': kind, 'tag': tag, 'content_type': content_type,
+               'size': len(data), 'chars': len(indexed_text),
+               'status': 'indexed',
                'created_at': datetime.now(timezone.utc)}
         await col.insert_one(doc)
         return self._ok(asset=self._asset_view(doc),
-                        extracted_chars=len(text), preview=text[:240])
+                        extracted_chars=len(indexed_text),
+                        preview=indexed_text[:240])
 
     async def learning_asset_delete(self, request):
         asset_id = request.match_info['id']

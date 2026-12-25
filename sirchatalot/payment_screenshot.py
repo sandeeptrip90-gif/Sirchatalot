@@ -330,6 +330,10 @@ class _GPayModifier:
     def __init__(self, html_template: Path):
         self.html_template = Path(html_template)
         self._is_light = 'light' in self.html_template.stem.lower()
+        # Classic light receipt (gpay_light) keeps the long-form date
+        # (`December 24, 2026 09:49 PM`) from datetime_formatted, unlike
+        # the dark-layout light clone which uses the reference-style date.
+        self._is_classic = self.html_template.stem.lower() == 'gpay_light'
         self.html_source = self.html_template.read_text(encoding='utf-8')
         self.soup: BeautifulSoup | None = None
 
@@ -466,8 +470,10 @@ class _GPayModifier:
                 self._set_class_text('amount', f'₹{amount_text}')
             self._set_class_text('receiver_name', data['receiver_name'])
             self._set_class_text('receiver_upi', data['receiver_upi'])
-            self._set_class_text('datetime_formatted',
-                                 self._ref_datetime(data, comma=True))
+            self._set_class_text(
+                'datetime_formatted',
+                str(data.get('datetime_formatted') or '')
+                if self._is_classic else self._ref_datetime(data, comma=True))
             self._set_class_text('utr', data['utr'])
             self._set_class_text('google_txn_id', self._generate_google_txn_id())
             self._set_avatar(data['receiver_name'])

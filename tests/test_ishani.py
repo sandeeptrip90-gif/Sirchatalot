@@ -5741,6 +5741,8 @@ def test_prompt_setup_has_complete_example_and_sliders():
                    '/api/learning/history', 'id="lAutoLearn"',
                    'Group defaults', 'data-act="group-defaults"',
                    'abuseWords', 'fraudPhrases', 'blockedLinks', 'allowedLinks',
+                   'Built-in abuse words (script me added',
+                   'Built-in fraud/scam patterns (script me added',
                    'data-act="save-identity"', 'data-act="save-behaviour"',
                    'data-act="model-connect"', 'data-act="tg-save"'):
         assert marker in html, marker

@@ -931,6 +931,73 @@ async def test_training_examples_api_workflow(client, dashboard):
     assert listing['total'] == 1
 
 
+async def test_learning_assets_pdf_image_and_delete(client, dashboard,
+                                                    monkeypatch):
+    server, db, _ = dashboard
+    import fitz
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), 'Refund policy: returns within 7 days.')
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'policy.pdf',
+        'data': base64.b64encode(pdf_bytes).decode(),
+        'content_type': 'application/pdf'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['kind'] == 'pdf'
+    assert data['asset']['filename'] == 'policy.pdf'
+    assert data['extracted_chars'] > 0
+    asset_id = data['asset']['id']
+    _, listing = await jget(client, '/api/learning/assets', headers=headers())
+    assert [a['id'] for a in listing['assets']] == [asset_id]
+    _, hits = await jpost(client, '/api/rag/search',
+                          {'query': 'refund', 'owner': 'common'},
+                          headers=headers())
+    assert hits['hits'] and hits['hits'][0]['filename'] == 'policy.pdf'
+
+    # Image asset: the vision model OCRs the image into learning text.
+    import io as _io
+    from types import SimpleNamespace
+
+    from PIL import Image as PILImage
+    buf = _io.BytesIO()
+    PILImage.new('RGB', (16, 16), (255, 255, 255)).save(buf, format='PNG')
+    services = server._services()
+
+    async def _spec(user_id):
+        return SimpleNamespace(vision=True, name='fake-vision')
+
+    async def _engine(user_id):
+        return object()
+
+    async def _complete(user_id, messages, primary=None, max_tokens=0,
+                        temperature=0):
+        return (text_result('TEXT: Office hours 9am to 5pm. '
+                            'DESCRIPTION: a sign board.'),
+                SimpleNamespace(vision=True, name='fake-vision'))
+
+    monkeypatch.setattr(services.registry, 'spec_for_user', _spec)
+    monkeypatch.setattr(services.registry, 'engine_for_user', _engine)
+    monkeypatch.setattr(services.registry, 'complete', _complete)
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'sign.png',
+        'data': base64.b64encode(buf.getvalue()).decode(),
+        'content_type': 'image/png'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['kind'] == 'image'
+    assert 'Office hours' in data['preview']
+    image_asset_id = data['asset']['id']
+
+    response = await client.delete(f'/api/learning/assets/{asset_id}',
+                                   headers=headers())
+    assert response.status == 200
+    _, listing = await jget(client, '/api/learning/assets', headers=headers())
+    assert [a['id'] for a in listing['assets']] == [image_asset_id]
+    _, rag = await jget(client, '/api/rag', headers=headers())
+    assert all(f['filename'] != 'policy.pdf' for f in rag['files'])
+
+
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(
         client, dashboard, monkeypatch):
     server, db, _ = dashboard

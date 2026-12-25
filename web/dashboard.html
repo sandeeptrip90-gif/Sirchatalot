@@ -4311,6 +4311,24 @@ async function renderBehaviour(){
         <label class="check" style="margin-bottom:8px"><input type="checkbox" id="lAutoLearn" ${learn.auto_learn!==false?'checked':''}>Auto-learn from group chats</label>
         <div class="row" style="margin-bottom:8px"><input id="lNew" placeholder="Add a lesson — e.g. always answer briefly" style="flex:1"><button class="btn sm" data-act="lesson-add">Add</button></div>
         <div id="lessonList" class="stack" style="gap:5px;max-height:190px;overflow-y:auto;margin-bottom:9px">${(learn.lessons||[]).length?learn.lessons.map((x,i)=>`<div class="item"><span class="grow" style="font-size:11px">${esc(x.text)}${x.source?' <span class="badge lime">auto</span>':''}</span><button class="mini" data-act="lesson-del" data-i="${i}">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No lessons yet</div>'}</div>
+        <div class="divider"></div>
+        <div class="comp-title">Q&amp;A knowledge</div>
+        <div class="field" style="margin-bottom:7px"><label>Question</label><input id="qaQuestion" placeholder="e.g. Admin kon hai? / refund policy kya hai?"></div>
+        <div class="field" style="margin-bottom:7px"><label>Answer (bot is style me jawab dega)</label><textarea id="qaAnswer" rows="2" placeholder="Bot ko is sawal par kya jawab dena chahiye?"></textarea></div>
+        <button class="btn sm primary wide" data-act="qa-add">${icon('i-check')}Add Q&amp;A</button>
+        <div id="qaList" class="stack" style="gap:5px;margin-top:9px;max-height:190px;overflow-y:auto"></div>
+        <div class="hint" style="margin-top:6px">Approved Q&amp;A pairs bot ke replies ko guide karte hain. Group chats se auto-captured pending Q&amp;A bhi yahin approve/reject ho sakte hain.</div>
+        <div class="divider"></div>
+        <div class="comp-title">Learning assets</div>
+        <label class="media-drop">
+          <input type="file" id="learnAssetFile" accept=".pdf,.docx,.pptx,.txt,.md,.csv,.log,image/*">
+          <div class="md-ico">${icon('i-db')}</div>
+          <b>Add PDF or image asset</b>
+          <small>PDF se text, image se OCR — knowledge base me index hoga aur bot seekhega</small>
+        </label>
+        <div id="assetList" class="stack" style="gap:5px;margin-top:9px;max-height:170px;overflow-y:auto"></div>
+        <div class="hint" style="margin-top:6px">Same filename dobara upload karne par purana asset replace ho jata hai. Image ke liye vision-capable model chahiye.</div>
+        <div class="divider" style="margin-top:12px"></div>
         <div class="f2"><div class="field"><label>Link policy</label><select id="lPolicy"><option value="allow" ${learn.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${learn.link_policy==='block'?'selected':''}>Block</option></select></div><div class="field"><label>Run learning</label><button class="btn sm wide" data-act="learning-run-now">Learn from recent chats</button></div></div>
         <div class="field"><label>Allowed links (one per line)</label><textarea id="lAllowed" rows="2">${esc((learn.allowed_links||[]).join('\n'))}</textarea></div>
         <div class="field"><label>Blocked links (one per line)</label><textarea id="lBlocked" rows="2">${esc((learn.blocked_links||[]).join('\n'))}</textarea></div>
@@ -4377,7 +4395,8 @@ async function renderBehaviour(){
       </section>
     </div>
   </div>`;
-  loadLearningHistory();loadFeatureToggles();loadAutomationCard();
+  loadLearningHistory();loadLearningExtras();loadFeatureToggles();loadAutomationCard();
+  const laf=$('#learnAssetFile');if(laf)laf.addEventListener('change',()=>{const f=laf.files?.[0];if(f)handleLearnAsset(f);laf.value='';});
 }
 function savePromptDraft(v){try{localStorage.setItem(PROMPT_KEY,v)}catch(e){}}
 async function loadLearningHistory(){
@@ -4386,6 +4405,50 @@ async function loadLearningHistory(){
     const d=await api('/api/learning/history');
     box.innerHTML=(d.history||[]).length?`<div class="comp-title">Learning history</div>`+d.history.slice(0,5).map(h=>`<div class="item"><div class="grow"><b>${esc((h.learned||[]).slice(0,2).join(' · ')||'No new lesson')}</b><small>${esc(String(h.ts||'').replace('T',' ').slice(0,16))} · ${num(h.turns)} turn(s)</small></div>${h.consolidated?'<span class="badge lime">merged</span>':''}</div>`).join(''):'';
   }catch(e){}
+}
+async function loadLearningExtras(){
+  try{
+    const d=await api('/api/training/examples?status=approved'),box=$('#qaList');
+    if(box)box.innerHTML=(d.examples||[]).length?d.examples.map(x=>`<div class="item"><div class="grow"><b style="font-size:11.5px">Q: ${esc(x.user_text)}</b><small>A: ${esc(x.model_reply)}</small></div><button class="mini" data-act="qa-del" data-id="${esc(x.id)}" title="Delete Q&A">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No Q&A yet — add your first pair above.</div>';
+  }catch(e){}
+  try{
+    const d=await api('/api/learning/assets'),box=$('#assetList');
+    if(box)box.innerHTML=(d.assets||[]).length?d.assets.map(a=>`<div class="item"><span class="grow" style="font-size:11px"><b>${esc(a.filename)}</b> <span class="badge ${a.kind==='image'?'violet':'lime'}">${esc(a.kind)}</span><small>${num(a.chars)} chars extracted · ${num(a.size)} bytes</small></span><button class="mini" data-act="asset-del" data-id="${esc(a.id)}" title="Remove asset">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No assets yet — upload a PDF or image.</div>';
+  }catch(e){}
+}
+async function qaAdd(btn){
+  const q=($('#qaQuestion')?.value||'').trim(),a=($('#qaAnswer')?.value||'').trim();
+  if(!q||!a)return toast('Question aur answer dono likho',true);
+  const old=btn?btn.innerHTML:'';if(btn){btn.disabled=true;btn.innerHTML='Saving…';}
+  try{
+    await post('/api/training/examples',{user_text:q,model_reply:a});
+    if($('#qaQuestion'))$('#qaQuestion').value='';if($('#qaAnswer'))$('#qaAnswer').value='';
+    toast('Q&A added — bot is style me jawab dega');await loadLearningExtras();
+  }catch(e){toast(e.message,true);}
+  finally{if(btn){btn.disabled=false;btn.innerHTML=old;}}
+}
+async function qaDel(el){
+  const id=String(el.dataset.id||'');if(!id)return;
+  if(!confirm('Delete this Q&A pair?'))return;
+  try{await del('/api/training/examples/'+encodeURIComponent(id));toast('Q&A removed');await loadLearningExtras();}
+  catch(e){toast(e.message,true);}
+}
+async function assetDel(el){
+  const id=String(el.dataset.id||'');if(!id)return;
+  if(!confirm('Remove this learning asset from the knowledge base?'))return;
+  try{await del('/api/learning/assets/'+encodeURIComponent(id));toast('Asset removed');await loadLearningExtras();}
+  catch(e){toast(e.message,true);}
+}
+async function handleLearnAsset(file){
+  if(!file)return;
+  if(file.size>20*1024*1024)return toast('File exceeds the 20 MB limit',true);
+  toast(`Learning from ${file.name}…`);
+  try{
+    const data=await fileData(file);
+    const r=await post('/api/learning/assets',{filename:file.name,data,content_type:file.type||''});
+    toast(`${file.name} indexed — ${num(r.extracted_chars)} chars learned`);
+    await loadLearningExtras();
+  }catch(e){toast(e.message,true);}
 }
 async function loadFeatureToggles(){
   try{
@@ -5691,6 +5754,9 @@ async function handleAction(act,el){
       try{const r=await post('/api/learning/run',{});toast('Learned '+num(r.learned)+' lesson(s), '+num(r.pending)+' pending');state.persona=await api('/api/persona');await loadLearningHistory()}finally{el.disabled=false;el.textContent=old}
       return;
     }
+    case 'qa-add':return qaAdd(el);
+    case 'qa-del':return qaDel(el);
+    case 'asset-del':return assetDel(el);
     case 'pay-refresh':return renderPayment();
     case 'pay-generate':return payGenerate(el.dataset.template||'',el);
     case 'pay-send':return paySend(el.dataset.template||'',el);

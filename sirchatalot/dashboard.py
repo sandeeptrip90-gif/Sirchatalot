@@ -7592,6 +7592,156 @@ class DashboardServer:
             out.append(item)
         return self._ok(history=out)
 
+    # ---- learning assets (PDF / image documents fed into learning) ----
+
+    @staticmethod
+    def _asset_view(doc: dict) -> dict:
+        return {
+            'id': str(doc.get('id') or doc.get('_id') or ''),
+            'filename': doc.get('filename') or '',
+            'kind': doc.get('kind') or '',
+            'content_type': doc.get('content_type') or '',
+            'size': doc.get('size') or 0,
+            'chars': doc.get('chars') or 0,
+            'status': doc.get('status') or '',
+            'created_at': _json_safe(doc.get('created_at')),
+        }
+
+    async def learning_assets(self, request):
+        '''List/upload learning assets. PDFs and documents contribute their
+        extracted text; images are OCR-read with the current vision model.
+        Extracted text is indexed into the shared knowledge base.'''
+        col = self.db.collection('learning_assets')
+        if request.method == 'GET':
+            docs = [self._asset_view(doc) async for doc in
+                    col.find({}).sort('created_at', -1).limit(100)]
+            return self._ok(assets=docs)
+        body = await self._json(request)
+        if 'data' not in body or not body.get('filename'):
+            return self._fail('filename and data are required')
+        from sirchatalot.tg.handlers import sanitize_filename
+        filename = sanitize_filename(str(body['filename']))
+        content_type = str(body.get('content_type') or '')
+        try:
+            data = self._decode_data(str(body['data']))
+        except RuntimeError as exc:
+            return self._fail(str(exc))
+        if not data:
+            return self._fail('The selected file is empty')
+        limit_mb = self.cfg.files.max_file_size_mb if self.cfg.files else 20
+        if len(data) > max(1, limit_mb) * 1024 * 1024:
+            return self._fail(f'File exceeds the {limit_mb} MB limit')
+        services = self._services()
+        if services is None or services.files_rag is None:
+            return self._fail('RAG is not enabled', 503)
+        ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+        is_image = (ext in ('png', 'jpg', 'jpeg', 'webp', 'gif')
+                    or content_type.startswith('image/'))
+        doc_exts = ('pdf', 'docx', 'doc', 'pptx', 'ppt', 'txt', 'md', 'csv', 'log')
+        if not is_image and ext not in doc_exts:
+            return self._fail(
+                'Unsupported asset type — upload a PDF, document or image')
+        kind = 'image' if is_image else ('pdf' if ext == 'pdf' else 'document')
+        if is_image:
+            if services.registry is None or services.chat is None:
+                return self._fail('Chat services are not ready', 503)
+            spec = await services.registry.spec_for_user(ADMIN_CHAT_USER_ID)
+            if not spec.vision:
+                return self._fail(
+                    f'Current model ({spec.name}) does not support images. '
+                    'Switch to a vision-capable model first.')
+            from sirchatalot.tg.utils import resize_image_b64
+            image_b64 = await resize_image_b64(data, self.cfg.chat.image_size)
+            if not image_b64:
+                return self._fail(
+                    'Could not read this image. Upload a valid JPG, PNG, '
+                    'WebP or GIF photo.')
+            try:
+                engine = await services.registry.engine_for_user(
+                    ADMIN_CHAT_USER_ID)
+                messages = [
+                    {'role': 'system',
+                     'content': 'Extract learning material from this image. '
+                                'First transcribe ALL visible text verbatim '
+                                '(OCR) under a TEXT: heading. Then under '
+                                'DESCRIPTION: briefly describe anything else '
+                                'useful for future answers (diagrams, tables, '
+                                'products, layout). Do not guess identities.'},
+                    {'role': 'user',
+                     'content': [
+                         {'type': 'text',
+                          'text': 'Extract the text and describe this image '
+                                  'for future learning.'},
+                         {'type': 'image_url',
+                          'image_url': {
+                              'url': f'data:image/jpeg;base64,{image_b64}'}}]},
+                ]
+                result, _spec = await services.registry.complete(
+                    ADMIN_CHAT_USER_ID, messages, primary=engine,
+                    max_tokens=2048, temperature=0.2)
+            except Exception:
+                logger.warning('Learning image OCR failed', exc_info=True)
+                return self._fail(
+                    'The current model could not read this image. '
+                    'Check the model endpoint and try again.', 502)
+            content = result.message.get('content') or ''
+            if isinstance(content, list):
+                content = ''.join(
+                    str(part.get('text') or '') if isinstance(part, dict)
+                    else str(part) for part in content)
+            text = str(content).strip()
+            if not text:
+                return self._fail(
+                    'No text could be extracted from this image.', 502)
+        else:
+            if services.files_proc is None:
+                return self._fail('Document processing is not available', 503)
+            extracted = await services.files_proc.convert_bytes_to_text(
+                data, filename)
+            if not extracted or not str(extracted).strip():
+                return self._fail('Could not extract text from that document')
+            text = str(extracted)
+        try:
+            await self.db.put_document(
+                COMMON_USER, filename, data,
+                content_type=content_type or None, source='learning',
+                replace=True)
+            if not await services.files_rag.process_text(
+                    text, user_id=COMMON_USER, filename=filename):
+                return self._fail('Could not index that asset')
+            await self.db.upsert_file(COMMON_USER, filename, text[:300], True)
+        except RuntimeError as exc:
+            return self._fail(str(exc))
+        asset_id = 'asset_' + secrets.token_hex(6)
+        doc = {'_id': asset_id, 'id': asset_id, 'filename': filename,
+               'kind': kind, 'content_type': content_type,
+               'size': len(data), 'chars': len(text), 'status': 'indexed',
+               'created_at': datetime.now(timezone.utc)}
+        await col.insert_one(doc)
+        return self._ok(asset=self._asset_view(doc),
+                        extracted_chars=len(text), preview=text[:240])
+
+    async def learning_asset_delete(self, request):
+        asset_id = request.match_info['id']
+        col = self.db.collection('learning_assets')
+        doc = (await col.find_one({'id': asset_id})
+               or await col.find_one({'_id': asset_id}))
+        if not doc:
+            return self._fail('Learning asset not found', 404)
+        filename = str(doc.get('filename') or '')
+        services = self._services()
+        if services is not None and services.files_rag is not None and filename:
+            try:
+                await services.files_rag.remove_file(COMMON_USER, filename)
+            except Exception:
+                logger.debug('Could not remove learning asset from RAG',
+                             exc_info=True)
+        if filename:
+            await self.db.delete_file(COMMON_USER, filename)
+            await self.db.delete_document(COMMON_USER, filename)
+        await col.delete_one({'_id': doc.get('_id')})
+        return self._ok(deleted=True)
+
     # ---- training examples (reviewed Q/A pairs) ----
 
     def _training_view(self, doc: dict) -> dict:
@@ -8498,6 +8648,9 @@ class DashboardServer:
             ('DELETE', '/api/schedule/{id}', self.schedule_delete),
             ('POST', '/api/learning/run', self.learning_run),
             ('GET', '/api/learning/history', self.learning_history),
+            ('GET', '/api/learning/assets', self.learning_assets),
+            ('POST', '/api/learning/assets', self.learning_assets),
+            ('DELETE', '/api/learning/assets/{id}', self.learning_asset_delete),
             ('GET', '/api/training/examples', self.training_examples),
             ('POST', '/api/training/examples', self.training_examples),
             ('POST', '/api/training/examples/{id}/status', self.training_example_status),

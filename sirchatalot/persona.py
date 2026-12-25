@@ -347,7 +347,7 @@ class PersonaStore:
             approved = [doc async for doc in
                         self.db.collection('training_examples')
                         .find({'status': 'approved'})
-                        .sort('created_at', -1).limit(5)]
+                        .sort('created_at', -1).limit(10)]
         except Exception:
             approved = []
         if approved:

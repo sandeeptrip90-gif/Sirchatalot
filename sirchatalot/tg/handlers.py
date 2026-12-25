@@ -591,16 +591,34 @@ async def style_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 # ---- messages ----
 
-_ASSET_INTENT_WORDS = (
-    'file', 'pdf', 'document', 'doc', 'bhej', 'bhejo', 'send', 'share',
-    'chahiye', 'provide', 'de do', 'dedo', 'forward karo')
+# Natural file-request language (no command needed): delivery verbs and
+# generic type words a user might use in plain chat.
+_ASSET_VERB_TOKENS = {
+    'bhej', 'bhejo', 'bhejna', 'send', 'share', 'chahiye', 'provide',
+    'forward', 'do', 'de', 'dedo', 'nikalo',
+}
+_ASSET_TYPE_GROUPS = {
+    'image': {'photo', 'image', 'pic', 'picture', 'tasveer', 'screenshot'},
+    'video': {'video'},
+    'audio': {'audio', 'song', 'gaana', 'voice'},
+    'document': {'file', 'document', 'doc'},
+}
+_ASSET_KIND_EXTS = {
+    'image': {'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif'},
+    'video': {'mp4', 'mov', 'webm', 'avi', 'mkv', 'm4v'},
+    'audio': {'mp3', 'wav', 'ogg', 'aac', 'flac', 'm4a'},
+    'document': {'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx',
+                 'txt', 'md', 'csv'},
+}
 
 
 async def _maybe_deliver_learning_asset(update, context, services,
                                         text: str) -> bool:
-    '''Company learning assets (uploaded with a tag) are delivered as the
-    actual file when a user asks for them by filename/tag in chat.
-    Returns True when a file was sent (caller skips the AI reply).'''
+    '''Deliver a saved company file when the user asks for it in plain
+    chat — like Q&A, no command needed. Matching is by filename/tag
+    tokens plus the file's type/extension: "company pdf" sends the
+    matching PDF, "apk do" sends the saved APK. Returns True when a
+    file was sent (caller skips the AI reply).'''
     try:
         db = services.db
         assets = [doc async for doc in
@@ -615,34 +633,62 @@ async def _maybe_deliver_learning_asset(update, context, services,
     low = re.sub(r'\s+', ' ', str(text or '').casefold()).strip()
     if not low:
         return False
-    intent = any(word in low for word in _ASSET_INTENT_WORDS)
+    tokens = set(re.findall(r'[a-z0-9]+', low))
+    verb = bool(tokens & _ASSET_VERB_TOKENS) or 'de do' in low \
+        or 'bhej do' in low
+    type_groups_hit = {name for name, words in _ASSET_TYPE_GROUPS.items()
+                       if tokens & words}
+
+    best = None
+    best_score = -1
     for doc in assets:
         filename = str(doc.get('filename') or '')
         if not filename:
             continue
-        stem = filename.rsplit('.', 1)[0].casefold().strip()
+        stem_full = filename.rsplit('.', 1)[0].casefold().strip()
+        ext = filename.rsplit('.', 1)[-1].casefold().strip() \
+            if '.' in filename else ''
         tag = str(doc.get('tag') or '').casefold().strip()
-        hit = bool(stem and stem in low) or bool(tag and tag in low)
-        if not hit and intent and tag:
-            words = [w for w in re.findall(r'[a-z0-9]+', tag) if len(w) > 2]
-            hit = bool(words) and all(word in low for word in words)
-        if not hit:
+        stem_tokens = {w for w in re.findall(r'[a-z0-9]+', stem_full)
+                       if len(w) > 2}
+        tag_tokens = {w for w in re.findall(r'[a-z0-9]+', tag)
+                      if len(w) > 2}
+        overlap = len((stem_tokens | tag_tokens) & tokens)
+        exact = bool(stem_full and stem_full in low) \
+            or bool(tag and tag in low)
+        ext_hit = bool(ext and ext in tokens)
+        kind_hit = any(
+            ext in exts for group, exts in _ASSET_KIND_EXTS.items()
+            if group in type_groups_hit)
+        score = overlap * 10 + (50 if ext_hit else 0) \
+            + (30 if kind_hit else 0) + (100 if exact else 0)
+        deliver = exact or (overlap >= 1 and (verb or ext_hit)) \
+            or (verb and (ext_hit or kind_hit))
+        if not deliver:
             continue
-        from sirchatalot.db import COMMON_USER
-        data = await db.get_document(COMMON_USER, filename)
-        if not data:
-            continue
-        try:
-            await context.bot.send_document(
-                chat_id=update.effective_chat.id,
-                document=BytesIO(data), filename=filename,
-                caption=(str(doc.get('tag') or filename))[:200] or None)
-            return True
-        except Exception:
-            logger.warning('Could not deliver learning asset %s', filename,
-                           exc_info=True)
-            return False
-    return False
+        if score > best_score:
+            best = doc
+            best_score = score
+    if best is None and verb and type_groups_hit and len(assets) == 1:
+        # Generic ask ("file bhej do") with a single saved file: send it.
+        best = assets[0]
+    if best is None:
+        return False
+    filename = str(best.get('filename') or '')
+    from sirchatalot.db import COMMON_USER
+    data = await db.get_document(COMMON_USER, filename)
+    if not data:
+        return False
+    try:
+        await context.bot.send_document(
+            chat_id=update.effective_chat.id,
+            document=BytesIO(data), filename=filename,
+            caption=(str(best.get('tag') or filename))[:200] or None)
+        return True
+    except Exception:
+        logger.warning('Could not deliver learning asset %s', filename,
+                       exc_info=True)
+        return False
 
 
 @is_authorized

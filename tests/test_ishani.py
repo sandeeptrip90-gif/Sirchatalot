@@ -501,6 +501,64 @@ async def test_learning_asset_delivered_on_tag_request(db):
     assert sent[-1] == (-5, 'btc-guide.pdf')
 
 
+async def test_learning_asset_natural_ask_delivery(db):
+    '''Plain-chat asks deliver the matching saved file, no command
+    needed: "company pdf" sends the PDF, "apk do" sends the APK, and
+    mere discussion of a photo sends nothing.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    files = {
+        'company.pdf': ('Company profile', b'%PDF-company'),
+        'app.apk': ('Android app', b'PK-apk-bytes'),
+        'beach.jpg': ('beach photo', b'jpeg-beach'),
+        'refund.pdf': ('Refund policy', b'%PDF-refund'),
+    }
+    for i, (filename, (tag, payload)) in enumerate(files.items()):
+        await db.put_document('common', filename, payload,
+                              source='learning', replace=True)
+        await db.collection('learning_assets').insert_one({
+            '_id': f'asset_nat_{i}', 'id': f'asset_nat_{i}',
+            'filename': filename, 'kind': 'file', 'tag': tag,
+            'status': 'stored'})
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    sent = []
+
+    class Bot:
+        username = 'testbot'
+        id = 777
+
+        async def send_document(self, chat_id, document, filename=None,
+                                caption=None, **kwargs):
+            sent.append(filename)
+
+    fake_ctx = SimpleNamespace(
+        bot=Bot(),
+        application=type('A', (), {'bot_data': {'services': services}})())
+
+    async def ask(text):
+        upd = FakeUpdate(text, 42)
+        return await handlers._maybe_deliver_learning_asset(
+            upd, fake_ctx, services, text)
+
+    assert await ask('company pdf') is True
+    assert sent == ['company.pdf']
+    sent.clear()
+    assert await ask('apk do') is True
+    assert sent == ['app.apk']
+    sent.clear()
+    assert await ask('refund policy pdf bhej do') is True
+    assert sent == ['refund.pdf']
+    sent.clear()
+    assert await ask('yeh photo bahut achhi hai') is False
+    assert sent == []
+    assert await ask('hello kaisi ho') is False
+    assert sent == []
+
+
 async def test_masked_text_link_entity_is_moderated(db):
     '''A masked link (visible text differs from the target URL) must be
     moderated by its hidden entity URL, not just its visible text.'''

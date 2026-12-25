@@ -5143,20 +5143,12 @@ class DashboardServer:
         when the limit exceeds the template count. Albums split at
         Telegram's 10-photos-per-group maximum.'''
         from telegram import InputFile, InputMediaPhoto
+        from sirchatalot.payment_screenshot import batch_template_order
         try:
             limit = int(cfg.get('batch_limit') or 0)
         except (TypeError, ValueError, AttributeError):
             limit = 0
-        order = []
-        if limit > 0:
-            while len(order) < limit:
-                pool = list(templates)
-                random.shuffle(pool)
-                order.extend(pool)
-            order = order[:limit]
-        else:
-            order = list(templates)
-            random.shuffle(order)
+        order = batch_template_order(templates, limit)
         for start in range(0, len(order), 10):
             chunk = order[start:start + 10]
             results = []
@@ -6967,13 +6959,9 @@ class DashboardServer:
                            == 'payment_screenshot')
         if payment_payload:
             payment_template = str(body.get('payment_template') or '').strip()
-            if bool(body.get('payment_batch')) \
-                    or payment_template.casefold() == 'all':
-                return None, '', '', self._fail(
-                    'Broadcast now sends one receipt at a time — choose a '
-                    'template or Random (the All templates album is for '
-                    'schedules).')
-            if payment_template.casefold() == 'random':
+            batch = bool(body.get('payment_batch')) \
+                or payment_template.casefold() == 'all'
+            if payment_template.casefold() in ('all', 'random'):
                 payment_template = ''
             svc = self._pay_screenshot_service()
             if payment_template:
@@ -6982,15 +6970,26 @@ class DashboardServer:
                     return None, '', '', self._fail(
                         'Payment screenshot template not found', 404)
             try:
-                result = await svc.generate(payment_template or None)
+                if batch:
+                    cfg = await svc.get_config()
+                    results = await svc.generate_batch(
+                        payment_template or None, config=cfg)
+                else:
+                    results = [await svc.generate(payment_template or None)]
             except Exception as exc:
                 logger.warning('Payment screenshot broadcast generation failed '
                                '(%s)', type(exc).__name__)
                 return None, '', '', self._fail(
                     str(exc) or 'Could not generate payment screenshot')
-            stream = BytesIO(result['jpeg'])
-            stream.name = 'payment-screenshot.jpg'
-            text = str(body.get('text') or '').strip() or result['caption']
+            if not results:
+                return None, '', '', self._fail(
+                    'Could not generate payment screenshots')
+            streams = []
+            for result in results:
+                stream = BytesIO(result['jpeg'])
+                stream.name = 'payment-screenshot.jpg'
+                streams.append(stream)
+            text = str(body.get('text') or '').strip() or results[0]['caption']
             return {
                 'actor_id': actor, 'kind': 'photo', 'text': text,
                 'buttons': BroadcastService.clean_inline_buttons(
@@ -6998,7 +6997,8 @@ class DashboardServer:
                 'group_ids': body.get('group_ids'),
                 'user_ids': body.get('user_ids'),
                 'all_users': bool(body.get('all_users')),
-                'media': stream, 'delete_after_seconds': delete_after,
+                'media': streams[0], 'media_list': streams,
+                'delete_after_seconds': delete_after,
                 'audience': str(body.get('audience') or 'all'),
                 'allow_user_targets': True,
             }, '', '', None
@@ -7476,15 +7476,28 @@ class DashboardServer:
             buttons = BroadcastService.clean_inline_buttons(
                 template_doc.get('buttons'))
         try:
-            hour = int(body.get('hour'))
-            minute = int(body.get('minute', 0))
+            interval_minutes = int(body.get('interval_minutes') or 0)
         except (TypeError, ValueError):
-            return self._fail('hour and minute must be numbers')
+            return self._fail('interval_minutes must be a whole number of minutes')
+        if interval_minutes < 0 or interval_minutes > 43200:
+            return self._fail(
+                'interval_minutes must be between 0 and 43200 (30 days)')
+        if interval_minutes > 0 and body.get('hour') in (None, ''):
+            hour, minute = 0, 0
+        else:
+            try:
+                hour = int(body.get('hour'))
+                minute = int(body.get('minute', 0))
+            except (TypeError, ValueError):
+                return self._fail('hour and minute must be numbers')
         if not 0 <= hour <= 23 or not 0 <= minute <= 59:
             return self._fail('Invalid hour or minute')
         if not payment_schedule and kind not in MEDIA_METHODS:
             return self._fail('Unsupported media type')
         run_date = str(body.get('date') or '').strip()
+        if interval_minutes > 0:
+            # Interval entries repeat forever; they never carry a one-off date.
+            run_date = ''
         if run_date:
             try:
                 datetime.strptime(run_date, '%Y-%m-%d')
@@ -7533,6 +7546,10 @@ class DashboardServer:
             'payment_template_name': payment_template_name,
             'payment_batch': payment_batch,
             'payment_ai_prompt': str(body.get('payment_ai_prompt') or '').strip()[:500],
+            'interval_minutes': interval_minutes,
+            'created_at': str(body.get('created_at') or '')
+            or datetime.now(timezone.utc).isoformat(),
+            'last_run_at': str(body.get('last_run_at') or ''),
             'user_ids': user_ids,
             'all_users': all_users,
             'audience': audience,

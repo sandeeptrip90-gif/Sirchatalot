@@ -585,6 +585,13 @@ animation:btnGlowSweep 1s linear infinite}
 .bc-progress-fill{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.30);border-radius:inherit;transition:width .35s var(--ease)}
 .bc-progress-label{position:relative;display:inline-flex;align-items:center;gap:7px}
 .bc-progress-label svg{width:16px;height:16px}
+/* Payment dispatch: glowing loading bar while receipts prepare and send. */
+.pay-progress{position:relative;height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:10px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.05)}
+.pay-progress-fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:inherit;background:linear-gradient(90deg,#a78bfa,#67e8f9,#ffffff,#67e8f9,#a78bfa);background-size:220% 100%;box-shadow:0 0 12px rgba(103,232,249,.9),0 0 22px rgba(167,139,250,.75);animation:btnGlowSweep 1.1s linear infinite;transition:width .35s var(--ease)}
+.pay-progress.indeterminate .pay-progress-fill{width:42%;animation:paySlide 1.15s ease-in-out infinite,btnGlowSweep 1.1s linear infinite}
+.pay-progress.done .pay-progress-fill{background:linear-gradient(90deg,#34d399,#6ee7b7,#ffffff,#6ee7b7,#34d399);background-size:220% 100%;box-shadow:0 0 12px rgba(52,211,153,.9),0 0 22px rgba(110,231,183,.75)}
+@keyframes paySlide{0%{left:-42%}100%{left:100%}}
+.pay-mode-box{margin-top:10px;padding:10px;border-radius:14px;border:1px solid var(--line);background:rgba(255,255,255,.025)}
 .bc-modal-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 22px}
 .bc-modal .send-summary{flex:none}
 @media(max-width:760px){.bc-modal-grid{grid-template-columns:1fr}.bc-modal{width:96vw;max-height:94dvh}}
@@ -4751,19 +4758,28 @@ async function renderPayment(){
   const payTab=p.tab;
   const selected=p.template?.id||'';
   const paySchedules=d.payment_schedules||[];
-  const selectedTarget=p.targetTemplate||'';
+  const selectedTarget=p.targetTemplate===undefined?'all':p.targetTemplate;
+  const payMode=['schedule','interval'].includes(p.mode)?p.mode:'batch';
+  const batchLimit=num(cfg.batch_limit);
+  const batchCount=batchLimit||tpls.length;
   const payGroupPicks=(activeGroups()||[]).map(g=>`<label class="pick"><input type="checkbox" data-pay-group="${esc(g.chat_id)}" ${p.groups.has(String(g.chat_id))?'checked':''}><span class="nm">${esc(g.title||g.chat_id)}<small class="sub">${esc(g.chat_id)} · ${esc(g.status)}</small></span></label>`).join('')||'<div class="hint">No groups yet — add the bot to a group first.</div>';
   const payUserPicks=((state.users||[]).filter(u=>u.can_dm!==false)).map(u=>`<label class="pick"><input type="checkbox" data-pay-user="${esc(u.id)}" ${p.users.has(String(u.id))?'checked':''}><span class="nm">${esc(u.name||('User '+u.id))}<small class="sub">${esc(u.username?'@'+u.username:'id '+u.id)}</small></span></label>`).join('')||'<div class="hint">No users yet — they appear after messaging the bot.</div>';
-  const payTemplateOptions=`<option value="">Random template</option>`+tpls.map(t=>`<option value="${esc(t.id)}" ${selectedTarget===String(t.id)?'selected':''}>${esc(t.label)}</option>`).join('')+`<option value="all" ${selectedTarget==='all'?'selected':''}>All templates (schedule album)</option>`;
+  const payTemplateOptions=`<option value="all" ${selectedTarget==='all'?'selected':''}>Batch — all templates (${batchCount} image${batchCount===1?'':'s'})</option>`+`<option value="" ${selectedTarget===''?'selected':''}>Random template (single)</option>`+tpls.map(t=>`<option value="${esc(t.id)}" ${selectedTarget===String(t.id)?'selected':''}>${esc(t.label)}</option>`).join('');
   const tzSel=(v)=>`<option value="Asia/Kolkata" ${v==='Asia/Kolkata'?'selected':''}>Asia/Kolkata (IST)</option><option value="Asia/Dubai" ${v==='Asia/Dubai'?'selected':''}>Asia/Dubai</option><option value="America/New_York" ${v==='America/New_York'?'selected':''}>America/New_York</option><option value="Europe/London" ${v==='Europe/London'?'selected':''}>Europe/London</option><option value="" ${v===''?'selected':''}>Server time (UTC on Render)</option>`;
   const paySchedTz=state.pay.schTz===undefined?'Asia/Kolkata':state.pay.schTz;
-  const paySchedRows=paySchedules.length?paySchedules.map(s=>`<div class="sched">
-    <div class="time"><b>${String(s.hour).padStart(2,'0')}:${String(s.minute||0).padStart(2,'0')}</b><small>${s.date?esc(s.date.slice(5)):'daily'}</small></div>
-    <div class="grow"><b class="tt">${esc(s.payment_template_name||(s.payment_batch?'All templates (album)':'Random receipt'))}</b>
-      <div class="meta">${s.enabled?'<span class="badge lime">on</span>':'<span class="badge red">off</span>'} ${(s.group_ids||[]).length?s.group_ids.length+' group(s)':'verified groups'}${(s.user_ids||[]).length?' · '+s.user_ids.length+' user(s)':(s.all_users?' · all users':'')} · ${esc(s.timezone||'Asia/Kolkata')}${s.payment_ai_prompt?' · <span class="badge violet">AI caption</span>':''}</div>
+  const fmtIv=(m)=>{m=num(m);return m&&m%60===0?(m/60)+'h':m+'m';};
+  const paySchedRows=paySchedules.length?paySchedules.map(s=>{
+    const iv=num(s.interval_minutes),isInterval=iv>0;
+    const timeMain=isInterval?fmtIv(iv):`${String(s.hour).padStart(2,'0')}:${String(s.minute||0).padStart(2,'0')}`;
+    const timeSub=isInterval?'auto':(s.date?esc(s.date.slice(5)):'daily');
+    const when=isInterval?(s.last_run_at?` · last ${esc(fmtTime(s.last_run_at))}`:' · waiting first run'):'';
+    return `<div class="sched">
+    <div class="time"><b>${timeMain}</b><small>${timeSub}</small></div>
+    <div class="grow"><b class="tt">${esc(s.payment_template_name||(s.payment_batch?'All templates (batch)':'Random receipt'))}${isInterval?' · auto every '+fmtIv(iv):''}</b>
+      <div class="meta">${s.enabled?'<span class="badge lime">on</span>':'<span class="badge red">off</span>'} ${isInterval?'<span class="badge violet">interval</span>':'<span class="badge cyan">schedule</span>'} ${s.payment_batch?'<span class="badge lime">batch</span>':''} ${(s.group_ids||[]).length?s.group_ids.length+' group(s)':'verified groups'}${(s.user_ids||[]).length?' · '+s.user_ids.length+' user(s)':(s.all_users?' · all users':'')} · ${esc(s.timezone||'Asia/Kolkata')}${s.payment_ai_prompt?' · <span class="badge violet">AI caption</span>':''}${when}</div>
       ${(s.text||'').trim()?`<div class="hint" style="margin-top:3px">${esc(String(s.text).slice(0,90))}</div>`:''}</div>
     <div class="row" style="gap:3px;flex:none"><button class="mini" data-act="pay-sch-toggle" data-id="${esc(s.id)}" data-on="${s.enabled?'0':'1'}">${s.enabled?'Disable':'Enable'}</button><button class="mini" data-act="pay-sch-del" data-id="${esc(s.id)}">✕</button></div>
-  </div>`).join(''):'<div class="hint">No payment screenshot schedules yet.</div>';
+  </div>`;}).join(''):'<div class="hint">No payment schedules or auto-broadcasts yet.</div>';
   const preview=p.image
     ?`<img src="${p.image}" alt="Payment receipt preview" style="width:100%;max-width:300px;border-radius:16px;border:1px solid var(--line);display:block;margin:0 auto;box-shadow:0 10px 30px rgba(0,0,0,.25)">`
     :`<div class="empty" style="min-height:260px;display:grid;place-items:center;text-align:center"><div>${icon('i-receipt')}<br>No preview yet<br><span class="hint">Press Generate preview or choose a template.</span></div></div>`;
@@ -4806,9 +4822,9 @@ async function renderPayment(){
         </div>
         <div class="hint" style="margin-top:9px">Start batch sends exactly the per-batch image count (Configuration → Images per batch; 0 = every template once, templates repeat freshly if the count exceeds the template count) as grouped albums of max 10. Start continuous keeps cycling one receipt at a time (all templates, spaced by Delay) until you press Stop. Target chat is the Target shown above (Configuration → Target chat ID; unsaved field values are used too)${d.default_target?` — default admin: <b>${esc(d.default_target)}</b>`:''}.</div>
       </section>
-      <section class="card">
-        <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Use the existing Broadcast and scheduled-post systems</p></div></div>
-        <div class="field"><label>Recipients (blank = all allowed)</label>
+      <section class="card" id="payDispatchCard">
+        <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-send')}</div><div><h2>Broadcast &amp; schedule</h2><p>Broadcast batch now, schedule at a time, or auto-broadcast on an interval</p></div></div>
+        <div class="field"><label>Recipients (blank = all allowed groups)</label>
           <div class="row between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap">
             <div class="seg" id="paySeg">
               <button type="button" data-act="pay-tab" data-tab="groups" class="${payTab==='groups'?'on':''}">Groups <b id="payGroupN">${p.groups.size}</b></button>
@@ -4831,25 +4847,54 @@ async function renderPayment(){
             <button class="btn sm soft" type="button" data-act="pay-ai-caption">${icon('i-spark')}AI caption</button>
             <button class="btn sm ghost" type="button" data-act="pay-caption-clear">Clear</button>
           </div>
-          <label class="check" style="margin-top:6px"><input type="checkbox" id="payCaptionAuto" ${p.captionAuto?'checked':''}>AI writes a fresh caption at send time (schedules)</label>
+          <label class="check" style="margin-top:6px"><input type="checkbox" id="payCaptionAuto" ${p.captionAuto?'checked':''}>AI writes a fresh caption at send time (schedule / interval)</label>
         </div>
         <div class="f2">
           <div class="field"><label>Receipt source</label><select id="payTargetTemplate">${payTemplateOptions}</select></div>
-          <div class="field"><label>Schedule time</label><input type="time" id="paySchTime" value="${esc(state.pay.schTime||'09:00')}"></div>
+          <div class="field"><label>Send mode</label>
+            <div class="seg" id="payModeSeg" style="width:100%">
+              <button type="button" data-act="pay-mode" data-mode="batch" class="${payMode==='batch'?'on':''}">Broadcast batch</button>
+              <button type="button" data-act="pay-mode" data-mode="schedule" class="${payMode==='schedule'?'on':''}">Schedule</button>
+              <button type="button" data-act="pay-mode" data-mode="interval" class="${payMode==='interval'?'on':''}">Auto interval</button>
+            </div>
+          </div>
         </div>
-        <div class="f2">
-          <div class="field"><label>Date (blank = daily)</label><input type="date" id="paySchDate" value="${esc(state.pay.schDate||'')}"></div>
-          <div class="field"><label>Timezone</label><select id="paySchTz">${tzSel(paySchedTz)}</select></div>
+        <div id="payModeBatch" class="pay-mode-box" style="display:${payMode==='batch'?'':'none'}">
+          <div class="hint" style="margin-bottom:8px">Generates all <b>${batchCount}</b> batch image(s) (Configuration → Images per batch; 0 = all templates), fully loads every receipt, then sends them as albums with your caption to selected groups/users.</div>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            <button class="btn primary" data-act="pay-broadcast">${icon('i-mega')}Broadcast batch now</button>
+            <button class="btn sm ghost" data-act="pay-use-broadcast">${icon('i-send')}Use single in Broadcast</button>
+          </div>
         </div>
-        <div class="row" style="flex-wrap:wrap;gap:6px">
-          <button class="btn sm soft" data-act="pay-use-broadcast">${icon('i-send')}Use in Broadcast</button>
-          <button class="btn sm primary" data-act="pay-broadcast">${icon('i-mega')}Broadcast now</button>
-          <button class="btn sm soft" data-act="pay-schedule">${icon('i-calendar')}Add schedule</button>
+        <div id="payModeSchedule" class="pay-mode-box" style="display:${payMode==='schedule'?'':'none'}">
+          <div class="f2">
+            <div class="field"><label>Schedule time</label><input type="time" id="paySchTime" value="${esc(state.pay.schTime||'09:00')}"></div>
+            <div class="field"><label>Date (blank = daily)</label><input type="date" id="paySchDate" value="${esc(state.pay.schDate||'')}"></div>
+          </div>
+          <div class="f2">
+            <div class="field"><label>Timezone</label><select id="paySchTz">${tzSel(paySchedTz)}</select></div>
+            <div class="field"><label>&nbsp;</label><button class="btn primary wide" data-act="pay-schedule">${icon('i-calendar')}Add schedule</button></div>
+          </div>
+          <div class="hint">Same batch images + caption as Broadcast batch, delivered at the chosen time. Blank date = every day; a date = one-time.</div>
         </div>
-        <label class="check" style="margin-top:8px"><input type="checkbox" id="paySchNotify" ${state.pay.schNotify===false?'':'checked'}>Notify admin after scheduled send</label>
-        <div class="hint" style="margin-top:6px">Broadcast now sends one fresh receipt through Broadcast history to selected groups/users (blank = all allowed groups; All users sends to every reachable bot user). Add schedule saves into Automation's scheduler; All templates sends every design as a grouped album. Blank recipients = all verified groups for schedules. Edit the caption yourself or press AI caption to draft it from your model.</div>
+        <div id="payModeInterval" class="pay-mode-box" style="display:${payMode==='interval'?'':'none'}">
+          <div class="f2">
+            <div class="field"><label>Auto broadcast every</label>
+              <div class="row" style="gap:6px">
+                <input id="payIntervalValue" type="number" min="1" max="43200" value="${esc(p.intervalValue||15)}" style="flex:1">
+                <select id="payIntervalUnit" style="width:112px"><option value="minutes" ${(p.intervalUnit||'minutes')==='minutes'?'selected':''}>Minutes</option><option value="hours" ${p.intervalUnit==='hours'?'selected':''}>Hours</option></select>
+              </div>
+            </div>
+            <div class="field"><label>Timezone</label><select id="payIntervalTz">${tzSel(paySchedTz)}</select></div>
+          </div>
+          <div class="hint" style="margin-bottom:8px">Repeats forever: every interval it generates a fresh batch with your caption and sends it to the selected groups/users. First run happens one interval after starting.</div>
+          <button class="btn primary wide" data-act="pay-interval">${icon('i-refresh')}Start auto-broadcast</button>
+        </div>
+        <div id="payGlowBar" class="pay-progress" style="display:none"><div class="pay-progress-fill" id="payGlowFill"></div></div>
+        <div class="hint" id="payGlowHint" style="display:none;margin-top:6px"></div>
+        <label class="check" style="margin-top:8px"><input type="checkbox" id="paySchNotify" ${state.pay.schNotify===false?'':'checked'}>Notify admin after each send</label>
         <div class="divider"></div>
-        <div class="comp-title">Payment schedules</div>
+        <div class="comp-title">Payment schedules &amp; auto-broadcasts</div>
         <div id="payScheduleList" class="stack" style="gap:7px">${paySchedRows}</div>
       </section>
     </div>
@@ -4971,6 +5016,12 @@ async function renderPayment(){
   filterPayPicks();
   const payTplSel=$('#payTargetTemplate');
   if(payTplSel)payTplSel.addEventListener('change',()=>{state.pay.targetTemplate=payTplSel.value;});
+  const payIntValEl=$('#payIntervalValue');
+  if(payIntValEl)payIntValEl.addEventListener('input',()=>{state.pay.intervalValue=payIntValEl.value;});
+  const payIntUnitEl=$('#payIntervalUnit');
+  if(payIntUnitEl)payIntUnitEl.addEventListener('change',()=>{state.pay.intervalUnit=payIntUnitEl.value;});
+  const payIntTzEl=$('#payIntervalTz');
+  if(payIntTzEl)payIntTzEl.addEventListener('change',()=>{state.pay.schTz=payIntTzEl.value;});
   const paySchTimeEl=$('#paySchTime');
   if(paySchTimeEl)paySchTimeEl.addEventListener('change',()=>{state.pay.schTime=paySchTimeEl.value;});
   const paySchDateEl=$('#paySchDate');
@@ -4990,8 +5041,37 @@ async function renderPayment(){
   const payCaptionAutoEl=$('#payCaptionAuto');
   if(payCaptionAutoEl)payCaptionAutoEl.addEventListener('change',()=>{state.pay.captionAuto=payCaptionAutoEl.checked;});
 }
+function paySetMode(mode){
+  state.pay=state.pay||{};
+  state.pay.mode=['schedule','interval'].includes(mode)?mode:'batch';
+  $$('#payModeSeg button').forEach(b=>b.classList.toggle('on',b.dataset.mode===state.pay.mode));
+  [['payModeBatch','batch'],['payModeSchedule','schedule'],['payModeInterval','interval']].forEach(([id,m])=>{
+    const el=$('#'+id);if(el)el.style.display=m===state.pay.mode?'':'none';
+  });
+}
+function fmtPayInterval(m){
+  m=num(m);
+  if(!m)return '0m';
+  return m%60===0?(m/60)+'h':m+'m';
+}
+function setPayGlow(show,label,pct,indeterminate,done){
+  const bar=$('#payGlowBar'),fill=$('#payGlowFill'),hint=$('#payGlowHint');
+  if(bar){
+    bar.style.display=show?'block':'none';
+    bar.classList.toggle('indeterminate',!!(show&&indeterminate));
+    bar.classList.toggle('done',!!(show&&done));
+  }
+  if(fill)fill.style.width=show?(indeterminate?'42%':Math.max(2,Math.min(100,num(pct)))+'%'):'0%';
+  if(hint){hint.style.display=show&&label?'block':'none';hint.textContent=label||'';}
+}
+function paySourceTarget(){
+  const sel=$('#payTargetTemplate');
+  if(sel)return sel.value;
+  return state.pay?.targetTemplate===undefined?'all':state.pay.targetTemplate;
+}
 async function payGenerate(template){
   const tpl=template||$('#payTemplate')?.value||'';
+  setPayGlow(true,'Generating receipt image… loading all assets',0,true);
   try{
     const r=await post('/api/payment-screenshot/generate',{template:tpl});
     state.pay=state.pay||{};
@@ -4999,17 +5079,22 @@ async function payGenerate(template){
     state.pay.transaction=r.transaction;state.pay.template=r.template;
     toast('Screenshot generated');
     await renderPayment();
-  }catch(e){toast(e.message,true)}
+    setPayGlow(true,'Receipt ready — fully loaded',100,false,true);
+    setTimeout(()=>setPayGlow(false),1600);
+  }catch(e){setPayGlow(false);toast(e.message,true)}
 }
 async function paySend(template){
   const tpl=template||$('#payTemplate')?.value||'';
+  setPayGlow(true,'Generating and sending receipt…',0,true);
   try{
     const r=await post('/api/payment-screenshot/send',{template:tpl});
     state.pay=state.pay||{};
     if(r.template)state.pay.template=r.template;
     toast('Sent to Telegram'+(r.caption?' · '+r.caption:''));
     await renderPayment();
-  }catch(e){toast(e.message,true)}
+    setPayGlow(true,'Receipt ready and sent',100,false,true);
+    setTimeout(()=>setPayGlow(false),1600);
+  }catch(e){setPayGlow(false);toast(e.message,true)}
 }
 async function payStart(mode){
   try{
@@ -5152,27 +5237,37 @@ function payClearCaption(){
   if($('#payCaption'))$('#payCaption').value='';
   toast('Caption cleared');
 }
+function payDispatchFields(){
+  const rec=payRecipientPayload();
+  const caption=payCaptionValue();
+  const auto=$('#payCaptionAuto')?.checked||false;
+  const aiPrompt=auto?(($('#payCaptionPrompt')?.value||'').trim()||'Payment received — short friendly caption for a payment receipt screenshot'):'';
+  return {rec,caption,auto,aiPrompt,notify:($('#paySchNotify')?.checked)!==false};
+}
 async function payBroadcastNow(btn){
   if(state.pay?.busy)return;
-  const target=$('#payTargetTemplate')?.value||state.pay?.targetTemplate||'';
-  if(target==='all')return toast('Choose a receipt template or Random for Broadcast now — the All templates album is available for schedules',true);
-  const rec=payRecipientPayload();
+  const target=paySourceTarget();
+  const batch=target==='all';
+  const {rec,caption}=payDispatchFields();
   if(!rec.groups.length&&!rec.users.length&&!rec.allUsers&&!confirm('No recipients selected. Broadcast this receipt to all allowed groups?'))return;
-  const caption=payCaptionValue();
   state.pay=state.pay||{};state.pay.busy=true;
   const old=btn?btn.innerHTML:'';
-  if(btn){btn.disabled=true;btn.innerHTML='<span class="typing" style="padding:0"><i></i><i></i><i></i></span> Sending…';}
+  if(btn){btn.disabled=true;btn.innerHTML='<span class="typing" style="padding:0"><i></i><i></i><i></i></span> Preparing batch…';}
+  setPayGlow(true,batch?'Generating batch receipts — waiting for every image and asset to fully load…':'Generating receipt — waiting for every image and asset to fully load…',0,true);
   try{
     const r=await post('/api/broadcasts',{
       kind:'payment_screenshot',payment_screenshot:true,
-      payment_template:target==='random'?'':target,
+      payment_template:(batch||target==='random')?'':target,
+      payment_batch:batch,
       text:caption,group_ids:rec.groups,user_ids:rec.users,
       all_users:rec.allUsers,audience:rec.audience
     });
     const sent=num(r.sent),failed=num(r.failed);
     toast(failed?`Broadcast sent to ${sent}, ${failed} failed`:`Broadcast sent to ${sent} recipient(s)`,!!failed);
     await renderPayment();
-  }catch(e){toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
+    setPayGlow(true,failed?`Batch finished — ${sent} sent, ${failed} failed`:`Batch ready and delivered to ${sent} recipient(s)`,100,false,!failed);
+    setTimeout(()=>setPayGlow(false),1800);
+  }catch(e){setPayGlow(false);toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
   finally{state.pay.busy=false;}
 }
 async function payAddSchedule(btn){
@@ -5181,15 +5276,11 @@ async function payAddSchedule(btn){
   const hour=Number(time[0]),minute=Number(time[1]||0);
   if(!Number.isInteger(hour)||!Number.isInteger(minute)||hour<0||hour>23||minute<0||minute>59)
     return toast('Choose a valid schedule time',true);
-  const target=$('#payTargetTemplate')?.value||state.pay?.targetTemplate||'';
-  const rec=payRecipientPayload();
+  const target=paySourceTarget();
+  const {rec,caption,aiPrompt,notify}=payDispatchFields();
   const date=$('#paySchDate')?.value||'';
   const tzEl=$('#paySchTz');
   const tz=tzEl?tzEl.value:((state.pay?.schTz===undefined)?'Asia/Kolkata':state.pay.schTz);
-  const notify=($('#paySchNotify')?.checked)!==false;
-  const caption=payCaptionValue();
-  const auto=$('#payCaptionAuto')?.checked||false;
-  const aiPrompt=auto?(($('#payCaptionPrompt')?.value||'').trim()||'Payment received — short friendly caption for a payment receipt screenshot'):'';
   state.pay=state.pay||{};state.pay.busy=true;
   const old=btn?btn.innerHTML:'';
   if(btn){btn.disabled=true;btn.innerHTML='Saving…';}
@@ -5203,11 +5294,44 @@ async function payAddSchedule(btn){
       group_ids:rec.groups,user_ids:rec.users,all_users:rec.allUsers,
       audience:rec.audience,
       verified_only:!rec.groups.length&&!rec.users.length&&!rec.allUsers,
-      notify_admin:notify,enabled:true
+      notify_admin:notify,enabled:true,interval_minutes:0
     });
     state.pay.schTime=`${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
     state.pay.schDate=date;state.pay.schTz=tz;state.pay.schNotify=notify;
     toast('Payment screenshot scheduled');
+    await renderPayment();
+  }catch(e){toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
+  finally{state.pay.busy=false;}
+}
+async function payAddInterval(btn){
+  if(state.pay?.busy)return;
+  const raw=Number($('#payIntervalValue')?.value||state.pay?.intervalValue||0);
+  const unit=$('#payIntervalUnit')?.value||state.pay?.intervalUnit||'minutes';
+  const minutes=unit==='hours'?raw*60:raw;
+  if(!Number.isInteger(raw)||raw<1||!Number.isInteger(minutes)||minutes<1||minutes>43200)
+    return toast('Choose an interval between 1 minute and 720 hours',true);
+  const target=paySourceTarget();
+  const {rec,caption,aiPrompt,notify}=payDispatchFields();
+  const tzEl=$('#payIntervalTz');
+  const tz=tzEl?tzEl.value:((state.pay?.schTz===undefined)?'Asia/Kolkata':state.pay.schTz);
+  state.pay=state.pay||{};state.pay.busy=true;
+  const old=btn?btn.innerHTML:'';
+  if(btn){btn.disabled=true;btn.innerHTML='Saving…';}
+  try{
+    await post('/api/schedule',{
+      hour:0,minute:0,date:'',timezone:tz,
+      kind:'payment_screenshot',payment_screenshot:true,
+      payment_template:target==='all'?'':target,
+      payment_batch:target==='all',
+      text:caption,payment_ai_prompt:aiPrompt,
+      interval_minutes:minutes,
+      group_ids:rec.groups,user_ids:rec.users,all_users:rec.allUsers,
+      audience:rec.audience,
+      verified_only:!rec.groups.length&&!rec.users.length&&!rec.allUsers,
+      notify_admin:notify,enabled:true
+    });
+    state.pay.intervalValue=raw;state.pay.intervalUnit=unit;state.pay.schTz=tz;state.pay.schNotify=notify;
+    toast(`Auto-broadcast started — every ${fmtPayInterval(minutes)}`);
     await renderPayment();
   }catch(e){toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
   finally{state.pay.busy=false;}
@@ -5236,8 +5360,8 @@ async function payScheduleDelete(el){
 }
 async function payUseInBroadcast(btn){
   if(state.pay?.busy)return;
-  const target=$('#payTargetTemplate')?.value||state.pay?.targetTemplate||'';
-  if(target==='all')return toast('Choose one receipt template or Random for the Broadcast composer — the full album is available via schedules',true);
+  const picked=paySourceTarget();
+  const target=(picked==='all'||picked==='random')?'':picked;
   const old=btn?btn.innerHTML:'';
   if(btn){btn.disabled=true;btn.innerHTML='Staging…';}
   state.pay=state.pay||{};state.pay.busy=true;
@@ -5544,8 +5668,10 @@ async function handleAction(act,el){
     case 'pay-start':return payStart(el.dataset.mode||'batch');
     case 'pay-stop':return payStop();
     case 'pay-save':return paySaveConfig();
+    case 'pay-mode':return paySetMode(el.dataset.mode||'batch');
     case 'pay-broadcast':return payBroadcastNow(el);
     case 'pay-schedule':return payAddSchedule(el);
+    case 'pay-interval':return payAddInterval(el);
     case 'pay-use-broadcast':return payUseInBroadcast(el);
     case 'pay-ai-caption':return payAutoCaption(el);
     case 'pay-caption-clear':return payClearCaption();

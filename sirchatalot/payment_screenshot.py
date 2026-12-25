@@ -665,6 +665,32 @@ def resolve_template(template_id: str | None = None) -> dict[str, Any]:
     raise ValueError('Unknown payment screenshot template')
 
 
+def batch_template_order(templates: list[dict[str, Any]],
+                         limit: int = 0) -> list[dict[str, Any]]:
+    '''Order templates for a batch run.
+
+    limit <= 0: every template once (shuffled).
+    limit > 0: exactly `limit` entries, repeating shuffled templates when the
+    limit exceeds the template count, so callers generate a fresh receipt for
+    every entry in the returned list.'''
+    pool = list(templates or [])
+    if not pool:
+        return []
+    try:
+        count = int(limit)
+    except (TypeError, ValueError):
+        count = 0
+    if count <= 0:
+        random.shuffle(pool)
+        return pool
+    order: list[dict[str, Any]] = []
+    while len(order) < count:
+        round_pool = list(pool)
+        random.shuffle(round_pool)
+        order.extend(round_pool)
+    return order[:count]
+
+
 def _clean_mode(value, field: str, choices: tuple[str, ...], fallback: str) -> str:
     text = str(value if value is not None else fallback).strip().lower()
     if text not in choices:
@@ -989,6 +1015,31 @@ class SnapshotEngine:
                     await self._page.wait_for_load_state('networkidle', timeout=5000)
                 except Exception:
                     await self._page.wait_for_timeout(250)
+                # Wait until every image is decoded and web fonts are ready so
+                # the snapshot is taken only once the receipt is fully loaded
+                # (no half-painted logo/coin/seal).
+                try:
+                    await self._page.evaluate(
+                        '''async () => {
+                          if (document.fonts && document.fonts.ready) {
+                            await document.fonts.ready;
+                          }
+                          const images = Array.from(document.images || []);
+                          await Promise.all(images.map((img) => {
+                            if (img.complete && img.naturalWidth > 0) {
+                              return img.decode ? img.decode().catch(() => {}) : Promise.resolve();
+                            }
+                            return new Promise((resolve) => {
+                              img.addEventListener('load', resolve, { once: true });
+                              img.addEventListener('error', resolve, { once: true });
+                              setTimeout(resolve, 4000);
+                            });
+                          }));
+                        }''',
+                        timeout=6000,
+                    )
+                except Exception:
+                    await self._page.wait_for_timeout(150)
                 overlay_src = None
                 if overlay and overlay.get('raw'):
                     if overlay.get('mode') == 'default' \
@@ -1150,6 +1201,46 @@ class PaymentScreenshotService:
             'transaction': transaction,
             'template': meta,
         }
+
+    async def generate_batch(self, template_id: str | None = None,
+                             config: dict[str, Any] | None = None,
+                             limit: int | None = None,
+                             on_error=None) -> list[dict[str, Any]]:
+        '''Generate receipts for a batch run.
+
+        An explicit template id returns that single receipt. Blank, 'all' or
+        'random' generates `limit` images (0 = every template once; positive
+        repeats shuffled templates when the count exceeds the template count).
+        `on_error(meta, exc)` is called for templates that fail to render.'''
+        cfg = config or await self.get_config()
+        wanted = str(template_id or '').strip()
+        if wanted and wanted.casefold() not in ('all', 'random'):
+            meta = resolve_template(wanted)
+            results = []
+            try:
+                results.append(await self.generate(meta['id'], config=cfg))
+            except Exception as exc:
+                if on_error is not None:
+                    on_error(meta, exc)
+                else:
+                    raise
+            return results
+        if limit is None:
+            try:
+                limit = int(cfg.get('batch_limit') or 0)
+            except (TypeError, ValueError):
+                limit = 0
+        order = batch_template_order(self.templates(), limit)
+        results = []
+        for meta in order:
+            try:
+                results.append(await self.generate(meta['id'], config=cfg))
+            except Exception as exc:
+                logger.warning('Could not generate payment screenshot %s (%s)',
+                               meta.get('id'), type(exc).__name__)
+                if on_error is not None:
+                    on_error(meta, exc)
+        return results
 
     async def close(self) -> None:
         if self._engine is not None:

@@ -902,11 +902,19 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
     assert everyone['ok'] is True and everyone['sent'] == 1
     assert photos[3]['chat_id'] == 889
 
-    # Broadcast now rejects album batches and unknown templates cleanly.
-    batch = await api.post('/api/broadcasts', json={
+    # Broadcast batch now sends every template in one run (albums, with an
+    # individual-photo fallback); unknown templates still fail cleanly.
+    before_batch = len(photos)
+    batch_resp = await api.post('/api/broadcasts', json={
         'actor_id': 999, 'payment_screenshot': True,
-        'payment_template': 'all', 'group_ids': ['-100']})
-    assert batch.status == 400
+        'payment_template': 'all', 'payment_batch': True,
+        'text': 'Batch caption', 'group_ids': ['-100'], 'audience': 'groups'})
+    assert batch_resp.status == 200
+    batch = await batch_resp.json()
+    assert batch['ok'] is True and batch['sent'] == 1 and batch['failed'] == 0
+    assert len(photos) - before_batch >= 2
+    assert all(p['caption'] == 'Batch caption'
+               for p in photos[before_batch:])
     unknown = await api.post('/api/broadcasts', json={
         'actor_id': 999, 'payment_screenshot': True,
         'payment_template': 'missing', 'group_ids': ['-100']})
@@ -999,6 +1007,38 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
                                  engine=engine)
     await ai_service.tick(datetime(2026, 11, 28, 4, 0, tzinfo=timezone.utc))
     assert bot.photos[-1]['caption'] == 'AI written receipt caption'
+
+    # Interval auto-broadcast: repeats every interval with fresh batch images
+    # and a caption, stays enabled, and records last_run_at.
+    too_big = await api.post('/api/schedule', json={
+        'kind': 'payment_screenshot', 'payment_template': 'all',
+        'payment_batch': True, 'interval_minutes': 43201,
+        'group_ids': ['-100']})
+    assert too_big.status == 400
+    iv_resp = await api.post('/api/schedule', json={
+        'kind': 'payment_screenshot', 'payment_screenshot': True,
+        'payment_template': 'all', 'payment_batch': True,
+        'interval_minutes': 60, 'timezone': 'Asia/Kolkata',
+        'text': 'Interval caption', 'group_ids': ['-100'],
+        'verified_only': False, 'created_at': '2026-11-29T00:00:00+00:00'})
+    assert iv_resp.status == 200
+    iv_entry = (await iv_resp.json())['schedule']
+    assert iv_entry['interval_minutes'] == 60
+    assert iv_entry['payment_batch'] is True
+    albums_before = len(bot.albums)
+    await service.tick(datetime(2026, 11, 29, 0, 30, tzinfo=timezone.utc))
+    assert len(bot.albums) == albums_before
+    await service.tick(datetime(2026, 11, 29, 1, 0, tzinfo=timezone.utc))
+    assert len(bot.albums) == albums_before + 1
+    assert bot.albums[-1][0] == -100
+    assert bot.albums[-1][1][0].caption == 'Interval caption'
+    stored = next(s for s in await db.list_scheduled()
+                  if s['id'] == iv_entry['id'])
+    assert stored['enabled'] is True and stored['last_run_at']
+    await service.tick(datetime(2026, 11, 29, 1, 30, tzinfo=timezone.utc))
+    assert len(bot.albums) == albums_before + 1
+    await service.tick(datetime(2026, 11, 29, 2, 0, tzinfo=timezone.utc))
+    assert len(bot.albums) == albums_before + 2
 
 
 async def test_schedule_crud_and_delivery(api, db):

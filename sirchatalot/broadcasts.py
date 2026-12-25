@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import random
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
 from sirchatalot.commands import ROLE_MASTER
@@ -209,20 +209,92 @@ class BroadcastService:
             eligible.add(int(doc['_id']))
         return [str(value) for value in sorted(ids & eligible)]
 
+    @staticmethod
+    def _fresh_photo(data) -> BytesIO:
+        '''Fresh upload stream per target/chunk: consumed BytesIO files
+        would send empty bytes to every later recipient.'''
+        raw = data.getvalue() if hasattr(data, 'getvalue') else data
+        stream = BytesIO(raw)
+        stream.name = 'payment-screenshot.jpg'
+        return stream
+
+    async def _deliver_photo_batch(self, chat_id, items, caption, markup):
+        '''Send one or more photos to a single chat as grouped albums of at
+        most 10 (Telegram's limit), caption on the first photo of each
+        album. Album failure falls back to individual photos so the
+        receipts still arrive. Returns (message_ids, error).'''
+        from telegram import InputMediaPhoto
+        ids, error = [], ''
+        caption = (caption or '')[:1024] or None
+        for start in range(0, len(items), 10):
+            chunk = items[start:start + 10]
+            if len(chunk) == 1:
+                try:
+                    kwargs = {'chat_id': int(chat_id),
+                              'photo': self._fresh_photo(chunk[0])}
+                    if caption:
+                        kwargs['caption'] = caption
+                    if markup is not None:
+                        kwargs['reply_markup'] = markup
+                    message = await self._send_with_retry(
+                        self.bot.send_photo, kwargs)
+                    mid = getattr(message, 'message_id', None)
+                    if mid:
+                        ids.append(mid)
+                except Exception as exc:
+                    error = type(exc).__name__
+                continue
+            media = []
+            for index, data in enumerate(chunk):
+                media.append(InputMediaPhoto(
+                    media=self._fresh_photo(data),
+                    filename='payment-screenshot.jpg',
+                    caption=caption if index == 0 else None))
+            try:
+                sent = await self._send_with_retry(
+                    self.bot.send_media_group,
+                    {'chat_id': int(chat_id), 'media': media})
+                for message in (sent or []):
+                    mid = getattr(message, 'message_id', None)
+                    if mid:
+                        ids.append(mid)
+            except Exception:
+                fallback_error = ''
+                for data in chunk:
+                    try:
+                        kwargs = {'chat_id': int(chat_id),
+                                  'photo': self._fresh_photo(data)}
+                        if caption:
+                            kwargs['caption'] = caption
+                        if markup is not None:
+                            kwargs['reply_markup'] = markup
+                        message = await self._send_with_retry(
+                            self.bot.send_photo, kwargs)
+                        mid = getattr(message, 'message_id', None)
+                        if mid:
+                            ids.append(mid)
+                    except Exception as inner:
+                        fallback_error = type(inner).__name__
+                error = fallback_error
+        return ids, error
+
     async def send(self, *, actor_id: int, kind: str, text: str,
                    group_ids=None, user_ids=None, all_users=False,
-                   media=None, buttons=None, delete_after_seconds: float = 0,
+                   media=None, media_list=None, buttons=None,
+                   delete_after_seconds: float = 0,
                    audience: str = 'all', allow_user_targets: bool = False,
                    on_progress=None) -> dict:
         '''Send to the selected targets. `on_progress`, when given, is
         awaited after every target with a cumulative
         {done, total, sent, failed, target, kind, ok, error} payload —
         the dashboard uses it for the live progress bar on the Send
-        button (streaming endpoint).'''
+        button (streaming endpoint). `media_list` (photo broadcasts)
+        sends several images per target as albums of max 10.'''
         kind = str(kind or 'text').casefold()
         if kind not in MEDIA_METHODS:
             return {'ok': False, 'error': f'Unsupported media type: {kind}'}
-        if kind != 'text' and media is None:
+        batch_items = list(media_list) if media_list else None
+        if kind != 'text' and media is None and not batch_items:
             return {'ok': False,
                     'error': f'Media is required for a {kind} broadcast.'}
         audience = str(audience or 'all').casefold()
@@ -275,13 +347,22 @@ class BroadcastService:
                      'ok': bool(item.get('ok')),
                      'error': item.get('error') or ''})
 
-        results = []
-        paced = False
-        for chat_id in targets:
-            if paced:
-                await _broadcast_jitter_sleep()
-            paced = True
-            item = {'target': chat_id, 'kind': 'group'}
+        async def deliver(chat_id, label) -> dict:
+            item = {'target': str(chat_id), 'kind': label}
+            if kind == 'photo' and batch_items:
+                msg_ids, batch_error = await self._deliver_photo_batch(
+                    chat_id, batch_items, text, markup)
+                item['message_ids'] = msg_ids
+                if msg_ids:
+                    item['message_id'] = msg_ids[0]
+                item['ok'] = bool(msg_ids) and not batch_error
+                if batch_error:
+                    item['error'] = batch_error
+                if delete_after_seconds:
+                    for mid in msg_ids:
+                        asyncio.create_task(self._delete_later(
+                            chat_id, mid, float(delete_after_seconds)))
+                return item
             try:
                 method = getattr(self.bot, MEDIA_METHODS[kind])
                 kwargs = {'chat_id': int(chat_id)}
@@ -298,10 +379,20 @@ class BroadcastService:
                 item['message_id'] = getattr(message, 'message_id', None)
                 if delete_after_seconds and item['message_id']:
                     asyncio.create_task(self._delete_later(
-                        chat_id, item['message_id'], float(delete_after_seconds)))
+                        chat_id, item['message_id'],
+                        float(delete_after_seconds)))
             except Exception as exc:
                 item['ok'] = False
                 item['error'] = type(exc).__name__
+            return item
+
+        results = []
+        paced = False
+        for chat_id in targets:
+            if paced:
+                await _broadcast_jitter_sleep()
+            paced = True
+            item = await deliver(chat_id, 'group')
             results.append(item)
             await _progress(item)
 
@@ -311,27 +402,7 @@ class BroadcastService:
                 if paced:
                     await _broadcast_jitter_sleep()
                 paced = True
-                item = {'target': uid, 'kind': 'user'}
-                try:
-                    method = getattr(self.bot, MEDIA_METHODS[kind])
-                    kwargs = {'chat_id': int(uid)}
-                    if kind == 'text':
-                        kwargs['text'] = text
-                    else:
-                        kwargs[kind] = self._media_for_target(media)
-                        if text:
-                            kwargs['caption'] = text[:1024]
-                    if markup is not None:
-                        kwargs['reply_markup'] = markup
-                    message = await self._send_with_retry(method, kwargs)
-                    item['ok'] = True
-                    item['message_id'] = getattr(message, 'message_id', None)
-                    if delete_after_seconds and item['message_id']:
-                        asyncio.create_task(self._delete_later(
-                            uid, item['message_id'], float(delete_after_seconds)))
-                except Exception as exc:
-                    item['ok'] = False
-                    item['error'] = type(exc).__name__
+                item = await deliver(uid, 'user')
                 user_results.append(item)
                 await _progress(item)
 
@@ -482,8 +553,12 @@ class ScheduleService:
                     await _broadcast_jitter_sleep()
                 paced = True
                 if batch:
-                    order = list(templates)
-                    random.shuffle(order)
+                    from sirchatalot.payment_screenshot import batch_template_order
+                    try:
+                        limit = int((cfg or {}).get('batch_limit') or 0)
+                    except (TypeError, ValueError, AttributeError):
+                        limit = 0
+                    order = batch_template_order(templates, limit)
                     for start in range(0, len(order), 10):
                         chunk = order[start:start + 10]
                         results = []
@@ -615,6 +690,36 @@ class ScheduleService:
         text = str(content).strip()
         return text[:2000] or None
 
+    @staticmethod
+    def _schedule_dt(value):
+        '''Parse a stored ISO timestamp; returns an aware UTC datetime or None.'''
+        if isinstance(value, datetime):
+            parsed = value
+        else:
+            text = str(value or '').strip()
+            if not text:
+                return None
+            try:
+                parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+            except ValueError:
+                return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
+    @classmethod
+    def _interval_due(cls, entry: dict, moment: datetime,
+                      interval_minutes: int) -> bool:
+        '''Interval auto-broadcast: due once every interval_minutes from the
+        previous run (or from creation for the first run).'''
+        anchor = (cls._schedule_dt(entry.get('last_run_at'))
+                  or cls._schedule_dt(entry.get('created_at')))
+        if anchor is None:
+            return True
+        current = (moment.replace(tzinfo=timezone.utc)
+                   if moment.tzinfo is None else moment.astimezone(timezone.utc))
+        return (current - anchor) >= timedelta(minutes=interval_minutes)
+
     async def _run_entry(self, entry: dict, now: datetime) -> int:
         # Interpret the entry in its own timezone. An empty timezone means
         # Asia/Kolkata (the operators' timezone): Render servers run UTC,
@@ -632,30 +737,46 @@ class ScheduleService:
         moment = now.astimezone(tz) if tz is not None else now
         hour = int(entry.get('hour') or 0)
         minute = int(entry.get('minute') or 0)
-        scheduled = moment.replace(hour=hour, minute=minute, second=0,
-                                   microsecond=0)
         run_date = str(entry.get('date') or '')
-        if run_date:
-            try:
-                run_day = datetime.strptime(run_date, '%Y-%m-%d').date()
-            except ValueError:
+        try:
+            interval_minutes = int(entry.get('interval_minutes') or 0)
+        except (TypeError, ValueError):
+            interval_minutes = 0
+        is_interval = interval_minutes > 0
+        if is_interval:
+            # Repeating auto-broadcast: stays enabled and fires every
+            # interval_minutes. Stamp last_run_at before sending so a
+            # concurrent tick cannot fire the same slot twice.
+            if not self._interval_due(entry, moment, interval_minutes):
                 return 0
-            scheduled = datetime.combine(run_day, scheduled.timetz().replace(tzinfo=None))
-            if tz is not None:
-                scheduled = scheduled.replace(tzinfo=tz)
-        if scheduled.tzinfo is None and moment.tzinfo is not None:
-            scheduled = scheduled.replace(tzinfo=moment.tzinfo)
-        delta = (moment - scheduled).total_seconds()
-        # Daily entries fire within a 15-minute catch-up grace window (server
-        # was down at the exact minute); one-time entries within 24h overdue.
-        grace = 86400 if run_date else 900
-        if delta < 0 or delta >= grace:
-            return 0
-        key = (f"sched:{scheduled.date()}:{hour}:{minute}:"
-               f"{entry.get('id')}")
-        if (await self.db.get_meta(key)) == '1':
-            return 0
-        await self.db.set_meta(key, '1')
+            entry = {**entry, 'last_run_at': moment.isoformat()}
+            await self.db.save_scheduled(entry)
+            run_date = ''
+        else:
+            scheduled = moment.replace(hour=hour, minute=minute, second=0,
+                                       microsecond=0)
+            if run_date:
+                try:
+                    run_day = datetime.strptime(run_date, '%Y-%m-%d').date()
+                except ValueError:
+                    return 0
+                scheduled = datetime.combine(
+                    run_day, scheduled.timetz().replace(tzinfo=None))
+                if tz is not None:
+                    scheduled = scheduled.replace(tzinfo=tz)
+            if scheduled.tzinfo is None and moment.tzinfo is not None:
+                scheduled = scheduled.replace(tzinfo=moment.tzinfo)
+            delta = (moment - scheduled).total_seconds()
+            # Daily entries fire within a 15-minute catch-up grace window (server
+            # was down at the exact minute); one-time entries within 24h overdue.
+            grace = 86400 if run_date else 900
+            if delta < 0 or delta >= grace:
+                return 0
+            key = (f"sched:{scheduled.date()}:{hour}:{minute}:"
+                   f"{entry.get('id')}")
+            if (await self.db.get_meta(key)) == '1':
+                return 0
+            await self.db.set_meta(key, '1')
         groups = await self.groups.list_groups()
         targets = [str(g.get('chat_id') or g.get('_id')) for g in groups]
         selected = [str(x) for x in (entry.get('group_ids') or [])]

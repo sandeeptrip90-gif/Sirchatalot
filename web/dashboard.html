@@ -112,7 +112,7 @@ linear-gradient(180deg,#080b14,#06080f)}
 .btn.lime{background:rgba(52,211,153,.13);border-color:rgba(52,211,153,.25);color:#6ee7b7}
 .btn.sm{min-height:30px;padding:0 10px;font-size:11.5px;border-radius:9px}
 .btn.wide{width:100%}
-.btn[disabled]{opacity:.45;pointer-events:none}
+.btn[disabled],.mini[disabled]{opacity:1;filter:none;pointer-events:none;cursor:progress}
 .icon-only{width:32px;min-height:32px;padding:0}
 label{font-size:12px;font-weight:650;color:var(--muted)}
 input,textarea,select{width:100%;border:1px solid var(--line);background:rgba(3,6,14,.42);border-radius:12px;padding:10px 12px;outline:0;color:var(--text);transition:.18s;font-size:13px}
@@ -465,7 +465,7 @@ backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) sat
 box-shadow:inset 0 1px 0 rgba(255,255,255,.24),0 24px 50px -18px rgba(0,0,0,.75)}
 @media(max-width:640px){.drawer{border-radius:0}}
 /* Action buttons: glowing loading bar while a request is in flight. */
-.load-glow{position:relative!important;overflow:hidden;isolation:isolate;pointer-events:none;cursor:progress}
+.load-glow{position:relative!important;overflow:hidden;isolation:isolate;pointer-events:none;cursor:progress;opacity:1!important;filter:none!important}
 .load-glow::after{content:"";position:absolute;left:7px;right:7px;bottom:2px;height:2px;border-radius:99px;z-index:9;pointer-events:none;
 background:linear-gradient(90deg,transparent 0%,rgba(167,139,250,.9) 22%,#67e8f9 48%,#ffffff 60%,#67e8f9 72%,rgba(167,139,250,.9) 84%,transparent 100%);
 background-size:220% 100%;box-shadow:0 0 8px rgba(139,92,246,.95),0 0 16px rgba(34,211,238,.65);
@@ -585,12 +585,15 @@ animation:btnGlowSweep 1s linear infinite}
 .bc-progress-fill{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.30);border-radius:inherit;transition:width .35s var(--ease)}
 .bc-progress-label{position:relative;display:inline-flex;align-items:center;gap:7px}
 .bc-progress-label svg{width:16px;height:16px}
-/* Payment dispatch: glowing loading bar while receipts prepare and send. */
-.pay-progress{position:relative;height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:10px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.05)}
-.pay-progress-fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:inherit;background:linear-gradient(90deg,#a78bfa,#67e8f9,#ffffff,#67e8f9,#a78bfa);background-size:220% 100%;box-shadow:0 0 12px rgba(103,232,249,.9),0 0 22px rgba(167,139,250,.75);animation:btnGlowSweep 1.1s linear infinite;transition:width .35s var(--ease)}
-.pay-progress.indeterminate .pay-progress-fill{width:42%;animation:paySlide 1.15s ease-in-out infinite,btnGlowSweep 1.1s linear infinite}
-.pay-progress.done .pay-progress-fill{background:linear-gradient(90deg,#34d399,#6ee7b7,#ffffff,#6ee7b7,#34d399);background-size:220% 100%;box-shadow:0 0 12px rgba(52,211,153,.9),0 0 22px rgba(110,231,183,.75)}
-@keyframes paySlide{0%{left:-42%}100%{left:100%}}
+/* Payment buttons: 0% -> 100% fill inside the button itself while receipts
+   prepare and send. Never dimmed (no separate bar below). */
+.btn.is-loading,.mini.is-loading{position:relative;overflow:hidden;opacity:1!important;filter:none!important;cursor:progress;pointer-events:none}
+.pay-btn-fill{position:absolute;left:0;top:0;bottom:0;width:0%;border-radius:inherit;pointer-events:none;
+background:linear-gradient(90deg,rgba(167,139,250,.9),rgba(103,232,249,.9),rgba(255,255,255,.95));
+background-size:220% 100%;opacity:.55;box-shadow:6px 0 18px rgba(255,255,255,.85),0 0 18px rgba(103,232,249,.75);
+animation:btnGlowSweep 1.1s linear infinite;transition:width .18s linear}
+.btn.is-loading.is-done .pay-btn-fill,.mini.is-loading.is-done .pay-btn-fill{background:linear-gradient(90deg,rgba(52,211,153,.92),rgba(110,231,183,.92),rgba(255,255,255,.95));background-size:220% 100%;box-shadow:6px 0 18px rgba(255,255,255,.85),0 0 18px rgba(52,211,153,.8)}
+.pay-btn-label{position:relative;z-index:1}
 .pay-mode-box{margin-top:10px;padding:10px;border-radius:14px;border:1px solid var(--line);background:rgba(255,255,255,.025)}
 .bc-modal-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 22px}
 .bc-modal .send-summary{flex:none}
@@ -812,7 +815,7 @@ box-shadow:inset 0 1px 0 rgba(255,255,255,.24),0 24px 50px -18px rgba(0,0,0,.75)
 .img-adv[open] summary::before{content:"−"}
 .img-adv textarea{margin-top:8px}
 .img-gen-btn{width:100%;justify-content:center;padding:11px 14px;font-size:12px;min-height:42px;margin-top:2px}
-.img-gen-btn:disabled{opacity:.6;cursor:default}
+.img-gen-btn:disabled{opacity:1;filter:none;cursor:progress}
 .img-feed{padding:16px;min-height:430px}
 .img-feed .card-h{align-items:flex-start}
 .img-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
@@ -4808,7 +4811,7 @@ async function renderPayment(){
           ${st.running?`<button class="mini" data-act="pay-stop" style="margin-left:6px">Stop sending</button>`:''}
         </div>
         <div class="hint" id="payLastError" style="color:#fda4af;margin-top:4px">${esc(st.last_error||'')}</div>
-        <div class="hint" style="margin-top:6px">All images fully load first, then the glowing bar turns ready and the batch is delivered with your caption. Preview / single send: Preview &amp; Templates cards on the right.</div>
+        <div class="hint" style="margin-top:6px">All images fully load first — the button fill goes 0% → 100%, then the batch is delivered with your caption. Preview / single send: Preview &amp; Templates cards on the right.</div>
         <div class="field"><label>Recipients (blank = all allowed groups)</label>
           <div class="row between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap">
             <div class="seg" id="paySeg">
@@ -4872,8 +4875,6 @@ async function renderPayment(){
           <div class="hint" style="margin-bottom:8px">Repeats forever: every interval it generates a fresh batch with your caption and sends it to the selected groups/users. First run happens one interval after starting.</div>
           <button class="btn primary wide" data-act="pay-interval">${icon('i-refresh')}Start auto-broadcast</button>
         </div>
-        <div id="payGlowBar" class="pay-progress" style="display:none"><div class="pay-progress-fill" id="payGlowFill"></div></div>
-        <div class="hint" id="payGlowHint" style="display:none;margin-top:6px"></div>
         <label class="check" style="margin-top:8px"><input type="checkbox" id="paySchNotify" ${state.pay.schNotify===false?'':'checked'}>Notify admin after each scheduled / interval send</label>
         <div class="divider"></div>
         <div class="comp-title">Payment schedules &amp; auto-broadcasts</div>
@@ -5037,70 +5038,86 @@ function fmtPayInterval(m){
   if(!m)return '0m';
   return m%60===0?(m/60)+'h':m+'m';
 }
-function setPayGlow(show,label,pct,indeterminate,done){
-  const bar=$('#payGlowBar'),fill=$('#payGlowFill'),hint=$('#payGlowHint');
-  if(bar){
-    bar.style.display=show?'block':'none';
-    bar.classList.toggle('indeterminate',!!(show&&indeterminate));
-    bar.classList.toggle('done',!!(show&&done));
-  }
-  if(fill)fill.style.width=show?(indeterminate?'42%':Math.max(2,Math.min(100,num(pct)))+'%'):'0%';
-  if(hint){hint.style.display=show&&label?'block':'none';hint.textContent=label||'';}
+function payBtnLoad(btn,label){
+  const noop={done(){},restore(){}};
+  if(!btn)return noop;
+  const old=btn.innerHTML;
+  btn.disabled=true;
+  btn.classList.add('is-loading');
+  btn.innerHTML=`<span class="pay-btn-fill"></span><span class="pay-btn-label">${label} 0%</span>`;
+  let pct=0;
+  const renderNow=()=>{
+    const f=btn.querySelector('.pay-btn-fill'),l=btn.querySelector('.pay-btn-label');
+    if(f)f.style.width=pct+'%';
+    if(l)l.textContent=`${label} ${Math.floor(pct)}%`;
+  };
+  renderNow();
+  const timer=setInterval(()=>{pct=Math.min(90,pct+Math.max(1,(90-pct)*0.07));renderNow();},110);
+  return{
+    done(msg){
+      clearInterval(timer);pct=100;btn.classList.add('is-done');renderNow();
+      const l=btn.querySelector('.pay-btn-label');if(l&&msg)l.textContent=msg;
+    },
+    restore(){
+      clearInterval(timer);btn.disabled=false;btn.classList.remove('is-loading','is-done');btn.innerHTML=old;
+    }
+  };
 }
+const payWait=ms=>new Promise(r=>setTimeout(r,ms));
 function paySourceTarget(){
   const sel=$('#payTargetTemplate');
   if(sel)return sel.value;
   return state.pay?.targetTemplate===undefined?'all':state.pay.targetTemplate;
 }
-async function payGenerate(template){
+async function payGenerate(template,btn){
   const tpl=template||$('#payTemplate')?.value||'';
-  setPayGlow(true,'Generating receipt image… loading all assets',0,true);
+  const load=payBtnLoad(btn,'Generating…');
   try{
     const r=await post('/api/payment-screenshot/generate',{template:tpl});
     state.pay=state.pay||{};
     state.pay.image=r.image;state.pay.caption=r.caption;
     state.pay.transaction=r.transaction;state.pay.template=r.template;
     toast('Screenshot generated');
+    load.done('Ready — 100%');
+    await payWait(450);
     await renderPayment();
-    setPayGlow(true,'Receipt ready — fully loaded',100,false,true);
-    setTimeout(()=>setPayGlow(false),1600);
-  }catch(e){setPayGlow(false);toast(e.message,true)}
+  }catch(e){load.restore();toast(e.message,true)}
 }
-async function paySend(template){
+async function paySend(template,btn){
   const tpl=template||$('#payTemplate')?.value||'';
-  setPayGlow(true,'Generating and sending receipt…',0,true);
+  const load=payBtnLoad(btn,'Sending…');
   try{
     const r=await post('/api/payment-screenshot/send',{template:tpl});
     state.pay=state.pay||{};
     if(r.template)state.pay.template=r.template;
     toast('Sent to Telegram'+(r.caption?' · '+r.caption:''));
+    load.done('Sent — 100%');
+    await payWait(450);
     await renderPayment();
-    setPayGlow(true,'Receipt ready and sent',100,false,true);
-    setTimeout(()=>setPayGlow(false),1600);
-  }catch(e){setPayGlow(false);toast(e.message,true)}
+  }catch(e){load.restore();toast(e.message,true)}
 }
-async function payStart(mode){
-  setPayGlow(true,'Starting '+mode+' sending — receipts load fully before each send…',0,true);
+async function payStart(mode,btn){
+  const load=payBtnLoad(btn,'Starting '+mode+'…');
   try{
     const chatId=($('#payTargetChat')?.value||'').trim();
     const r=await post('/api/payment-screenshot/start',{mode,chat_id:chatId||undefined});
     state.pay=state.pay||{};state.pay.data=r;
     toast('Started '+mode+' sending');
+    load.done('Started — 100%');
+    await payWait(450);
     await renderPayment();
-    setPayGlow(true,mode==='batch'?'Batch sending started — images fully loaded':'Continuous sending started',100,false,true);
-    setTimeout(()=>setPayGlow(false),1600);
-  }catch(e){setPayGlow(false);toast(e.message,true)}
+  }catch(e){load.restore();toast(e.message,true)}
 }
-async function payStop(){
-  setPayGlow(true,'Stopping sending…',0,true);
+async function payStop(btn){
+  const load=payBtnLoad(btn,'Stopping…');
   try{
     const r=await post('/api/payment-screenshot/stop',{});
     state.pay=state.pay||{};state.pay.data=r;
     toast('Sending stopped');
+    load.done('Stopped — 100%');
+    await payWait(450);
     await renderPayment();
-    setPayGlow(true,'Sending stopped',100,false,true);
-    setTimeout(()=>setPayGlow(false),1600);
-  }catch(e){setPayGlow(false);toast(e.message,true)}
+  }catch(e){load.restore();toast(e.message,true)}
 }
 async function payOverlayUpload(file){
   try{
@@ -5240,9 +5257,7 @@ async function payBroadcastNow(btn){
   const {rec,caption}=payDispatchFields();
   if(!rec.groups.length&&!rec.users.length&&!rec.allUsers&&!confirm('No recipients selected. Broadcast this receipt to all allowed groups?'))return;
   state.pay=state.pay||{};state.pay.busy=true;
-  const old=btn?btn.innerHTML:'';
-  if(btn){btn.disabled=true;btn.innerHTML='<span class="typing" style="padding:0"><i></i><i></i><i></i></span> Preparing batch…';}
-  setPayGlow(true,batch?'Generating batch receipts — waiting for every image and asset to fully load…':'Generating receipt — waiting for every image and asset to fully load…',0,true);
+  const load=payBtnLoad(btn,batch?'Preparing batch…':'Preparing receipt…');
   try{
     const r=await post('/api/broadcasts',{
       kind:'payment_screenshot',payment_screenshot:true,
@@ -5253,10 +5268,10 @@ async function payBroadcastNow(btn){
     });
     const sent=num(r.sent),failed=num(r.failed);
     toast(failed?`Broadcast sent to ${sent}, ${failed} failed`:`Broadcast sent to ${sent} recipient(s)`,!!failed);
+    load.done(failed?`Finished — ${sent} sent · 100%`:`Delivered — 100%`);
+    await payWait(600);
     await renderPayment();
-    setPayGlow(true,failed?`Batch finished — ${sent} sent, ${failed} failed`:`Batch ready and delivered to ${sent} recipient(s)`,100,false,!failed);
-    setTimeout(()=>setPayGlow(false),1800);
-  }catch(e){setPayGlow(false);toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
+  }catch(e){load.restore();toast(e.message,true);}
   finally{state.pay.busy=false;}
 }
 async function payAddSchedule(btn){
@@ -5271,8 +5286,7 @@ async function payAddSchedule(btn){
   const tzEl=$('#paySchTz');
   const tz=tzEl?tzEl.value:((state.pay?.schTz===undefined)?'Asia/Kolkata':state.pay.schTz);
   state.pay=state.pay||{};state.pay.busy=true;
-  const old=btn?btn.innerHTML:'';
-  if(btn){btn.disabled=true;btn.innerHTML='Saving…';}
+  const load=payBtnLoad(btn,'Saving…');
   try{
     await post('/api/schedule',{
       hour,minute,date,timezone:tz,
@@ -5288,8 +5302,10 @@ async function payAddSchedule(btn){
     state.pay.schTime=`${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
     state.pay.schDate=date;state.pay.schTz=tz;state.pay.schNotify=notify;
     toast('Payment screenshot scheduled');
+    load.done('Saved — 100%');
+    await payWait(450);
     await renderPayment();
-  }catch(e){toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
+  }catch(e){load.restore();toast(e.message,true);}
   finally{state.pay.busy=false;}
 }
 async function payAddInterval(btn){
@@ -5304,8 +5320,7 @@ async function payAddInterval(btn){
   const tzEl=$('#payIntervalTz');
   const tz=tzEl?tzEl.value:((state.pay?.schTz===undefined)?'Asia/Kolkata':state.pay.schTz);
   state.pay=state.pay||{};state.pay.busy=true;
-  const old=btn?btn.innerHTML:'';
-  if(btn){btn.disabled=true;btn.innerHTML='Saving…';}
+  const load=payBtnLoad(btn,'Saving…');
   try{
     await post('/api/schedule',{
       hour:0,minute:0,date:'',timezone:tz,
@@ -5321,8 +5336,10 @@ async function payAddInterval(btn){
     });
     state.pay.intervalValue=raw;state.pay.intervalUnit=unit;state.pay.schTz=tz;state.pay.schNotify=notify;
     toast(`Auto-broadcast started — every ${fmtPayInterval(minutes)}`);
+    load.done('Saved — 100%');
+    await payWait(450);
     await renderPayment();
-  }catch(e){toast(e.message,true);if(btn){btn.disabled=false;btn.innerHTML=old;}}
+  }catch(e){load.restore();toast(e.message,true);}
   finally{state.pay.busy=false;}
 }
 async function payScheduleToggle(el){
@@ -5652,10 +5669,10 @@ async function handleAction(act,el){
       return;
     }
     case 'pay-refresh':return renderPayment();
-    case 'pay-generate':return payGenerate(el.dataset.template||'');
-    case 'pay-send':return paySend(el.dataset.template||'');
-    case 'pay-start':return payStart(el.dataset.mode||'batch');
-    case 'pay-stop':return payStop();
+    case 'pay-generate':return payGenerate(el.dataset.template||'',el);
+    case 'pay-send':return paySend(el.dataset.template||'',el);
+    case 'pay-start':return payStart(el.dataset.mode||'batch',el);
+    case 'pay-stop':return payStop(el);
     case 'pay-save':return paySaveConfig();
     case 'pay-mode':return paySetMode(el.dataset.mode||'batch');
     case 'pay-broadcast':return payBroadcastNow(el);

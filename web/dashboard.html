@@ -4339,7 +4339,7 @@ async function renderBehaviour(){
         <div class="hint" style="margin-top:6px">Approved Q&amp;A pairs bot ke replies ko guide karte hain. Group chats se auto-captured pending Q&amp;A bhi yahin approve/reject ho sakte hain.</div>
         <div class="divider"></div>
         <div class="comp-title">Company files</div>
-        <div class="field" style="margin-bottom:7px"><label for="learnAssetTag">Tag / topic (required)</label><input id="learnAssetTag" placeholder="e.g. BTC platform, refund policy, office timings"></div>
+        <div class="field" style="margin-bottom:7px"><label for="learnAssetTag">Tag / topic (files ke liye required; image bina tag bhi save hogi)</label><input id="learnAssetTag" placeholder="e.g. BTC platform, refund policy, office timings"></div>
         <div class="field" style="margin-bottom:7px"><label for="learnAssetCaption">Caption <span class="hint float-none">(optional — user ko file ke saath ye short line dikhegi; blank = RAG/tag caption)</span></label><input id="learnAssetCaption" maxlength="200" placeholder="e.g. Spurs LIVE — 2026-27 season ka official poster"></div>
         <div class="row" style="gap:7px;margin-bottom:8px">
           <input type="file" id="learnAssetFile" hidden>
@@ -4348,7 +4348,7 @@ async function renderBehaviour(){
           <button type="button" class="btn sm primary" data-act="asset-save">${icon('i-check')}Save</button>
         </div>
         <div id="assetList" class="stack" style="gap:5px;max-height:170px;overflow-y:auto"></div>
-        <div class="hint" style="margin-top:6px">Caption kaise aata hai: 1) Caption box me tum jo likhoge wahi dikhega (control — sabse upar) 2) Blank rakha to RAG text (file ka extracted text) ki pehli short line caption banti hai — TEXT:/DESCRIPTION: labels aur lambi OCR dump kabhi nahi dikhti 3) Phir tag. PDF kabhi OCR nahi hoti — sirf uska embedded text RAG me jata hai; bina text wali (scanned) PDF seedhi stored rehti hai, uska caption tumhara likha hua ya tag hoga. Baad me kisi file ka caption badalna ho to list me ✎ dabao. Flow: 1) Tag likho 2) ＋ File se koi bhi file choose karo (PDF, image, document, zip, audio, video) 3) Save dabao — file tag ke saath Filebase (configured ho to) me save hoti hai. User bas chat me bole "company pdf" ya "refund policy bhej do" — koi command nahi, Q&amp;A ki tarah bot original file short caption ke saath bhej dega. Same filename dobara save karne par purani file replace ho jati hai.</div>
+        <div class="hint" style="margin-top:6px">Caption kaise aata hai: 1) Caption box me tum jo likhoge wahi dikhega (control — sabse upar) 2) Blank rakha to RAG text (file ka extracted text) ki pehli short line caption banti hai — TEXT:/DESCRIPTION: labels aur lambi OCR dump kabhi nahi dikhti 3) Phir tag. PDF kabhi OCR nahi hoti — sirf uska embedded text RAG me jata hai; bina text wali (scanned) PDF seedhi stored rehti hai, uska caption tumhara likha hua ya tag hoga. Baad me kisi file ka caption badalna ho to list me ✎ dabao. Sawal par image: user chat me sawal puchega jaise "profit kya hai?" to topic-match wali reference image AI jawab ke saath caption attach karke jayegi (behaviour ke hisaab se short caption). Image bina tag: Save kar do — AI model image decode karke auto-tag bana dega aur text knowledge (RAG) me index hoga. Flow: 1) Tag likho (files ke liye; image auto-tag bhi chalega) 2) ＋ File se koi bhi file choose karo (PDF, image, document, zip, audio, video) 3) Save dabao — file tag ke saath Filebase (configured ho to) me save hoti hai. User bas chat me bole "company pdf" ya "refund policy bhej do" — koi command nahi, Q&amp;A ki tarah bot original file short caption ke saath bhej dega. Same filename dobara save karne par purani file replace ho jati hai.</div>
         <div class="divider" style="margin-top:12px"></div>
         <div class="f2"><div class="field"><label>Link policy</label><select id="lPolicy"><option value="allow" ${learn.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${learn.link_policy==='block'?'selected':''}>Block</option></select></div><div class="field"><label>Run learning</label><button class="btn sm wide" data-act="learning-run-now">Learn from recent chats</button></div></div>
         <div class="field"><label>Allowed links (one per line)</label><textarea id="lAllowed" rows="2">${esc((learn.allowed_links||[]).join('\n'))}</textarea></div>
@@ -4471,7 +4471,7 @@ async function handleLearnAsset(btn){
   const file=pendingLearnAsset;
   const tag=($('#learnAssetTag')?.value||'').trim();
   const caption=($('#learnAssetCaption')?.value||'').trim();
-  if(!tag)return toast('Tag likho pehle — har file tag ke saath save hoti hai',true);
+  if(!tag&&!file.type.startsWith('image/'))return toast('Tag likho pehle — files tag ke saath save hoti hain (image bina tag auto-decode se save hogi)',true);
   if(!file)return toast('＋ File button se file choose karo',true);
   if(file.size>20*1024*1024)return toast('File exceeds the 20 MB limit',true);
   const old=btn?btn.innerHTML:'';if(btn){btn.disabled=true;btn.innerHTML='Saving…';}

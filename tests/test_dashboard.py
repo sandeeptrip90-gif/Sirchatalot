@@ -1125,9 +1125,9 @@ async def test_learning_asset_any_file_type_is_stored(client, dashboard):
 
 async def test_learning_asset_requires_tag_and_decodes_data_url_image(
         client, dashboard):
-    '''Every company file needs a tag; any image type (data-URL encoded,
-    no vision model) is decoded and saved as an image asset with its
-    excerpt for image + text delivery.'''
+    '''Files need a tag; images may save bina tag (auto-tag from decode
+    or filename). Any image type (data-URL encoded, no vision model) is
+    decoded and saved as an image asset.'''
     import base64
     import io as _io
 
@@ -1139,10 +1139,18 @@ async def test_learning_asset_requires_tag_and_decodes_data_url_image(
     data_url = ('data:image/jpeg;base64,'
                 + base64.b64encode(buf.getvalue()).decode())
 
+    # Non-image without tag is still rejected.
     status, data = await jpost(client, '/api/learning/assets', {
-        'filename': 'photo.jpg', 'data': data_url}, headers=headers())
+        'filename': 'notes.pdf', 'data': data_url}, headers=headers())
     assert status == 400
     assert 'tag' in data['error'].casefold()
+
+    # Image bina tag saves fine (auto-tag falls back to filename stem
+    # when no vision decode text is available).
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'photo.jpg', 'data': data_url}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['tag'] == 'photo'
 
     status, data = await jpost(client, '/api/learning/assets', {
         'filename': 'photo.jpg', 'tag': 'Office photo',
@@ -1243,6 +1251,54 @@ async def test_learning_asset_caption_rag_admin_and_edit(client, dashboard,
         client, '/api/learning/assets/nope/caption',
         {'caption': 'x'}, headers=headers())
     assert status == 404
+
+
+async def test_learning_asset_image_without_tag_auto_tagged_from_decode(
+        client, dashboard, monkeypatch):
+    '''Bina tag image: vision decode ka TAG: line auto-tag ban jata hai,
+    TAG: line RAG/excerpt text se hat jati hai, OCR text knowledge me
+    index hota hai taaki sawalon par reference image match ho sake.'''
+    import base64
+    import io as _io
+    from types import SimpleNamespace
+
+    from PIL import Image as PILImage
+
+    server, db, _ = dashboard
+    buf = _io.BytesIO()
+    PILImage.new('RGB', (8, 8), (10, 200, 30)).save(buf, format='PNG')
+    payload = base64.b64encode(buf.getvalue()).decode()
+    services = server._services()
+
+    async def _spec(user_id):
+        return SimpleNamespace(vision=True, name='fake-vision')
+
+    async def _engine(user_id):
+        return object()
+
+    async def _complete(user_id, messages, primary=None, max_tokens=0,
+                        temperature=0):
+        return (text_result('TEXT: DAILY 2% TO 5% PROFIT\n'
+                            'DESCRIPTION: Spurs Live promotional poster '
+                            'with players.\nTAG: Spurs Live daily profit'),
+                SimpleNamespace(vision=True, name='fake-vision'))
+
+    monkeypatch.setattr(services.registry, 'spec_for_user', _spec)
+    monkeypatch.setattr(services.registry, 'engine_for_user', _engine)
+    monkeypatch.setattr(services.registry, 'complete', _complete)
+
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'poster.png',
+        'data': payload, 'content_type': 'image/png'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['tag'] == 'Spurs Live daily profit'
+    assert data['asset']['kind'] == 'image'
+    assert 'TAG:' not in data['asset']['excerpt']
+    assert 'PROFIT' in data['asset']['excerpt']
+    _, hits = await jpost(client, '/api/rag/search',
+                          {'query': 'profit', 'owner': 'common'},
+                          headers=headers())
+    assert hits['hits'] and hits['hits'][0]['filename'] == 'poster.png'
 
 
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(

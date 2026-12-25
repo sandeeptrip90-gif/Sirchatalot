@@ -7738,6 +7738,26 @@ class DashboardServer:
                        else cut.rsplit(' ', 1)[0].rstrip())
         return cleaned
 
+    @staticmethod
+    def _parse_auto_tag(text: str) -> str:
+        '''The TAG: topic phrase from vision decode output ('' if the
+        model did not produce one). Used when an image is saved bina tag.'''
+        match = re.search(r'(?im)^TAG:\s*(.+)$', str(text or ''))
+        if not match:
+            return ''
+        cleaned = ' '.join(match.group(1).split()).strip().strip('".\'')
+        if len(cleaned) > 120:
+            cleaned = cleaned[:120].rsplit(' ', 1)[0].rstrip()
+        return cleaned
+
+    @staticmethod
+    def _strip_decode_labels(text: str) -> str:
+        '''Vision decode output without the TAG:/CAPTION: lines — the
+        TEXT/DESCRIPTION part is what gets indexed into RAG.'''
+        kept = [line for line in str(text or '').splitlines()
+                if not re.match(r'\s*(TAG|CAPTION)\s*:', line, flags=re.I)]
+        return '\n'.join(kept).strip()
+
     async def _vision_ocr_text(self, services, image_b64: str) -> str:
         '''OCR/describe one image with the current vision model.'''
         engine = await services.registry.engine_for_user(ADMIN_CHAT_USER_ID)
@@ -7748,7 +7768,10 @@ class DashboardServer:
                         '(OCR) under a TEXT: heading. Then under '
                         'DESCRIPTION: briefly describe anything else '
                         'useful for future answers (diagrams, tables, '
-                        'products, layout). Do not guess identities.'},
+                        'products, layout). Do not guess identities. '
+                        'Finally under TAG: give a short topic phrase '
+                        '(3-6 words, keywords only) naming what this '
+                        'image is about, e.g. "Spurs Live daily profit".'},
             {'role': 'user',
              'content': [
                  {'type': 'text',
@@ -7785,10 +7808,10 @@ class DashboardServer:
             return self._fail('filename and data are required')
         from sirchatalot.tg.handlers import sanitize_filename
         filename = sanitize_filename(str(body['filename']))
-        # A tag is required: files are saved and delivered by their tag.
+        # Tag: required for files/PDFs, optional for images. An image
+        # saved bina tag is auto-decoded by the vision model and gets an
+        # auto-generated tag from its content (see below).
         tag = str(body.get('tag') or '').strip()[:200]
-        if not tag:
-            return self._fail('Tag is required — har file tag ke saath save hoti hai')
         # Optional admin caption: the exact short line users see with the
         # file. Blank = RAG text first line or tag is used instead.
         admin_caption = ' '.join(
@@ -7824,6 +7847,8 @@ class DashboardServer:
         # as-is for delivery; only text-bearing kinds get indexed text.
         kind = ('pdf' if is_pdf else 'image' if is_image
                 else 'document' if ext in doc_exts else 'file')
+        if not tag and not is_image:
+            return self._fail('Tag is required — har file (image ke alawa) tag ke saath save hoti hai')
         text = ''
         if is_image:
             # Best-effort OCR for indexing; the file itself is kept for
@@ -7859,6 +7884,17 @@ class DashboardServer:
         # The file itself is the asset (delivered to users on request), so
         # a document with no extractable text is still stored — it just
         # carries a 'stored' status instead of 'indexed'.
+        if is_image:
+            # Auto-decode: bina tag wali image ka tag vision model ke
+            # TAG: line se banta hai; vision na ho to filename stem hi
+            # tag ban jata hai. TAG:/CAPTION: lines RAG text se hat jaati
+            # hain taaki knowledge saaf rahe.
+            if not tag:
+                stem = filename.rsplit('.', 1)[0] if '.' in filename else filename
+                tag = (self._parse_auto_tag(text)
+                       or stem.replace('_', ' ').replace('-', ' ').strip()
+                       or 'image')[:200]
+            text = self._strip_decode_labels(text)
         if tag:
             indexed_text = (f'Topic: {tag}\nFilename: {filename}\n\n{text}'
                             if text else f'Topic: {tag}\nFilename: {filename}')

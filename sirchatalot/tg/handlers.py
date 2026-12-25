@@ -764,6 +764,162 @@ async def _maybe_deliver_learning_asset(update, context, services,
     return True
 
 
+# ---- question-triggered reference image (screenshot style) ----
+# When a user asks a topic question ("profit kya hai?") and a saved
+# reference image matches that topic, the AI answer is sent AS the
+# photo caption in one message. Caption length/emoji style follows the
+# operator's behaviour settings (quality max_characters / max_emojis),
+# with a short default cap so captions never become long dumps.
+
+_QUESTION_STOPWORDS = {
+    'kya', 'hai', 'hain', 'ka', 'ki', 'ke', 'ko', 'mein', 'me', 'par',
+    'aur', 'kitna', 'kitni', 'kitne', 'kaise', 'kab', 'kahan', 'kyun',
+    'batao', 'bata', 'bolo', 'tell', 'what', 'is', 'the', 'of', 'how',
+    'much', 'does', 'you', 'mujhe', 'mera', 'mere', 'aap', 'tum', 'yeh',
+    'woh', 'hota', 'hoti', 'hoga', 'honge', 'lagta', 'chahiye',
+}
+
+
+def _topic_tokens(text: str) -> set:
+    return {w for w in re.findall(r'[a-z0-9%]+', str(text or '').casefold())
+            if len(w) > 2 and w not in _QUESTION_STOPWORDS}
+
+
+def _reference_image_doc(assets: list, question: str):
+    '''Best matching saved reference IMAGE for a chat question, or None.
+    Weighted token match: tag/caption hits beat filename, which beats
+    excerpt (RAG decode text) hits. Pure questions like "profit kya
+    hai" match via the (auto-)tag; greetings match nothing.'''
+    q_tokens = _topic_tokens(question)
+    if not q_tokens:
+        return None
+    low = str(question or '').casefold()
+    best = None
+    best_score = 0
+    for doc in assets:
+        filename = str(doc.get('filename') or '')
+        if not filename:
+            continue
+        ext = filename.rsplit('.', 1)[-1].casefold() if '.' in filename else ''
+        if not (str(doc.get('kind') or '').casefold() == 'image'
+                or ext in _ASSET_KIND_EXTS['image']):
+            continue
+        score = 0
+        score += 3 * len(_topic_tokens(doc.get('tag')) & q_tokens)
+        score += 3 * len(_topic_tokens(doc.get('caption')) & q_tokens)
+        stem = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        score += 2 * len(_topic_tokens(stem.replace('_', ' ')
+                                       .replace('-', ' ')) & q_tokens)
+        score += len(_topic_tokens(doc.get('excerpt')) & q_tokens)
+        tag = str(doc.get('tag') or '').strip()
+        if tag and tag.casefold() in low:
+            score += 50
+        if score > best_score:
+            best = doc
+            best_score = score
+    return best if best_score >= 3 else None
+
+
+async def _find_reference_image(services, question: str):
+    try:
+        assets = [doc async for doc in
+                  services.db.collection('learning_assets').find({})
+                  .sort('created_at', -1).limit(100)]
+    except Exception:
+        logger.debug('Could not list learning assets for reference image',
+                     exc_info=True)
+        return None
+    return _reference_image_doc(assets, question)
+
+
+async def _behaviour_caption_parts(services, text: str) -> tuple[str, str]:
+    '''(caption, followup) for an AI answer attached to a photo. Short
+    by design: behaviour quality limits apply (emoji cap from
+    behaviour/quality, char cap = quality max_characters when under the
+    Telegram 1024 limit, else a short 700-char default). The remainder
+    goes out as a normal follow-up text, so nothing is lost.'''
+    from sirchatalot.persona import _limit_emojis
+
+    cleaned = str(text or '').strip()
+    limit = 700
+    emoji_limit = 1
+    try:
+        behaviour = await services.persona.get_behaviour()
+        quality = behaviour.get('quality') or {}
+        emoji_limit = min(int(behaviour.get('max_emojis', 1)),
+                          int(quality.get('max_emojis',
+                                          behaviour.get('max_emojis', 1))))
+        qmax = int(quality.get('max_characters') or 0)
+        if 0 < qmax < 1024:
+            limit = qmax
+    except Exception:
+        logger.debug('Could not read behaviour for caption limits',
+                     exc_info=True)
+    limited = _limit_emojis(cleaned, max(0, emoji_limit))
+    if len(limited) <= limit:
+        return limited, ''
+    cut = limited[:limit]
+    newline_at = cut.rfind('\n')
+    if newline_at > limit // 2:
+        caption = cut[:newline_at]
+    else:
+        caption = cut.rsplit(' ', 1)[0] or limited[:limit]
+    caption = caption.rstrip()
+    followup = limited[len(caption):].strip()
+    return caption, followup
+
+
+async def _maybe_attach_reference_image(update, context, services,
+                                        question: str, answer_text: str) -> bool:
+    '''Screenshot style: matched reference image as ONE photo message
+    with the (behaviour-shortened) AI answer as its caption. Returns
+    True when sent (caller skips the plain text reply).'''
+    if not str(question or '').strip() or not str(answer_text or '').strip():
+        return False
+    doc = await _find_reference_image(services, question)
+    if doc is None:
+        return False
+    filename = str(doc.get('filename') or '')
+    from sirchatalot.db import COMMON_USER
+    try:
+        data = await services.db.get_document(COMMON_USER, filename)
+    except Exception:
+        logger.debug('Could not load reference image %s', filename,
+                     exc_info=True)
+        return False
+    if not data:
+        return False
+    caption, followup = await _behaviour_caption_parts(services, answer_text)
+    chat_id = update.effective_chat.id
+    sent = []
+    try:
+        try:
+            sent.append(await context.bot.send_photo(
+                chat_id=chat_id, photo=BytesIO(data), caption=caption or None))
+        except Exception:
+            logger.debug('send_photo failed for %s; sending document',
+                         filename, exc_info=True)
+            sent.append(await context.bot.send_document(
+                chat_id=chat_id, document=BytesIO(data), filename=filename,
+                caption=caption or None))
+    except Exception:
+        logger.warning('Could not attach reference image %s', filename,
+                       exc_info=True)
+        return False
+    if followup:
+        for chunk in split_reply_chunks(followup):
+            try:
+                sent.append(await context.bot.send_message(
+                    chat_id=chat_id, text=chunk))
+            except Exception:
+                logger.debug('Could not send caption follow-up text',
+                             exc_info=True)
+    tracked = [m for m in sent if m is not None and hasattr(m, 'message_id')]
+    if tracked:
+        _track(context, update.effective_user.id, tracked)
+    return True
+
+
 @is_authorized
 async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = get_services(context)
@@ -838,6 +994,17 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             rag_grounded=bool(group and group.get('group_mode')
                               == 'all_except_admins'))
     await status.cleanup()
+    # Topic question with a saved reference image: send the image with
+    # the answer as its (behaviour-shortened) caption, screenshot-style.
+    if (outcome is not None and outcome.text
+            and not getattr(outcome, 'media', None)
+            and not getattr(outcome, 'pending_approvals', None)):
+        try:
+            if await _maybe_attach_reference_image(
+                    update, context, services, _text, outcome.text):
+                return
+        except Exception:
+            logger.debug('Reference image attach failed', exc_info=True)
     await _reply_outcome(update, context, outcome)
 
 

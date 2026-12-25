@@ -631,6 +631,78 @@ async def test_learning_asset_image_delivery_sends_photo_and_text(db):
     assert len(long_caption) <= 200 and long_caption.endswith('word')
 
 
+async def test_question_attaches_reference_image_with_behaviour_caption(db):
+    '''Screenshot style: "profit kya hai?" jaise sawal par topic-match
+    reference image AI jawab ke saath caption attach karke jati hai.
+    Caption behaviour se short rehta hai (emoji cap + char cap), lamba
+    jawab ka bacha hissa follow-up text me jata hai. Be-topic sawal par
+    kuch attach nahi hota.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    await db.put_document('common', 'spurs.png', b'png-spurs',
+                          source='learning', replace=True)
+    await db.collection('learning_assets').insert_one({
+        '_id': 'asset_ref_1', 'id': 'asset_ref_1', 'filename': 'spurs.png',
+        'kind': 'image', 'tag': 'Spurs Live daily profit',
+        'excerpt': 'DAILY 2% TO 5% PROFIT promotion poster',
+        'status': 'indexed'})
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    photos, texts = [], []
+
+    class Bot:
+        username = 'testbot'
+        id = 777
+
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
+            photos.append((chat_id, caption))
+
+        async def send_document(self, chat_id, document, filename=None,
+                                caption=None, **kwargs):
+            photos.append((chat_id, caption))
+
+        async def send_message(self, chat_id, text, **kwargs):
+            texts.append(text)
+
+    fake_ctx = SimpleNamespace(
+        bot=Bot(),
+        application=type('A', (), {'bot_data': {'services': services}})())
+
+    # "profit kya hai?" -> image + answer caption. Default behaviour
+    # emoji cap is 1, so only the first emoji survives in the caption.
+    upd = FakeUpdate('profit kya hai?', 42)
+    assert await handlers._maybe_attach_reference_image(
+        upd, fake_ctx, services, 'profit kya hai?',
+        '🏀 Daily 2% to 5% profit milta hai.\n\n🚀 Join karo') is True
+    assert len(photos) == 1
+    caption = photos[0][1]
+    assert caption.startswith('🏀 Daily 2% to 5% profit')
+    assert '🚀' not in caption
+    assert texts == []
+
+    # Bohot lamba jawab: caption short (<=700) + bacha text follow-up me.
+    photos.clear()
+    long_answer = 'Profit daily 2% se 5% tak hota hai. ' * 40
+    upd = FakeUpdate('profit kya hai?', 42)
+    assert await handlers._maybe_attach_reference_image(
+        upd, fake_ctx, services, 'profit kya hai?', long_answer) is True
+    assert len(photos) == 1
+    assert 0 < len(photos[0][1]) <= 700
+    assert texts and 'Profit daily' in texts[0]
+
+    # Be-topic sawal: koi image attach nahi.
+    photos.clear()
+    texts.clear()
+    upd = FakeUpdate('hello kaisi ho?', 42)
+    assert await handlers._maybe_attach_reference_image(
+        upd, fake_ctx, services, 'hello kaisi ho?',
+        'Mai theek hoon, tum batao') is False
+    assert photos == [] and texts == []
+
+
 async def test_rag_knowledge_files_are_never_delivered(db):
     '''Knowledge-base (RAG) files are never sent, listed or offered by the
     document commands or natural chat asks; only tagged company files are.'''

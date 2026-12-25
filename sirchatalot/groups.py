@@ -54,19 +54,37 @@ INT_KEYS = {
 
 LINK_RE = re.compile(
     r'(?:https?://|www\.)[^\s<>]+|(?:t\.me|telegram\.me)/[^\s<>]+|'
+    r'\b[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/[^\s<>]+|'
     r'\b[a-z0-9][a-z0-9.-]*\.(?:com|net|org|online|in|io|co|app|me|xyz|site|'
     r'info|biz|tech|dev|ai|ml|gg|tv|cc|ws|name|pro|mobi|store|shop|blog|'
     r'news|media|live|world|global|network|systems|solutions|services|'
     r'group|community|team|company|agency|studio|labs|digital|cloud|'
-    r'host|space|zone|center|hub|link|click|url|site|page|web|net|org)'
+    r'host|space|zone|center|hub|link|click|url|site|page|web|org|ly)'
     r'(?:/[^\s<>]*)?',
     re.IGNORECASE,
 )
 
+
+def _link_key(value) -> str:
+    '''Normalize a link/entry for comparison: drop scheme and www.'''
+    text = str(value or '').strip().casefold()
+    text = re.sub(r'^https?://', '', text)
+    text = re.sub(r'^www\.', '', text)
+    return text.rstrip('.,;:!?)\'"/')
+
+
+def _link_matches(entry_key: str, link_key: str) -> bool:
+    if not entry_key or not link_key:
+        return False
+    return link_key == entry_key or link_key.startswith(entry_key + '/')
+
+
 ABUSE_RE = re.compile(
     r'\b(fuck|fucking|fucker|bitch|bastard|asshole|dickhead|'
-    r'madarchod|madarchood|bhosdi|bhosdike|chutiya|chutiyapa|randi|'
-    r'harami|kamina|kamine|gandu|saala|sala|kutta|kutte)\b',
+    r'madarchod|madarchood|maderchod|bhosdi|bhosdike|bhosda|bhosde|'
+    r'bhenchod|behenchod|bhenchodo|behenchodo|chutiya|chutiye|chutiyon|'
+    r'chutiyapa|randi|harami|haramkhor|kamina|kamine|gandu|gand|'
+    r'saala|sala|kutta|kutte|lund|lavde|loda)\b',
     re.IGNORECASE,
 )
 
@@ -77,7 +95,8 @@ THREAT_RE = re.compile(
 )
 
 FRAUD_RE = re.compile(
-    r'\b(guaranteed? (?:return|returns|profit|profits|income|earning|earnings)|'
+    r'\b(scams?|frauds?|fraudster|scammer|ponzi(?: scheme)?|'
+    r'pyramid scheme|fake investment|guaranteed? (?:return|returns|profit|profits|income|earning|earnings)|'
     r'risk[ -]?free (?:return|profit|investment)|double your money|'
     r'100% (?:sure|guaranteed|profit|returns?)|no loss|'
     r'pakka (?:profit|return|paise|income)|guaranteed paisa|'
@@ -510,14 +529,14 @@ class GroupStore:
 
         links = [m.group(0).rstrip('.,;:!?)\'"]') for m in LINK_RE.finditer(text)]
         if links:
-            allowed = [str(x).casefold() for x in (allowed_links or [])]
-            blocked = [str(x).casefold() for x in (blocked_links or [])]
+            allowed = [_link_key(x) for x in (allowed_links or [])]
+            blocked = [_link_key(x) for x in (blocked_links or [])]
             bad = []
             for link in links:
-                low = link.casefold()
-                if any(domain and domain in low for domain in blocked):
+                low = _link_key(link)
+                if any(_link_matches(entry, low) for entry in blocked):
                     bad.append(link)
-                elif any(domain and domain in low for domain in allowed):
+                elif any(_link_matches(entry, low) for entry in allowed):
                     continue
                 elif not settings.get('links_allowed', True):
                     bad.append(link)

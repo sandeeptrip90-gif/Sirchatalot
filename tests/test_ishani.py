@@ -249,6 +249,32 @@ async def test_global_defaults_inherit_to_existing_groups(db):
     assert effective['link_removal'] is True
 
 
+async def test_global_defaults_save_all_fields_and_reload(db):
+    '''Every field shown in the Group defaults drawer saves and reloads
+    exactly (notes, toggles, flood numbers, blocked keywords).'''
+    groups = GroupStore(db)
+    payload = {
+        'group_mode': 'mentions', 'name': 'Acme',
+        'join_link': 'https://t.me/x', 'welcome_message': 'Welcome {name}',
+        'goodbye_message': 'Bye', 'notes': 'AI notes here',
+        'bot_muted': False, 'links_allowed': True, 'link_removal': True,
+        'abuse_removal': True, 'fraud_removal': True, 'bot_removal': True,
+        'flood_enabled': True, 'flood_limit': 8, 'flood_window_seconds': 10,
+        'blocked_keywords': ['spamword', 'crypto scam'],
+    }
+    saved = await groups.save_global_settings(payload)
+    for key, value in payload.items():
+        assert saved[key] == value, key
+    loaded = await groups.global_settings()
+    for key, value in payload.items():
+        assert loaded[key] == value, key
+    await groups.ensure_group(-200, 'Fresh')
+    effective = await groups.effective_settings(-200)
+    assert effective['notes'] == 'AI notes here'
+    assert effective['flood_enabled'] is True
+    assert effective['blocked_keywords'] == ['spamword', 'crypto scam']
+
+
 async def test_group_moderation_links_abuse_fraud_threat():
     settings = dict(DEFAULT_GROUP_SETTINGS, links_allowed=False)
     link = GroupStore.moderate('visit https://spam.example now', settings)
@@ -268,6 +294,23 @@ async def test_group_moderation_links_abuse_fraud_threat():
     # a media caption is moderated exactly like message text
     caption = GroupStore.moderate('you are a chutiya', settings)
     assert any(a['reason'] == 'abuse' for a in caption)
+    # Blocked-list matching is scheme-insensitive: a bare t.me link matches
+    # a blocked https:// entry even when links are generally allowed.
+    allowed_settings = dict(DEFAULT_GROUP_SETTINGS, links_allowed=True)
+    bare = GroupStore.moderate('join t.me/Rohsir now', allowed_settings,
+                                blocked_links=['https://t.me/Rohsir'])
+    assert any(a['reason'] == 'disallowed link' for a in bare)
+    # Shortener links are detected (bit.ly has an unlisted TLD + path).
+    short = GroupStore.moderate('free paisa https://bit.ly/abc123', settings)
+    assert any(a['reason'] == 'disallowed link' for a in short)
+    # Standalone scam/fraud words count as fraud claims.
+    assert any(a['reason'] == 'fraud claim'
+               for a in GroupStore.moderate('yeh scam hai', settings))
+    assert any(a['reason'] == 'fraud claim'
+               for a in GroupStore.moderate('yeh fraud hai bhai', settings))
+    # Common Hinglish abuse variants are caught too.
+    assert any(a['reason'] == 'abuse'
+               for a in GroupStore.moderate('bhenchod tu', settings))
 
 
 def _moderation_bot(deleted):
@@ -333,6 +376,33 @@ async def test_denied_user_group_message_still_moderated(db):
                         chat_type='supergroup')
     update.effective_chat.title = 'Test Group'
     await handlers.answer(update, ctx)
+    assert deleted == [(-1001, 1)]
+
+
+async def test_masked_text_link_entity_is_moderated(db):
+    '''A masked link (visible text differs from the target URL) must be
+    moderated by its hidden entity URL, not just its visible text.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    await groups.ensure_group(-1001, 'Test Group')
+    await groups.update_settings(-1001, {
+        'links_allowed': False, 'link_removal': True,
+        'abuse_removal': True, 'fraud_removal': True})
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    deleted = []
+    ctx = SimpleNamespace(
+        bot=_moderation_bot(deleted),
+        application=type('A', (), {'bot_data': {'services': services}})())
+    update = FakeUpdate('click here', 42, chat_id=-1001,
+                        chat_type='supergroup')
+    update.effective_chat.title = 'Test Group'
+    update.message.entities = [
+        SimpleNamespace(url='https://t.me/Rohsir', type='text_link')]
+    await handlers._group_message_allowed(update, ctx, services)
     assert deleted == [(-1001, 1)]
 
 

@@ -3842,19 +3842,20 @@ async function sendUserChat(id){
   state.userReplyTo=null;
   await renderUserChat(id);
 }
-function groupSettingsHtml(prefix,s){
+function groupSettingsHtml(prefix,s,defaults){
   s=s||{};
   const keys=['bot_muted','links_allowed','link_removal','abuse_removal','fraud_removal','bot_removal','flood_enabled'];
-  return `<div class="field"><label>Reply mode</label><select id="${prefix}mode"><option value="all" ${s.group_mode==='all'?'selected':''}>All messages</option><option value="all_except_admins" ${s.group_mode==='all_except_admins'?'selected':''}>Everyone except admins (RAG-grounded)</option><option value="mentions" ${s.group_mode==='mentions'?'selected':''}>Mentions / replies only</option></select><div class="hint" style="margin-top:4px">“Everyone except admins”: bot answers all members but never admins; replies are grounded in this group's knowledge (RAG).</div></div>
-  <div class="f2"><div class="field"><label>Business name</label><input id="${prefix}name" value="${esc(s.name||'')}"></div><div class="field"><label>Join link</label><input id="${prefix}join" value="${esc(s.join_link||'')}"></div></div>
-  <div class="field"><label>Welcome message</label><input id="${prefix}welcome" value="${esc(s.welcome_message||'')}"><div class="hint" style="margin-top:4px">Supports {name}, {group}, {bot}, {join_link}.</div></div>
-  <div class="field"><label>Goodbye message</label><input id="${prefix}goodbye" value="${esc(s.goodbye_message||'')}"></div>
-  <div class="field"><label>Notes for the AI</label><textarea id="${prefix}notes" rows="2">${esc(s.notes||'')}</textarea></div>
+  const custom=k=>defaults&&JSON.stringify(s[k]??null)!==JSON.stringify(defaults[k]??null)?' <span class="badge violet">custom</span>':'';
+  return `<div class="field"><label>Reply mode${custom('group_mode')}</label><select id="${prefix}mode"><option value="all" ${s.group_mode==='all'?'selected':''}>All messages</option><option value="all_except_admins" ${s.group_mode==='all_except_admins'?'selected':''}>Everyone except admins (RAG-grounded)</option><option value="mentions" ${s.group_mode==='mentions'?'selected':''}>Mentions / replies only</option></select><div class="hint" style="margin-top:4px">“Everyone except admins”: bot answers all members but never admins; replies are grounded in this group's knowledge (RAG).</div></div>
+  <div class="f2"><div class="field"><label>Business name${custom('name')}</label><input id="${prefix}name" value="${esc(s.name||'')}"></div><div class="field"><label>Join link${custom('join_link')}</label><input id="${prefix}join" value="${esc(s.join_link||'')}"></div></div>
+  <div class="field"><label>Welcome message${custom('welcome_message')}</label><input id="${prefix}welcome" value="${esc(s.welcome_message||'')}"><div class="hint" style="margin-top:4px">Supports {name}, {group}, {bot}, {join_link}.</div></div>
+  <div class="field"><label>Goodbye message${custom('goodbye_message')}</label><input id="${prefix}goodbye" value="${esc(s.goodbye_message||'')}"></div>
+  <div class="field"><label>Notes for the AI${custom('notes')}</label><textarea id="${prefix}notes" rows="2">${esc(s.notes||'')}</textarea></div>
   <div class="toggle-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:8px 0">
-    ${keys.map(k=>`<label class="check"><input type="checkbox" id="${prefix}${k}" ${s[k]?'checked':''}>${esc(k.replaceAll('_',' '))}</label>`).join('')}
+    ${keys.map(k=>`<label class="check"><input type="checkbox" id="${prefix}${k}" ${s[k]?'checked':''}>${esc(k.replaceAll('_',' '))}${custom(k)}</label>`).join('')}
   </div>
-  <div class="f2"><div class="field"><label>Flood limit</label><input id="${prefix}floodLimit" type="number" min="1" max="100" value="${esc(s.flood_limit??8)}"></div><div class="field"><label>Flood window (s)</label><input id="${prefix}floodWindow" type="number" min="1" max="300" value="${esc(s.flood_window_seconds??10)}"></div></div>
-  <div class="field"><label>Blocked keywords (one per line)</label><textarea id="${prefix}blockedKeywords" rows="2">${esc((s.blocked_keywords||[]).join('\n'))}</textarea></div>`;
+  <div class="f2"><div class="field"><label>Flood limit${custom('flood_limit')}</label><input id="${prefix}floodLimit" type="number" min="1" max="100" value="${esc(s.flood_limit??8)}"></div><div class="field"><label>Flood window (s)${custom('flood_window_seconds')}</label><input id="${prefix}floodWindow" type="number" min="1" max="300" value="${esc(s.flood_window_seconds??10)}"></div></div>
+  <div class="field"><label>Blocked keywords (one per line)${custom('blocked_keywords')}</label><textarea id="${prefix}blockedKeywords" rows="2">${esc((s.blocked_keywords||[]).join('\n'))}</textarea></div>`;
 }
 function readGroupSettings(prefix){
   const keys=['bot_muted','links_allowed','link_removal','abuse_removal','fraud_removal','bot_removal','flood_enabled'];
@@ -3874,7 +3875,7 @@ async function openGroup(id){
       <div class="dsec"><h3>${icon('i-shield')}Quick actions</h3>
         <div class="row"><button class="btn sm lime" data-act="group-verify" data-id="${esc(id)}">${icon('i-check')}Verify</button><button class="btn sm ${s.bot_muted?'':'danger'}" data-act="group-mute" data-id="${esc(id)}" data-muted="${s.bot_muted?'0':'1'}">${icon('i-mute')}${s.bot_muted?'Unmute bot':'Mute bot'}</button><span class="badge">${esc(s.group_mode||'mentions')}</span></div>
       </div>
-      <div class="dsec"><h3>${icon('i-sliders')}Reply & moderation</h3>${groupSettingsHtml('g_',s)}<button class="btn primary wide" data-act="group-save" data-id="${esc(id)}">${icon('i-check')}Save group settings</button></div>
+      <div class="dsec"><h3>${icon('i-sliders')}Reply & moderation</h3>${groupSettingsHtml('g_',s,d.defaults||state.defaults||{})}<div class="hint" style="margin-bottom:8px">Shown values = is group ki effective settings. <span class="badge violet">custom</span> badge matlab ye value Group defaults se alag is group ke liye set hai — edit karke Save dabao (toggles/text autosave bhi hote hain).</div><button class="btn primary wide" data-act="group-save" data-id="${esc(id)}">${icon('i-check')}Save & update group settings</button></div>
       <div class="dsec"><h3>${icon('i-user')}Owners</h3>
         <div class="list">${owners.length?owners.map(o=>`<div class="item"><span class="grow">${esc(o)}</span><button class="mini" data-act="group-owner-remove" data-id="${esc(id)}" data-owner="${esc(o)}">✕</button></div>`).join(''):'<div class="hint">No owners configured</div>'}</div>
         <div class="row" style="margin-top:7px"><input id="ownerAdd" placeholder="Owner Telegram ID" style="flex:1"><button class="btn sm" data-act="group-owner-add" data-id="${esc(id)}">Add</button></div>
@@ -3904,12 +3905,22 @@ async function openGroup(id){
     </div>`;
   }catch(e){$('#drawer').innerHTML=`<div class="drawer-head"><div class="grow"><b>Group</b></div><button class="icon-btn" data-act="drawer-close">${icon('i-x')}</button></div><div class="drawer-body"><div class="empty">${esc(e.message)}</div></div>`}
 }
-function openGroupDefaults(){
+async function openGroupDefaults(){
   state.openGroupId=null;
+  openDrawer(`<div class="drawer-body"><div class="loading">Loading saved defaults…</div></div>`);
+  try{
+    const gd=await api('/api/groups');
+    state.defaults=gd.defaults||{};
+  }catch(e){
+    openDrawer(`
+    <div class="drawer-head"><div class="ci" style="width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:rgba(139,92,246,.13);color:#c4b5fd">${icon('i-shield')}</div><div class="grow"><b>Group defaults</b><small>Inherited by every group unless overridden</small></div><button class="icon-btn" data-act="drawer-close">${icon('i-x')}</button></div>
+    <div class="drawer-body"><div class="empty">Saved defaults load nahi hue.<br><span class="hint">${esc(e.message)}</span><br><br><button class="btn sm" data-act="group-defaults">${icon('i-refresh')}Retry</button></div></div>`);
+    return;
+  }
   const s=state.defaults||{};
   openDrawer(`
   <div class="drawer-head"><div class="ci" style="width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:rgba(139,92,246,.13);color:#c4b5fd">${icon('i-shield')}</div><div class="grow"><b>Group defaults</b><small>Inherited by every group unless overridden</small></div><button class="icon-btn" data-act="drawer-close">${icon('i-x')}</button></div>
-  <div class="drawer-body"><div class="dsec">${groupSettingsHtml('gd_',s)}<button class="btn primary wide" data-act="group-defaults-save">${icon('i-check')}Save global defaults</button></div></div>`);
+  <div class="drawer-body"><div class="dsec"><div class="hint" style="margin-bottom:10px">Ye saari values is waqt saved hain — koi bhi field edit karke <b>Save &amp; update</b> dabao. Toggles, text, numbers aur keywords autosave bhi hote hain; save ke baad drawer fresh saved values ke saath refresh hoga.</div>${groupSettingsHtml('gd_',s)}<button class="btn primary wide" data-act="group-defaults-save">${icon('i-check')}Save & update global defaults</button></div></div>`);
 }
 /* ---------- Knowledge / RAG ---------- */
 let ragData=null,ragEdit=null,ragFilter='';
@@ -5671,7 +5682,16 @@ async function handleAction(act,el){
       const mid=($('#gmMsgId')?.value||'').trim();if(!/^\d+$/.test(mid))return toast('Enter a numeric message ID',true);
       await post('/api/groups/'+encodeURIComponent(el.dataset.id)+'/messages/'+encodeURIComponent(mid),{action:el.dataset.mact});toast('Done: '+el.dataset.mact);return;
     }
-    case 'group-defaults-save':await post('/api/groups',{global:true,settings:readGroupSettings('gd_')});const gd=await api('/api/groups');state.defaults=gd.defaults||{};toast('Global defaults saved');return closeDrawer();
+    case 'group-defaults-save':{
+      el.disabled=true;const old=el.innerHTML;el.innerHTML='Updating…';
+      try{
+        const saved=await post('/api/groups',{global:true,settings:readGroupSettings('gd_')});
+        state.defaults=saved.global_defaults||state.defaults||{};
+        toast('Global defaults updated');
+        await openGroupDefaults();
+      }catch(e){toast(e.message||'Save failed',true);el.disabled=false;el.innerHTML=old;}
+      return;
+    }
     case 'chat-send':case 'chat-undo':case 'chat-retry':case 'chat-clear':case 'chat-suggest':case 'chat-jump':return chatAction(act,el);
     case 'chat-attach':$('#chatFile')?.click();return;
     case 'chat-attach-clear':state.chatAttach=null;renderAttachBar();return;

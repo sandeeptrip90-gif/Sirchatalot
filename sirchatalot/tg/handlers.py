@@ -825,8 +825,9 @@ async def _group_message_allowed(update, context, services) -> bool:
             except Exception:
                 logger.debug('Could not log flood moderation', exc_info=True)
             return False
-    # Moderation covers both the message text and URLs hidden in inline
-    # buttons (legacy builds used inline-button links as a moderation bypass).
+    # Moderation covers the message text/caption, URLs hidden in inline
+    # buttons, and masked text_link entities (visible text can differ from
+    # the target URL) — all classic moderation bypasses.
     button_urls = []
     markup = getattr(message, 'reply_markup', None)
     for row in getattr(markup, 'inline_keyboard', None) or []:
@@ -834,8 +835,15 @@ async def _group_message_allowed(update, context, services) -> bool:
             url = getattr(button, 'url', None)
             if url:
                 button_urls.append(url)
+    entity_urls = []
+    for entities in (getattr(message, 'entities', None),
+                     getattr(message, 'caption_entities', None)):
+        for entity in entities or []:
+            url = getattr(entity, 'url', None)
+            if url:
+                entity_urls.append(url)
     moderation_text = '\n'.join(
-        [message.text or message.caption or ''] + button_urls)
+        [message.text or message.caption or ''] + button_urls + entity_urls)
     actions = GroupStore.moderate(
         moderation_text, settings, is_admin=is_admin,
         sender_is_bot=bool(sender and sender.is_bot), is_self=False,

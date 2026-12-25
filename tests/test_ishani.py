@@ -453,6 +453,54 @@ async def test_anonymous_admin_message_is_never_moderated(db):
     assert deleted == [(-1001, 1)]
 
 
+async def test_learning_asset_delivered_on_tag_request(db):
+    '''When a user asks for a tagged company file in chat, the bot sends
+    the actual stored file; unrelated chat text does not trigger it.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg import handlers
+
+    center, persona, groups, cfg = make_center(db)
+    await db.put_document('common', 'btc-guide.pdf', b'%PDF-btc-guide',
+                          source='learning', replace=True)
+    await db.collection('learning_assets').insert_one({
+        '_id': 'asset_1', 'id': 'asset_1', 'filename': 'btc-guide.pdf',
+        'kind': 'pdf', 'tag': 'BTC platform', 'status': 'stored'})
+    services = Services(cfg=cfg, db=db, registry=None, chat=None,
+                        persona=persona, groups=groups, commands=center)
+    sent = []
+
+    class Bot:
+        username = 'testbot'
+        id = 777
+
+        async def send_document(self, chat_id, document, filename=None,
+                                caption=None, **kwargs):
+            sent.append((chat_id, filename))
+
+    fake_ctx = SimpleNamespace(
+        bot=Bot(),
+        application=type('A', (), {'bot_data': {'services': services}})())
+
+    miss = FakeUpdate('hello, kaisi ho?', 42)
+    assert await handlers._maybe_deliver_learning_asset(
+        miss, fake_ctx, services, miss.message.text) is False
+    assert sent == []
+
+    hit = FakeUpdate('BTC platform ki file bhej do', 42)
+    assert await handlers._maybe_deliver_learning_asset(
+        hit, fake_ctx, services, hit.message.text) is True
+    assert sent == [(-5, 'btc-guide.pdf')]
+
+    # /pdf <tag> command path resolves the same asset.
+    cmd_ctx = ctx(42, chat_id=-5, args=['BTC'])
+    cmd_ctx.bot = Bot()
+    result = await center._send_configured_document(cmd_ctx)
+    assert result.ok is True
+    assert result.data['filename'] == 'btc-guide.pdf'
+    assert sent[-1] == (-5, 'btc-guide.pdf')
+
+
 async def test_masked_text_link_entity_is_moderated(db):
     '''A masked link (visible text differs from the target URL) must be
     moderated by its hidden entity URL, not just its visible text.'''

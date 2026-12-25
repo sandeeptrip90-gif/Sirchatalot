@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from functools import wraps
+from io import BytesIO
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
@@ -590,6 +591,60 @@ async def style_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 # ---- messages ----
 
+_ASSET_INTENT_WORDS = (
+    'file', 'pdf', 'document', 'doc', 'bhej', 'bhejo', 'send', 'share',
+    'chahiye', 'provide', 'de do', 'dedo', 'forward karo')
+
+
+async def _maybe_deliver_learning_asset(update, context, services,
+                                        text: str) -> bool:
+    '''Company learning assets (uploaded with a tag) are delivered as the
+    actual file when a user asks for them by filename/tag in chat.
+    Returns True when a file was sent (caller skips the AI reply).'''
+    try:
+        db = services.db
+        assets = [doc async for doc in
+                  db.collection('learning_assets').find({})
+                  .sort('created_at', -1).limit(100)]
+    except Exception:
+        logger.debug('Could not list learning assets for delivery',
+                     exc_info=True)
+        return False
+    if not assets:
+        return False
+    low = re.sub(r'\s+', ' ', str(text or '').casefold()).strip()
+    if not low:
+        return False
+    intent = any(word in low for word in _ASSET_INTENT_WORDS)
+    for doc in assets:
+        filename = str(doc.get('filename') or '')
+        if not filename:
+            continue
+        stem = filename.rsplit('.', 1)[0].casefold().strip()
+        tag = str(doc.get('tag') or '').casefold().strip()
+        hit = bool(stem and stem in low) or bool(tag and tag in low)
+        if not hit and intent and tag:
+            words = [w for w in re.findall(r'[a-z0-9]+', tag) if len(w) > 2]
+            hit = bool(words) and all(word in low for word in words)
+        if not hit:
+            continue
+        from sirchatalot.db import COMMON_USER
+        data = await db.get_document(COMMON_USER, filename)
+        if not data:
+            continue
+        try:
+            await context.bot.send_document(
+                chat_id=update.effective_chat.id,
+                document=BytesIO(data), filename=filename,
+                caption=(str(doc.get('tag') or filename))[:200] or None)
+            return True
+        except Exception:
+            logger.warning('Could not deliver learning asset %s', filename,
+                           exc_info=True)
+            return False
+    return False
+
+
 @is_authorized
 async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = get_services(context)
@@ -649,6 +704,10 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.debug('Lead dm_nudged flag failed', exc_info=True)
     _em = _effective_message(update)
     if _em is None:
+        return
+    _text = _em.text or _em.caption or ''
+    if _text and await _maybe_deliver_learning_asset(
+            update, context, services, _text):
         return
     status = StatusReporter(update)
     async with typing_action(context, update.effective_chat.id):

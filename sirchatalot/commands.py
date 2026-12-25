@@ -603,20 +603,51 @@ class CommandCenter:
             'config', {}).get('default_file') or '')
         requested = (ctx.args[0] if ctx.args else default_file).strip()
         owner = str(ctx.actor_id)
+
+        async def _asset_filename_by_tag(wanted: str) -> str | None:
+            '''Learning-asset lookup by tag/filename (company files).'''
+            if not wanted:
+                return None
+            wanted_low = wanted.casefold()
+            assets = [d async for d in
+                      self.db.collection('learning_assets').find({})
+                      .sort('created_at', -1).limit(100)]
+            asset = next(
+                (a for a in assets
+                 if wanted_low in str(a.get('tag') or '').casefold()
+                 or str(a.get('tag') or '').casefold() in wanted_low
+                 or wanted_low in str(a.get('filename') or '').casefold()),
+                None)
+            return str(asset['filename']) if asset and asset.get('filename') else None
+
         files = await self._document_list(owner)
         if not files:
             files = await self._document_list('common')
             owner = 'common'
         if not files:
+            asset_name = await _asset_filename_by_tag(requested)
+            if asset_name:
+                sent = await self._send_document(ctx, 'common', asset_name)
+                if sent:
+                    return CommandResult(
+                        True, f'Sent {asset_name}.',
+                        data={'owner': 'common', 'filename': asset_name})
             return CommandResult(False, 'No document is available yet.')
         filename = requested
         if filename:
             match = next((f for f in files if f.casefold() == filename.casefold()), None)
             if match is None:
-                return CommandResult(
-                    False, f'Document not found: {filename}\nAvailable: '
-                           + ', '.join(files[:20]))
-            filename = match
+                # Tag lookup: /pdf <topic> sends the tagged company asset.
+                asset_name = await _asset_filename_by_tag(filename)
+                if asset_name:
+                    filename = asset_name
+                    owner = 'common'
+                else:
+                    return CommandResult(
+                        False, f'Document not found: {filename}\nAvailable: '
+                               + ', '.join(files[:20]))
+            else:
+                filename = match
         else:
             filename = files[0]
         sent = await self._send_document(ctx, owner, filename)

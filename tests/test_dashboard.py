@@ -1051,6 +1051,64 @@ async def test_learning_assets_pdf_image_and_delete(client, dashboard,
     assert all(f['filename'] != 'policy.pdf' for f in rag['files'])
 
 
+async def test_learning_asset_scanned_pdf_ocr_and_store_anyway(client, dashboard,
+                                                               monkeypatch):
+    '''Image-only (scanned) PDFs: vision OCR indexes their text when a
+    vision model exists; without one the file is still stored for
+    delivery instead of failing the upload.'''
+    import base64
+    from types import SimpleNamespace
+
+    import fitz
+
+    server, db, _ = dashboard
+    doc = fitz.open()
+    page = doc.new_page()
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 32, 32))
+    pix.set_rect(pix.irect, (255, 0, 0))
+    page.insert_image(page.rect, pixmap=pix)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    services = server._services()
+
+    async def _spec_vision(user_id):
+        return SimpleNamespace(vision=True, name='fake-vision')
+
+    async def _spec_plain(user_id):
+        return SimpleNamespace(vision=False, name='fake-plain')
+
+    async def _engine(user_id):
+        return object()
+
+    async def _complete(user_id, messages, primary=None, max_tokens=0,
+                        temperature=0):
+        return (text_result('TEXT: Quarterly sales report page one.'),
+                SimpleNamespace(vision=True, name='fake-vision'))
+
+    monkeypatch.setattr(services.registry, 'spec_for_user', _spec_vision)
+    monkeypatch.setattr(services.registry, 'engine_for_user', _engine)
+    monkeypatch.setattr(services.registry, 'complete', _complete)
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'report.pdf', 'tag': 'Quarterly sales',
+        'data': base64.b64encode(pdf_bytes).decode(),
+        'content_type': 'application/pdf'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['status'] == 'indexed'
+    assert 'Quarterly sales report page one.' in data['preview']
+
+    # Without a vision model the upload still succeeds as 'stored'.
+    monkeypatch.setattr(services.registry, 'spec_for_user', _spec_plain)
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'scan-only.pdf', 'tag': 'Scanned docs',
+        'data': base64.b64encode(pdf_bytes).decode(),
+        'content_type': 'application/pdf'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['status'] == 'stored'
+    _, listing = await jget(client, '/api/learning/assets', headers=headers())
+    assert {a['filename'] for a in listing['assets']} >= {
+        'report.pdf', 'scan-only.pdf'}
+
+
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(
         client, dashboard, monkeypatch):
     server, db, _ = dashboard

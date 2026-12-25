@@ -7698,6 +7698,71 @@ class DashboardServer:
             'created_at': _json_safe(doc.get('created_at')),
         }
 
+    async def _vision_ocr_text(self, services, image_b64: str) -> str:
+        '''OCR/describe one image with the current vision model.'''
+        engine = await services.registry.engine_for_user(ADMIN_CHAT_USER_ID)
+        messages = [
+            {'role': 'system',
+             'content': 'Extract learning material from this image. '
+                        'First transcribe ALL visible text verbatim '
+                        '(OCR) under a TEXT: heading. Then under '
+                        'DESCRIPTION: briefly describe anything else '
+                        'useful for future answers (diagrams, tables, '
+                        'products, layout). Do not guess identities.'},
+            {'role': 'user',
+             'content': [
+                 {'type': 'text',
+                  'text': 'Extract the text and describe this image '
+                          'for future learning.'},
+                 {'type': 'image_url',
+                  'image_url': {
+                      'url': f'data:image/jpeg;base64,{image_b64}'}}]},
+        ]
+        result, _spec = await services.registry.complete(
+            ADMIN_CHAT_USER_ID, messages, primary=engine,
+            max_tokens=2048, temperature=0.2)
+        content = result.message.get('content') or ''
+        if isinstance(content, list):
+            content = ''.join(
+                str(part.get('text') or '') if isinstance(part, dict)
+                else str(part) for part in content)
+        return str(content).strip()
+
+    async def _pdf_ocr_text(self, services, data: bytes) -> str:
+        '''OCR fallback for scanned/image-only PDFs: render up to 8 pages
+        and read them with the vision model. Returns '' when vision is
+        unavailable or nothing could be read (caller stores the file
+        anyway so it can still be delivered to users on request).'''
+        try:
+            spec = await services.registry.spec_for_user(ADMIN_CHAT_USER_ID)
+            if not spec.vision:
+                return ''
+            import fitz
+            doc = fitz.open(stream=data, filetype='pdf')
+        except Exception:
+            return ''
+        parts = []
+        try:
+            from sirchatalot.tg.utils import resize_image_b64
+            for page in list(doc)[:8]:
+                try:
+                    pix = page.get_pixmap(dpi=150)
+                    image_b64 = await resize_image_b64(
+                        pix.tobytes('png'), self.cfg.chat.image_size)
+                except Exception:
+                    continue
+                if not image_b64:
+                    continue
+                try:
+                    text = await self._vision_ocr_text(services, image_b64)
+                except Exception:
+                    text = ''
+                if text:
+                    parts.append(text)
+        finally:
+            doc.close()
+        return '\n\n'.join(parts).strip()
+
     async def learning_assets(self, request):
         '''List/upload learning assets. PDFs and documents contribute their
         extracted text; images are OCR-read with the current vision model.
@@ -7754,39 +7819,12 @@ class DashboardServer:
                     'Could not read this image. Upload a valid JPG, PNG, '
                     'WebP or GIF photo.')
             try:
-                engine = await services.registry.engine_for_user(
-                    ADMIN_CHAT_USER_ID)
-                messages = [
-                    {'role': 'system',
-                     'content': 'Extract learning material from this image. '
-                                'First transcribe ALL visible text verbatim '
-                                '(OCR) under a TEXT: heading. Then under '
-                                'DESCRIPTION: briefly describe anything else '
-                                'useful for future answers (diagrams, tables, '
-                                'products, layout). Do not guess identities.'},
-                    {'role': 'user',
-                     'content': [
-                         {'type': 'text',
-                          'text': 'Extract the text and describe this image '
-                                  'for future learning.'},
-                         {'type': 'image_url',
-                          'image_url': {
-                              'url': f'data:image/jpeg;base64,{image_b64}'}}]},
-                ]
-                result, _spec = await services.registry.complete(
-                    ADMIN_CHAT_USER_ID, messages, primary=engine,
-                    max_tokens=2048, temperature=0.2)
+                text = await self._vision_ocr_text(services, image_b64)
             except Exception:
                 logger.warning('Learning image OCR failed', exc_info=True)
                 return self._fail(
                     'The current model could not read this image. '
                     'Check the model endpoint and try again.', 502)
-            content = result.message.get('content') or ''
-            if isinstance(content, list):
-                content = ''.join(
-                    str(part.get('text') or '') if isinstance(part, dict)
-                    else str(part) for part in content)
-            text = str(content).strip()
             if not text:
                 return self._fail(
                     'No text could be extracted from this image.', 502)
@@ -7797,19 +7835,31 @@ class DashboardServer:
                             if is_pdf and ext != 'pdf' else filename)
             extracted = await services.files_proc.convert_bytes_to_text(
                 data, extract_name)
-            if not extracted or not str(extracted).strip():
-                return self._fail('Could not extract text from that document')
-            text = str(extracted)
-        indexed_text = text
+            text = str(extracted).strip() if extracted else ''
+            # Scanned/image-only PDFs have no embedded text: OCR the
+            # rendered pages with the vision model when one is available.
+            if is_pdf and len(text) < 100:
+                ocr_text = await self._pdf_ocr_text(services, data)
+                if ocr_text:
+                    text = f'{text}\n\n{ocr_text}'.strip() if text else ocr_text
+        # The file itself is the asset (delivered to users on request), so
+        # a document with no extractable text is still stored — it just
+        # carries a 'stored' status instead of 'indexed'.
         if tag:
-            indexed_text = f'Topic: {tag}\nFilename: {filename}\n\n{text}'
+            indexed_text = (f'Topic: {tag}\nFilename: {filename}\n\n{text}'
+                            if text else f'Topic: {tag}\nFilename: {filename}')
+        elif text:
+            indexed_text = text
+        else:
+            indexed_text = f'Filename: {filename}'
         try:
             await self.db.put_document(
                 COMMON_USER, filename, data,
                 content_type=content_type or None, source='learning',
                 replace=True)
-            if not await services.files_rag.process_text(
-                    indexed_text, user_id=COMMON_USER, filename=filename):
+            indexed_ok = await services.files_rag.process_text(
+                indexed_text, user_id=COMMON_USER, filename=filename)
+            if text and not indexed_ok:
                 return self._fail('Could not index that asset')
             await self.db.upsert_file(
                 COMMON_USER, filename, indexed_text[:300], True)
@@ -7819,7 +7869,7 @@ class DashboardServer:
         doc = {'_id': asset_id, 'id': asset_id, 'filename': filename,
                'kind': kind, 'tag': tag, 'content_type': content_type,
                'size': len(data), 'chars': len(indexed_text),
-               'status': 'indexed',
+               'status': 'indexed' if text else 'stored',
                'created_at': datetime.now(timezone.utc)}
         await col.insert_one(doc)
         return self._ok(asset=self._asset_view(doc),

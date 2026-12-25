@@ -435,17 +435,40 @@ class CommandCenter:
     def _services(self):
         return self.services
 
+    async def _asset_caption(self, filename: str) -> str:
+        '''Short caption for a company file: admin caption (control) >
+        RAG text first line > tag. Never the raw OCR excerpt.'''
+        doc = await self.db.collection('learning_assets').find_one(
+            {'filename': filename})
+        if not doc:
+            return ''
+        from sirchatalot.tg.handlers import _asset_caption
+        return _asset_caption(doc, filename)
+
     async def _send_document(self, ctx: CommandContext, owner: str,
-                             filename: str) -> bool:
+                             filename: str, caption: str = '') -> bool:
         if ctx.bot is None or not ctx.chat_id:
             return False
         data = await self.db.get_document(owner, filename)
         if data is None:
             return False
+        ext = filename.rsplit('.', 1)[-1].casefold() if '.' in filename else ''
+        is_image = ext in ('png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp',
+                           'tiff', 'tif', 'heic', 'heif', 'avif', 'ico', 'svg')
         try:
+            if is_image:
+                try:
+                    await ctx.bot.send_photo(chat_id=ctx.chat_id,
+                                             photo=BytesIO(data),
+                                             caption=caption or None)
+                    return True
+                except Exception:
+                    logger.debug('send_photo failed for %s; sending document',
+                                 filename, exc_info=True)
             await ctx.bot.send_document(chat_id=ctx.chat_id,
                                         document=BytesIO(data),
-                                        filename=filename)
+                                        filename=filename,
+                                        caption=caption or None)
             return True
         except Exception:
             logger.warning('Could not send document %s', filename, exc_info=True)
@@ -645,7 +668,9 @@ class CommandCenter:
                 filename = match
         else:
             filename = files[0]
-        sent = await self._send_document(ctx, owner, filename)
+        sent = await self._send_document(
+            ctx, owner, filename,
+            caption=await self._asset_caption(filename))
         if sent:
             return CommandResult(True, f'Sent {filename}.',
                                  data={'owner': owner, 'filename': filename})

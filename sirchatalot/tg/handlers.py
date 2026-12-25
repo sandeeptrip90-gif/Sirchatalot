@@ -613,23 +613,58 @@ _ASSET_KIND_EXTS = {
 }
 
 
-def _asset_text_parts(best: dict, filename: str) -> tuple[str, str]:
-    '''Caption and follow-up text for a delivered company file: the tag
-    plus the saved text excerpt, so media arrives with its context (text +
-    image/file combination).'''
-    tag = str(best.get('tag') or '').strip() or filename
-    excerpt = ' '.join(str(best.get('excerpt') or '').split()).strip()
-    caption = tag
-    followup = ''
-    if excerpt:
-        room = 1000 - len(caption)
-        if room > 80:
-            caption = (caption + '\n' + excerpt)[:1000]
-            if len(excerpt) > room:
-                followup = excerpt[room:].strip()
-        else:
-            followup = excerpt
-    return caption[:1024], followup[:4000]
+def _clean_asset_caption(value: str, limit: int = 200) -> str:
+    '''One short caption line: whitespace collapsed, OCR labels stripped,
+    cut at a word boundary so raw OCR dumps never reach the user.'''
+    text = ' '.join(str(value or '').split()).strip()
+    text = re.sub(r'^(TEXT|DESCRIPTION|CAPTION)\s*:\s*', '', text,
+                  flags=re.IGNORECASE)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(' ', 1)[0].rstrip()
+    return cut or text[:limit]
+
+
+def _caption_from_rag(value: str, limit: int = 160) -> str:
+    '''Short caption derived from the file's RAG text: the TEXT section
+    when present (OCR output), labels stripped, first sentence/line only,
+    cut at a word boundary. Never a raw TEXT:/DESCRIPTION: dump.'''
+    text = ' '.join(str(value or '').split()).strip()
+    if not text:
+        return ''
+    match = re.search(r'\bTEXT:\s*(.*?)(?=\b(?:DESCRIPTION|CAPTION):|$)',
+                      text, flags=re.IGNORECASE | re.DOTALL)
+    if match:
+        text = match.group(1).strip()
+    text = re.sub(r'\b(TEXT|DESCRIPTION|CAPTION):\s*', '', text,
+                  flags=re.IGNORECASE).strip()
+    if not text:
+        return ''
+    sentence = re.split(r'(?<=[.!?])\s+', text)[0].strip()
+    candidate = sentence if len(sentence) >= 40 else text
+    if len(candidate) <= limit:
+        return candidate
+    return candidate[:limit].rsplit(' ', 1)[0].rstrip() or candidate[:limit]
+
+
+def _asset_caption(best: dict, filename: str) -> str:
+    '''Caption for a delivered company file, in priority order:
+    1. control — admin caption (dashboard caption box / ✎ edit);
+    2. RAG — first short line of the file's indexed text;
+    3. tag; 4. filename. PDFs are never OCR'd, so for stored-only PDFs
+    the caption is admin caption or tag.'''
+    cleaned = _clean_asset_caption(str(best.get('caption') or ''))
+    if cleaned:
+        return cleaned
+    rag_caption = _caption_from_rag(str(best.get('excerpt') or ''))
+    if rag_caption:
+        return rag_caption
+    tag = _clean_asset_caption(str(best.get('tag') or ''))
+    if tag:
+        return tag
+    stem = filename.rsplit('.', 1)[0] if '.' in filename else filename
+    return _clean_asset_caption(stem.replace('_', ' ').replace('-', ' ')) \
+        or filename
 
 
 async def _maybe_deliver_learning_asset(update, context, services,
@@ -699,7 +734,7 @@ async def _maybe_deliver_learning_asset(update, context, services,
     data = await db.get_document(COMMON_USER, filename)
     if not data:
         return False
-    caption, followup = _asset_text_parts(best, filename)
+    caption = _asset_caption(best, filename)
     ext = filename.rsplit('.', 1)[-1].casefold() if '.' in filename else ''
     is_image = (str(best.get('kind') or '').casefold() == 'image'
                 or ext in _ASSET_KIND_EXTS['image'])
@@ -726,14 +761,6 @@ async def _maybe_deliver_learning_asset(update, context, services,
         logger.warning('Could not deliver learning asset %s', filename,
                        exc_info=True)
         return False
-    if followup:
-        # Text + media combination: the rest of the excerpt follows so the
-        # user understands what the file actually says.
-        try:
-            await context.bot.send_message(chat_id=chat_id, text=followup)
-        except Exception:
-            logger.debug('Could not send asset context text for %s',
-                         filename, exc_info=True)
     return True
 
 

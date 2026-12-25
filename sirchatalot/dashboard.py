@@ -7714,6 +7714,8 @@ class DashboardServer:
             'filename': doc.get('filename') or '',
             'kind': doc.get('kind') or '',
             'tag': doc.get('tag') or '',
+            'caption': doc.get('caption') or '',
+            'excerpt': doc.get('excerpt') or '',
             'storage': doc.get('storage') or '',
             'content_type': doc.get('content_type') or '',
             'size': doc.get('size') or 0,
@@ -7721,6 +7723,20 @@ class DashboardServer:
             'status': doc.get('status') or '',
             'created_at': _json_safe(doc.get('created_at')),
         }
+
+    @staticmethod
+    def _clean_excerpt(text: str, limit: int = 300) -> str:
+        '''Short preview text with OCR labels (TEXT:/DESCRIPTION:) removed.
+        Used only for the dashboard list preview — never sent to users.'''
+        cleaned = ' '.join(str(text or '').split()).strip()
+        cleaned = re.sub(r'\b(TEXT|DESCRIPTION|CAPTION):\s*', '',
+                         cleaned, flags=re.IGNORECASE).strip()
+        if len(cleaned) > limit:
+            cut = cleaned[:limit]
+            dot = cut.rfind('. ')
+            cleaned = (cut[:dot + 1] if dot > limit // 2
+                       else cut.rsplit(' ', 1)[0].rstrip())
+        return cleaned
 
     async def _vision_ocr_text(self, services, image_b64: str) -> str:
         '''OCR/describe one image with the current vision model.'''
@@ -7752,47 +7768,13 @@ class DashboardServer:
                 else str(part) for part in content)
         return str(content).strip()
 
-    async def _pdf_ocr_text(self, services, data: bytes) -> str:
-        '''OCR fallback for scanned/image-only PDFs: render up to 8 pages
-        and read them with the vision model. Returns '' when vision is
-        unavailable or nothing could be read (caller stores the file
-        anyway so it can still be delivered to users on request).'''
-        try:
-            spec = await services.registry.spec_for_user(ADMIN_CHAT_USER_ID)
-            if not spec.vision:
-                return ''
-            import fitz
-            doc = fitz.open(stream=data, filetype='pdf')
-        except Exception:
-            return ''
-        parts = []
-        try:
-            from sirchatalot.tg.utils import resize_image_b64
-            for page in list(doc)[:8]:
-                try:
-                    pix = page.get_pixmap(dpi=150)
-                    image_b64 = await resize_image_b64(
-                        pix.tobytes('png'), self.cfg.chat.image_size)
-                except Exception:
-                    continue
-                if not image_b64:
-                    continue
-                try:
-                    text = await self._vision_ocr_text(services, image_b64)
-                except Exception:
-                    text = ''
-                if text:
-                    parts.append(text)
-        finally:
-            doc.close()
-        return '\n\n'.join(parts).strip()
-
     async def learning_assets(self, request):
         '''Company file library: every uploaded file is stored with its
         tag (in Filebase/S3 when media storage is configured, else the
         MongoDB fallback) and delivered back to users on request. Text
-        that can be extracted (PDF/document text, image/PDF OCR) is also
-        indexed into the shared knowledge base.'''
+        that can be extracted (embedded PDF/document text, image OCR) is
+        also indexed into the shared knowledge base. PDFs are never
+        OCR'd — scanned PDFs without embedded text are stored only.'''
         col = self.db.collection('learning_assets')
         if request.method == 'GET':
             docs = [self._asset_view(doc) async for doc in
@@ -7807,6 +7789,10 @@ class DashboardServer:
         tag = str(body.get('tag') or '').strip()[:200]
         if not tag:
             return self._fail('Tag is required — har file tag ke saath save hoti hai')
+        # Optional admin caption: the exact short line users see with the
+        # file. Blank = RAG text first line or tag is used instead.
+        admin_caption = ' '.join(
+            str(body.get('caption') or '').split()).strip()[:200]
         raw_data = str(body['data'])
         content_type = (str(body.get('content_type') or '').strip().lower()
                         or self._data_url_content_type(raw_data)
@@ -7867,12 +7853,9 @@ class DashboardServer:
                 except Exception:
                     extracted = ''
                 text = str(extracted).strip() if extracted else ''
-            # Scanned/image-only PDFs have no embedded text: OCR the
-            # rendered pages with the vision model when one is available.
-            if is_pdf and len(text) < 100:
-                ocr_text = await self._pdf_ocr_text(services, data)
-                if ocr_text:
-                    text = f'{text}\n\n{ocr_text}'.strip() if text else ocr_text
+            # PDFs are NEVER OCR'd: only embedded text is extracted.
+            # Scanned/image-only PDFs have no embedded text and are
+            # stored as-is (status 'stored') for delivery.
         # The file itself is the asset (delivered to users on request), so
         # a document with no extractable text is still stored — it just
         # carries a 'stored' status instead of 'indexed'.
@@ -7900,12 +7883,12 @@ class DashboardServer:
         except RuntimeError as exc:
             return self._fail(str(exc))
         asset_id = 'asset_' + secrets.token_hex(6)
-        summary = ' '.join(text.split()).strip()
         doc = {'_id': asset_id, 'id': asset_id, 'filename': filename,
-               'kind': kind, 'tag': tag, 'storage': storage_kind,
+               'kind': kind, 'tag': tag, 'caption': admin_caption,
+               'storage': storage_kind,
                'content_type': content_type,
                'size': len(data), 'chars': len(indexed_text),
-               'excerpt': summary[:600],
+               'excerpt': self._clean_excerpt(text),
                'status': 'indexed' if text else 'stored',
                'created_at': datetime.now(timezone.utc)}
         # Re-uploading the same filename replaces the old library entry.
@@ -7935,6 +7918,22 @@ class DashboardServer:
             await self.db.delete_document(COMMON_USER, filename)
         await col.delete_one({'_id': doc.get('_id')})
         return self._ok(deleted=True)
+
+    async def learning_asset_caption(self, request):
+        '''Set/clear the admin caption shown with this file in chat.
+        Empty caption clears it (RAG first line or tag is used instead).'''
+        asset_id = request.match_info['id']
+        col = self.db.collection('learning_assets')
+        doc = (await col.find_one({'id': asset_id})
+               or await col.find_one({'_id': asset_id}))
+        if not doc:
+            return self._fail('Learning asset not found', 404)
+        body = await self._json(request)
+        caption = ' '.join(str(body.get('caption') or '').split()).strip()[:200]
+        await col.update_one({'_id': doc.get('_id')},
+                             {'$set': {'caption': caption}})
+        doc['caption'] = caption
+        return self._ok(asset=self._asset_view(doc))
 
     # ---- training examples (reviewed Q/A pairs) ----
 
@@ -8845,6 +8844,7 @@ class DashboardServer:
             ('GET', '/api/learning/assets', self.learning_assets),
             ('POST', '/api/learning/assets', self.learning_assets),
             ('DELETE', '/api/learning/assets/{id}', self.learning_asset_delete),
+            ('POST', '/api/learning/assets/{id}/caption', self.learning_asset_caption),
             ('GET', '/api/training/examples', self.training_examples),
             ('POST', '/api/training/examples', self.training_examples),
             ('POST', '/api/training/examples/{id}/status', self.training_example_status),

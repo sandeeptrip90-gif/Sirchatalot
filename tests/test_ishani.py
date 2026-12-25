@@ -560,8 +560,9 @@ async def test_learning_asset_natural_ask_delivery(db):
 
 
 async def test_learning_asset_image_delivery_sends_photo_and_text(db):
-    '''Image asks deliver the saved image as a photo with tag + excerpt
-    caption and the remaining excerpt as text (text + image combo).'''
+    '''Image asks deliver the saved image as a photo with ONE short
+    caption (control: admin caption > RAG first line > tag) and no OCR
+    dump or follow-up text — the long excerpt stays in the knowledge base.'''
     from types import SimpleNamespace
 
     from sirchatalot.tg import handlers
@@ -572,8 +573,9 @@ async def test_learning_asset_image_delivery_sends_photo_and_text(db):
     await db.collection('learning_assets').insert_one({
         '_id': 'asset_img_1', 'id': 'asset_img_1', 'filename': 'shop.jpg',
         'kind': 'image', 'tag': 'Shop photo',
-        'excerpt': 'Shop front hoarding: open 9am to 9pm. ' + ('x' * 1100),
-        'status': 'stored'})
+        'excerpt': 'TEXT: SAN ANTONIO SPURS 2026-2027 LIVE BROADCAST '
+                   'DESCRIPTION: ' + ('x' * 1100),
+        'status': 'indexed'})
     services = Services(cfg=cfg, db=db, registry=None, chat=None,
                         persona=persona, groups=groups, commands=center)
     photos, texts, docs = [], [], []
@@ -587,7 +589,7 @@ async def test_learning_asset_image_delivery_sends_photo_and_text(db):
 
         async def send_document(self, chat_id, document, filename=None,
                                 caption=None, **kwargs):
-            docs.append(filename)
+            docs.append((filename, caption))
 
         async def send_message(self, chat_id, text, **kwargs):
             texts.append(text)
@@ -601,10 +603,32 @@ async def test_learning_asset_image_delivery_sends_photo_and_text(db):
         upd, fake_ctx, services, upd.message.text) is True
     assert len(photos) == 1 and docs == []
     caption = photos[0][1]
-    assert caption.startswith('Shop photo\n')
-    assert 'open 9am to 9pm.' in caption
-    assert len(caption) <= 1024
-    assert texts and texts[0].startswith('x')
+    assert caption == 'SAN ANTONIO SPURS 2026-2027 LIVE BROADCAST'
+    assert 'TEXT:' not in caption and 'DESCRIPTION' not in caption
+    assert len(caption) <= 160
+    assert texts == []
+
+    # Admin caption (control) wins over RAG and tag.
+    await db.collection('learning_assets').update_one(
+        {'_id': 'asset_img_1'},
+        {'$set': {'caption': 'Hamari dukaan — subah 9 se raat 9'}})
+    upd = FakeUpdate('shop photo bhej do', 42)
+    assert await handlers._maybe_deliver_learning_asset(
+        upd, fake_ctx, services, upd.message.text) is True
+    assert photos[-1][1] == 'Hamari dukaan — subah 9 se raat 9'
+    assert texts == []
+
+    # No admin caption and no RAG text: tag is the caption; long admin
+    # captions are cut to one short line at a word boundary.
+    assert handlers._asset_caption(
+        {'tag': 'Company profile', 'excerpt': ''}, 'x.pdf') \
+        == 'Company profile'
+    assert handlers._asset_caption(
+        {'tag': 'Company profile', 'excerpt': 'TEXT: dump'}, 'x.pdf') \
+        == 'dump'
+    long_caption = handlers._asset_caption(
+        {'caption': 'word ' * 80}, 'x.pdf')
+    assert len(long_caption) <= 200 and long_caption.endswith('word')
 
 
 async def test_rag_knowledge_files_are_never_delivered(db):

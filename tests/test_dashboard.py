@@ -1051,11 +1051,11 @@ async def test_learning_assets_pdf_image_and_delete(client, dashboard,
     assert all(f['filename'] != 'policy.pdf' for f in rag['files'])
 
 
-async def test_learning_asset_scanned_pdf_ocr_and_store_anyway(client, dashboard,
-                                                               monkeypatch):
-    '''Image-only (scanned) PDFs: vision OCR indexes their text when a
-    vision model exists; without one the file is still stored for
-    delivery instead of failing the upload.'''
+async def test_learning_asset_scanned_pdf_stored_without_ocr(client, dashboard,
+                                                             monkeypatch):
+    """PDFs are never OCR'd: a scanned/image-only PDF has no embedded
+    text, so the vision model is never called for it -- the file is
+    stored as-is (status 'stored') and delivered on request."""
     import base64
     from types import SimpleNamespace
 
@@ -1070,18 +1070,17 @@ async def test_learning_asset_scanned_pdf_ocr_and_store_anyway(client, dashboard
     pdf_bytes = doc.tobytes()
     doc.close()
     services = server._services()
+    complete_calls = []
 
     async def _spec_vision(user_id):
         return SimpleNamespace(vision=True, name='fake-vision')
-
-    async def _spec_plain(user_id):
-        return SimpleNamespace(vision=False, name='fake-plain')
 
     async def _engine(user_id):
         return object()
 
     async def _complete(user_id, messages, primary=None, max_tokens=0,
                         temperature=0):
+        complete_calls.append(messages)
         return (text_result('TEXT: Quarterly sales report page one.'),
                 SimpleNamespace(vision=True, name='fake-vision'))
 
@@ -1093,20 +1092,13 @@ async def test_learning_asset_scanned_pdf_ocr_and_store_anyway(client, dashboard
         'data': base64.b64encode(pdf_bytes).decode(),
         'content_type': 'application/pdf'}, headers=headers())
     assert status == 200, data
-    assert data['asset']['status'] == 'indexed'
-    assert 'Quarterly sales report page one.' in data['preview']
-
-    # Without a vision model the upload still succeeds as 'stored'.
-    monkeypatch.setattr(services.registry, 'spec_for_user', _spec_plain)
-    status, data = await jpost(client, '/api/learning/assets', {
-        'filename': 'scan-only.pdf', 'tag': 'Scanned docs',
-        'data': base64.b64encode(pdf_bytes).decode(),
-        'content_type': 'application/pdf'}, headers=headers())
-    assert status == 200, data
     assert data['asset']['status'] == 'stored'
+    assert data['asset']['excerpt'] == ''
+    assert complete_calls == []
+    stored = await db.get_document('common', 'report.pdf')
+    assert stored == pdf_bytes
     _, listing = await jget(client, '/api/learning/assets', headers=headers())
-    assert {a['filename'] for a in listing['assets']} >= {
-        'report.pdf', 'scan-only.pdf'}
+    assert {a['filename'] for a in listing['assets']} >= {'report.pdf'}
 
 
 async def test_learning_asset_any_file_type_is_stored(client, dashboard):
@@ -1177,6 +1169,80 @@ async def test_learning_asset_requires_tag_and_decodes_data_url_image(
             db.collection('learning_assets').find({'filename': 'photo.jpg'})]
     assert len(docs) == 1
     assert docs[0]['tag'] == 'Office photo v2'
+
+
+async def test_learning_asset_caption_rag_admin_and_edit(client, dashboard,
+                                                       monkeypatch):
+    '''Caption control: the admin caption (control) wins; blank falls
+    back to the RAG text first line — TEXT:/DESCRIPTION: labels and the
+    long OCR dump never become the caption. The caption endpoint
+    edits/clears the admin caption later.'''
+    import base64
+    import io as _io
+    from types import SimpleNamespace
+
+    from PIL import Image as PILImage
+
+    server, db, _ = dashboard
+    buf = _io.BytesIO()
+    PILImage.new('RGB', (8, 8), (200, 30, 30)).save(buf, format='PNG')
+    payload = base64.b64encode(buf.getvalue()).decode()
+    services = server._services()
+
+    async def _spec(user_id):
+        return SimpleNamespace(vision=True, name='fake-vision')
+
+    async def _engine(user_id):
+        return object()
+
+    async def _complete(user_id, messages, primary=None, max_tokens=0,
+                        temperature=0):
+        return (text_result('TEXT: SAN ANTONIO SPURS 2026-2027 LIVE '
+                            'BROADCAST\nDESCRIPTION: promotional graphic '
+                            'with five players.'),
+                SimpleNamespace(vision=True, name='fake-vision'))
+
+    monkeypatch.setattr(services.registry, 'spec_for_user', _spec)
+    monkeypatch.setattr(services.registry, 'engine_for_user', _engine)
+    monkeypatch.setattr(services.registry, 'complete', _complete)
+
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'spurs.png', 'tag': 'Company pdf',
+        'data': payload, 'content_type': 'image/png'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['caption'] == ''
+    assert 'auto_caption' not in data['asset']
+    assert 'SAN ANTONIO SPURS' in data['asset']['excerpt']
+    saved = await db.collection('learning_assets').find_one(
+        {'filename': 'spurs.png'})
+    assert 'TEXT:' not in saved['excerpt']
+    assert 'DESCRIPTION:' not in saved['excerpt']
+    asset_id = data['asset']['id']
+
+    # Admin caption at upload wins over the RAG-derived caption.
+    status, data = await jpost(client, '/api/learning/assets', {
+        'filename': 'spurs.png', 'tag': 'Company pdf',
+        'caption': 'Hamara poster — Spurs LIVE',
+        'data': payload, 'content_type': 'image/png'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['caption'] == 'Hamara poster — Spurs LIVE'
+    asset_id = data['asset']['id']
+
+    # Edit later via the caption endpoint; empty clears back to RAG/tag.
+    status, data = await jpost(
+        client, f'/api/learning/assets/{asset_id}/caption',
+        {'caption': 'Edited caption'}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['caption'] == 'Edited caption'
+    status, data = await jpost(
+        client, f'/api/learning/assets/{asset_id}/caption',
+        {'caption': '  '}, headers=headers())
+    assert status == 200, data
+    assert data['asset']['caption'] == ''
+    status, data = await jpost(
+        client, '/api/learning/assets/nope/caption',
+        {'caption': 'x'}, headers=headers())
+    assert status == 404
 
 
 async def test_prompt_preview_folds_flat_persona_fields_and_new_styles(

@@ -4340,6 +4340,7 @@ async function renderBehaviour(){
         <div class="divider"></div>
         <div class="comp-title">Company files</div>
         <div class="field" style="margin-bottom:7px"><label for="learnAssetTag">Tag / topic (required)</label><input id="learnAssetTag" placeholder="e.g. BTC platform, refund policy, office timings"></div>
+        <div class="field" style="margin-bottom:7px"><label for="learnAssetCaption">Caption <span class="hint float-none">(optional — user ko file ke saath ye short line dikhegi; blank = RAG/tag caption)</span></label><input id="learnAssetCaption" maxlength="200" placeholder="e.g. Spurs LIVE — 2026-27 season ka official poster"></div>
         <div class="row" style="gap:7px;margin-bottom:8px">
           <input type="file" id="learnAssetFile" hidden>
           <button type="button" class="btn sm soft" data-act="asset-pick" title="Choose any file">＋ File</button>
@@ -4347,7 +4348,7 @@ async function renderBehaviour(){
           <button type="button" class="btn sm primary" data-act="asset-save">${icon('i-check')}Save</button>
         </div>
         <div id="assetList" class="stack" style="gap:5px;max-height:170px;overflow-y:auto"></div>
-        <div class="hint" style="margin-top:6px">1) Tag likho 2) ＋ File se koi bhi file choose karo (PDF, image, document, zip, audio, video) 3) Save dabao — file tag ke saath Filebase (configured ho to) me save hoti hai. User bas chat me bole "company pdf" ya "refund policy bhej do" — koi command nahi, Q&amp;A ki tarah bot original file bhej dega, text+image dono ke saath taaki context clear rahe. Image ka text OCR karke sawalon ke liye index bhi hota hai. Same filename dobara save karne par purani file replace ho jati hai.</div>
+        <div class="hint" style="margin-top:6px">Caption kaise aata hai: 1) Caption box me tum jo likhoge wahi dikhega (control — sabse upar) 2) Blank rakha to RAG text (file ka extracted text) ki pehli short line caption banti hai — TEXT:/DESCRIPTION: labels aur lambi OCR dump kabhi nahi dikhti 3) Phir tag. PDF kabhi OCR nahi hoti — sirf uska embedded text RAG me jata hai; bina text wali (scanned) PDF seedhi stored rehti hai, uska caption tumhara likha hua ya tag hoga. Baad me kisi file ka caption badalna ho to list me ✎ dabao. Flow: 1) Tag likho 2) ＋ File se koi bhi file choose karo (PDF, image, document, zip, audio, video) 3) Save dabao — file tag ke saath Filebase (configured ho to) me save hoti hai. User bas chat me bole "company pdf" ya "refund policy bhej do" — koi command nahi, Q&amp;A ki tarah bot original file short caption ke saath bhej dega. Same filename dobara save karne par purani file replace ho jati hai.</div>
         <div class="divider" style="margin-top:12px"></div>
         <div class="f2"><div class="field"><label>Link policy</label><select id="lPolicy"><option value="allow" ${learn.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${learn.link_policy==='block'?'selected':''}>Block</option></select></div><div class="field"><label>Run learning</label><button class="btn sm wide" data-act="learning-run-now">Learn from recent chats</button></div></div>
         <div class="field"><label>Allowed links (one per line)</label><textarea id="lAllowed" rows="2">${esc((learn.allowed_links||[]).join('\n'))}</textarea></div>
@@ -4433,7 +4434,7 @@ async function loadLearningExtras(){
   }catch(e){}
   try{
     const d=await api('/api/learning/assets'),box=$('#assetList');
-    if(box)box.innerHTML=(d.assets||[]).length?d.assets.map(a=>`<div class="item"><span class="grow" style="font-size:11px"><b>${esc(a.filename)}</b> <span class="badge ${a.kind==='image'?'violet':'lime'}">${esc(a.kind)}</span>${a.storage?` <span class="badge ${a.storage==='filebase'?'cyan':'amber'}">${a.storage==='filebase'?'Filebase':'MongoDB'}</span>`:''}${a.tag?` <span class="badge cyan">${esc(a.tag)}</span>`:''}<small>${num(a.chars)} chars extracted · ${num(a.size)} bytes · ${a.status==='indexed'?'text indexed':'stored only'}</small></span><button class="mini" data-act="asset-del" data-id="${esc(a.id)}" title="Remove file">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No files yet — tag likhkar koi bhi file upload karo.</div>';
+    if(box)box.innerHTML=(d.assets||[]).length?d.assets.map(a=>`<div class="item"><span class="grow" style="font-size:11px"><b>${esc(a.filename)}</b> <span class="badge ${a.kind==='image'?'violet':'lime'}">${esc(a.kind)}</span>${a.storage?` <span class="badge ${a.storage==='filebase'?'cyan':'amber'}">${a.storage==='filebase'?'Filebase':'MongoDB'}</span>`:''}${a.tag?` <span class="badge cyan">${esc(a.tag)}</span>`:''}${a.caption?` <span class="badge violet" title="Caption (admin)">“${esc(a.caption)}”</span>`:''}<small>${num(a.chars)} chars extracted · ${num(a.size)} bytes · ${a.status==='indexed'?'text indexed':'stored only'} · caption: ${a.caption?'admin':a.excerpt?'RAG':'tag'}</small></span><button class="mini" data-act="asset-caption" data-id="${esc(a.id)}" data-cap="${esc(a.caption||'')}" title="Caption badlo (blank = RAG/tag caption)">✎</button><button class="mini" data-act="asset-del" data-id="${esc(a.id)}" title="Remove file">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No files yet — tag likhkar koi bhi file upload karo.</div>';
   }catch(e){}
 }
 async function qaAdd(btn){
@@ -4459,21 +4460,30 @@ async function assetDel(el){
   try{await del('/api/learning/assets/'+encodeURIComponent(id));toast('Asset removed');await loadLearningExtras();}
   catch(e){toast(e.message,true);}
 }
+async function assetCaptionEdit(el){
+  const id=String(el.dataset.id||'');if(!id)return;
+  const caption=prompt('Caption — user ko file ke saath ye short line dikhegi.\nBlank karne se RAG/tag caption lagega.',el.dataset.cap||'');
+  if(caption===null)return;
+  try{await post('/api/learning/assets/'+encodeURIComponent(id)+'/caption',{caption:caption.trim()});toast(caption.trim()?'Caption saved':'Caption cleared — RAG/tag lagega');await loadLearningExtras();}
+  catch(e){toast(e.message,true);}
+}
 async function handleLearnAsset(btn){
   const file=pendingLearnAsset;
   const tag=($('#learnAssetTag')?.value||'').trim();
+  const caption=($('#learnAssetCaption')?.value||'').trim();
   if(!tag)return toast('Tag likho pehle — har file tag ke saath save hoti hai',true);
   if(!file)return toast('＋ File button se file choose karo',true);
   if(file.size>20*1024*1024)return toast('File exceeds the 20 MB limit',true);
   const old=btn?btn.innerHTML:'';if(btn){btn.disabled=true;btn.innerHTML='Saving…';}
   try{
     const data=await fileData(file);
-    const r=await post('/api/learning/assets',{filename:file.name,data,content_type:file.type||'',tag});
+    const r=await post('/api/learning/assets',{filename:file.name,data,content_type:file.type||'',tag,caption});
     toast(`${file.name} saved${r.asset?.storage==='filebase'?' in Filebase':''} — user maangne par bot yehi file bhej dega`);
     pendingLearnAsset=null;
     if($('#learnAssetFile'))$('#learnAssetFile').value='';
     if($('#assetChosen'))$('#assetChosen').textContent='No file chosen';
     if($('#learnAssetTag'))$('#learnAssetTag').value='';
+    if($('#learnAssetCaption'))$('#learnAssetCaption').value='';
     await loadLearningExtras();
   }catch(e){toast(e.message,true);}
   finally{if(btn){btn.disabled=false;btn.innerHTML=old;}}
@@ -5794,6 +5804,7 @@ async function handleAction(act,el){
     case 'qa-add':return qaAdd(el);
     case 'qa-del':return qaDel(el);
     case 'asset-del':return assetDel(el);
+    case 'asset-caption':return assetCaptionEdit(el);
     case 'asset-pick':$('#learnAssetFile')?.click();return;
     case 'asset-save':return handleLearnAsset(el);
     case 'pay-refresh':return renderPayment();

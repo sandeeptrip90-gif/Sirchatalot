@@ -603,12 +603,69 @@ class _PopModifier:
         return self.soup.decode(formatter='html') if self.soup else ''
 
 
+class _NaviModifier:
+    app_name = 'navi'
+    data_style = 'navi'
+
+    def __init__(self, html_template: Path):
+        self.html_template = Path(html_template)
+        self.html_source = self.html_template.read_text(encoding='utf-8')
+        self.soup: BeautifulSoup | None = None
+
+    def reset(self) -> None:
+        self.soup = BeautifulSoup(self.html_source, 'html.parser')
+
+    def _set_class_text(self, class_name: str, text: str) -> None:
+        if self.soup is None:
+            return
+        node = self.soup.select_one(f'.{class_name}')
+        if node is not None:
+            node.string = str(text)
+
+    def _fix_asset_urls(self) -> None:
+        if self.soup is None:
+            return
+        base = self.html_template.parent.resolve()
+        for img in self.soup.select('img[src]'):
+            src = img.get('src', '')
+            if not src or src.startswith(('http://', 'https://', 'data:', 'file:')):
+                continue
+            path = (base / src).resolve()
+            if path.is_file():
+                img['src'] = path.as_uri()
+
+    @staticmethod
+    def _navi_datetime(data: dict[str, Any]) -> str:
+        '''Reference style: `1 Sep 2025, 9:31 PM` (day without zero-pad).'''
+        dt = data.get('datetime')
+        if dt is None:
+            return str(data.get('datetime_formatted') or '')
+        hour12 = dt.hour % 12 or 12
+        ampm = 'AM' if dt.hour < 12 else 'PM'
+        return (f"{dt.day} {dt.strftime('%b %Y')}, "
+                f"{hour12}:{dt.minute:02d} {ampm}")
+
+    def modify(self, data: dict[str, Any]) -> str:
+        self.reset()
+        amount = int(data['amount'])
+        self._set_class_text('amount', f'₹{amount:,}')
+        self._set_class_text('receiver_name', data['receiver_name'])
+        self._set_class_text('receiver_upi', data['receiver_upi'])
+        self._set_class_text('payer_name', data['payer_name'])
+        self._set_class_text('utr', data['utr'])
+        self._set_class_text('datetime_formatted', self._navi_datetime(data))
+        self._fix_asset_urls()
+        return self.soup.decode(formatter='html') if self.soup else ''
+
+
 def _pick_modifier(template_path: Path):
     haystack = f'{template_path.stem} {template_path.parent.name}'.lower()
     if 'slice' in haystack:
         return _SliceModifier(template_path)
     if 'pop' in haystack:
         return _PopModifier(template_path)
+    if 'navi' in haystack:
+        return _NaviModifier(template_path)
     return _GPayModifier(template_path)
 
 
@@ -619,6 +676,8 @@ def _snapshot_caption(template_path: Path, data: dict[str, Any]) -> str:
         return f'slice · ₹{amount:,}'
     if 'pop' in haystack:
         return f'pop · ₹{amount:,}'
+    if 'navi' in haystack:
+        return f'Navi UPI · ₹{amount:,}'
     if 'gpay' in haystack or 'google' in haystack:
         return f'Google Pay · ₹{amount:,}.00'
     return f"{data.get('receiver_bank', 'Payment')} · ₹{amount:,}"
@@ -642,6 +701,9 @@ def _template_meta(path: Path) -> dict[str, Any]:
     elif 'pop' in stem:
         app = 'Pop'
         label = 'Pop'
+    elif 'navi' in stem:
+        app = 'Navi'
+        label = 'Navi UPI'
     return {
         'id': rel[:-5] if rel.endswith('.html') else rel,
         'path': rel,

@@ -122,6 +122,30 @@ async def test_language_mirroring_applies_in_group_scope(db):
     assert 'the language the user writes in' not in await persona.prompt_block(scope='group')
 
 
+async def test_canonical_instruction_supersedes_personal_language_toggle(db):
+    '''When the single instruction box is set, its language rules are
+    canonical and the legacy personal Hinglish toggle must not add a
+    conflicting "reply in Hinglish" line to the prompt.'''
+    persona = PersonaStore(db)
+    await persona.save_personal({
+        'use_hinglish': True, 'natural_hinglish': True})
+    await persona.save_persona({
+        'language': 'Hinglish',
+        'instruction_text': (
+            '## Persona\nFollow the user language rules.\n\n'
+            '## Speaking Style Rules\n'
+            'User English me likhe to English-heavy short reply do; '
+            'Hindi/Hinglish me likhe to friendly Hinglish me reply karo.'),
+    })
+    block = await persona.prompt_block(scope='private')
+    assert 'English-heavy short reply' in block
+    assert 'Reply naturally in Hinglish when the user does.' not in block
+    # Legacy toggle still applies when no canonical instruction exists.
+    await persona.save_persona({'instruction_text': ''})
+    legacy = await persona.prompt_block(scope='private')
+    assert 'Reply naturally in Hinglish when the user does.' in legacy
+
+
 async def test_empty_database_has_no_baked_in_persona_or_identity(db):
     persona = PersonaStore(db)
     data = await persona.get_persona()

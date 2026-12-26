@@ -594,7 +594,11 @@ class PersonaStore:
                          + str(persona['fallback']).strip())
         # Language mirroring applies in groups too, not only private chats;
         # with no configured language it follows whatever the user writes.
-        if personal.get('use_hinglish') or personal.get('natural_hinglish'):
+        # When a canonical single-box instruction is set it owns the language
+        # rules (Speaking Style / Persona), so legacy personal toggles must
+        # not add a conflicting "always reply in Hinglish" line.
+        if not has_instruction and (personal.get('use_hinglish')
+                                    or personal.get('natural_hinglish')):
             reply_language = language or 'the language the user writes in'
             lines.append(f'- Reply naturally in {reply_language} when the user does.')
 

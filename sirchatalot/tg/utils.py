@@ -99,7 +99,15 @@ async def send_message(update: Update, text: str, reply_to_message: bool = False
                                                  reply_to_message_id=reply_id))
         except Exception as e:
             logger.debug(f'MarkdownV2 send failed ({e}), falling back to plain text')
-            for plain in split_for_telegram(part, MAX_MESSAGE_LENGTH):
+            # Plain fallback must not leak raw **bold**/*italic* markers —
+            # strip the formatting syntax, keep the words.
+            cleaned = re.sub(r'\*\*(.+?)\*\*', r'\1', part, flags=re.DOTALL)
+            cleaned = re.sub(r'__(.+?)__', r'\1', cleaned, flags=re.DOTALL)
+            cleaned = re.sub(r'(?<!\*)\*([^*\n]+)\*(?!\*)', r'\1', cleaned)
+            cleaned = re.sub(r'`([^`\n]+)`', r'\1', cleaned)
+            cleaned = re.sub(r'(?m)^\s{0,3}#{1,6}\s+', '', cleaned)
+            cleaned = re.sub(r'\[([^\]]+)\]\((https?://[^)]+)\)', r'\1: \2', cleaned)
+            for plain in split_for_telegram(cleaned, MAX_MESSAGE_LENGTH):
                 sent.append(await message.reply_text(plain, reply_to_message_id=reply_id))
                 reply_id = None
     return sent

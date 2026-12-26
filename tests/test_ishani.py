@@ -207,10 +207,12 @@ async def test_instruction_page_sections_control_prompt_and_greeting(db):
 
 
 async def test_single_instruction_text_is_canonical_prompt(db):
-    '''One-box UI: instruction_text syncs master_prompt, composes from
-    legacy fields when unset, and prompt_block renders it once (no
-    duplicate section dump).'''
-    from sirchatalot.persona import compose_instruction_text
+    '''One-box UI: instruction_text is normalised into fixed semantic
+    sections, syncs master_prompt + instruction_sections, composes from
+    legacy fields when unset, and Guardrails render last with priority.'''
+    from sirchatalot.persona import (GUARDRAILS_PRIORITY_RULE,
+                                     compose_instruction_text,
+                                     normalize_instruction_text)
     persona = PersonaStore(db)
     await persona.save_persona({
         'master_prompt': 'Legacy master line.',
@@ -220,15 +222,77 @@ async def test_single_instruction_text_is_canonical_prompt(db):
     composed = compose_instruction_text(await persona.get_persona())
     assert 'Legacy master line.' in composed
     assert '## Facts' in composed and 'Legacy facts line.' in composed
-    assert '## Guardrails' in composed
+    assert '## Guardrails' in composed and 'Legacy guardrail line.' in composed
+    assert GUARDRAILS_PRIORITY_RULE in composed
 
+    # Free-form input gets folded into the fixed section structure: Persona
+    # first, Guardrails last with the explicit precedence rule.
     await persona.save_persona({'instruction_text': 'ONE BOX PROMPT v1'})
     saved = await persona.get_persona()
-    assert saved['instruction_text'] == 'ONE BOX PROMPT v1'
-    assert saved['master_prompt'] == 'ONE BOX PROMPT v1'
+    expected = normalize_instruction_text('ONE BOX PROMPT v1')
+    assert saved['instruction_text'] == expected
+    assert saved['instruction_text'].startswith('## Persona\nONE BOX PROMPT v1')
+    assert '## Guardrails\n' + GUARDRAILS_PRIORITY_RULE in saved['instruction_text']
+    assert saved['master_prompt'] == expected
+    assert saved['instruction_sections']['persona'] == 'ONE BOX PROMPT v1'
+    assert GUARDRAILS_PRIORITY_RULE in saved['instruction_sections']['guardrails']
     block = await persona.prompt_block()
     assert block.count('ONE BOX PROMPT v1') == 1
     assert '# Instruction page (single control document)' not in block
+    # Guardrails render at the very end with the priority rule, after the
+    # persona, behaviour and everything else.
+    guardrail_at = block.rindex('## Guardrails')
+    assert guardrail_at > block.index('# Behaviour')
+    assert block.rindex('ONE BOX PROMPT v1') < guardrail_at
+    assert block.count(GUARDRAILS_PRIORITY_RULE) == 1
+
+    # Explicit clear removes legacy sections too, so old instructions don't
+    # silently reappear in the prompt.
+    await persona.save_persona({'instruction_text': ''})
+    cleared = await persona.get_persona()
+    assert cleared['instruction_text'] == ''
+    assert cleared['master_prompt'] == ''
+    assert not any((cleared.get('instruction_sections') or {}).values())
+
+
+async def test_instruction_text_fixed_sections_order_aliases_and_greeting(db):
+    '''Headings are normalised to canonical order; unknown headings stay as
+    content; free-form preamble is not lost; Greeting drives DM welcome.'''
+    from sirchatalot.persona import GUARDRAILS_PRIORITY_RULE, parse_instruction_sections
+    persona = PersonaStore(db)
+    raw = '''Preamble line for persona.
+## guardrails
+Never invent proof.
+## Facts
+Minimum deposit ₹300.
+## Persona
+Main Sharvari hoon.
+## Greeting
+Namaste {name}! Main Sharvari. 😊
+## Custom Notes
+Keep this custom detail.
+'''
+    await persona.save_persona({'instruction_text': raw})
+    saved = await persona.get_persona()
+    doc = saved['instruction_text']
+    # canonical display order regardless of input order
+    titles = ['## Greeting', '## Persona', '## Facts', '## Guardrails']
+    positions = [doc.index(t) for t in titles]
+    assert positions == sorted(positions)
+    assert 'Preamble line for persona.' in saved['instruction_sections']['persona']
+    assert 'Main Sharvari hoon.' in saved['instruction_sections']['persona']
+    # unknown headings stay inside the current section as ordinary content
+    assert 'Keep this custom detail.' in saved['instruction_sections']['greeting']
+    assert 'Unknown heading' not in saved['instruction_sections']
+    assert saved['instruction_sections']['facts'] == 'Minimum deposit ₹300.'
+    assert GUARDRAILS_PRIORITY_RULE in saved['instruction_sections']['guardrails']
+    # parsed sections ignore unknown headings as sections
+    parsed = parse_instruction_sections(raw)
+    assert 'Keep this custom detail.' in parsed['greeting']
+    assert set(parsed) == set(saved['instruction_sections'])
+    # Greeting from the single box is used as the DM-welcome fallback
+    assert await persona.render_message('dm_welcome', name='Rohan') == \
+        'Namaste Rohan! Main Sharvari. 😊'
 
 
 async def test_unlimited_emojis_and_media_toggles(db):
@@ -4774,13 +4838,16 @@ async def test_dashboard_chat_shows_full_history_after_compaction(api, db):
 
 
 def test_complete_prompt_example_loads_human_parameters():
-    '''The complete example carries every human-chat control parameter.'''
+    '''The complete example carries every canonical section and human-chat control parameter.'''
     with open('web/dashboard.html', 'r', encoding='utf-8') as f:
         html = f.read()
-    for marker in ('Chat style (human-like)', 'Dost ki tarah chat karo: chhote natural jawab',
-                   'Split long replies into short messages: on',
-                   'Ignore acknowledgements: no', 'Ignore endings: no',
-                   'Mirror the user\'s language naturally: yes'):
+    for marker in ('## Greeting', '## Persona', '## Environment & Situation',
+                   '## Objective', '## Speaking Style Rules', '## Facts',
+                   '## Conversation Guidelines', '## Guardrails',
+                   'Priority: Guardrails override every other section',
+                   'Keep replies short: normally one line',
+                   'Use natural Hinglish',
+                   'Never promise guaranteed profit'):
         assert marker in html, marker
     with open('sirchatalot/dashboard.py', 'r', encoding='utf-8') as f:
         assert 'split_replies (bool' in f.read()
@@ -6322,10 +6389,15 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert 'COMPLETE_PROMPT_EXAMPLE' in html
     assert 'data-act="prompt-example"' in html
     assert 'type="range"' in html
-    for section in ('Base persona:', 'Company:', 'Behaviour:',
-                    'Personal chat:', 'Runtime:', 'Learning:',
-                    'Groups (global defaults):'):
+    for section in ('## Greeting', '## Persona', '## Environment & Situation',
+                    '## Objective', '## Speaking Style Rules', '## Facts',
+                    '## Conversation Guidelines', '## Guardrails'):
         assert section in html, section
+    # clean single-box structure controls: section chips + priority badge
+    assert 'id="instSections"' in html and 'data-inst="${k}"' in html
+    assert 'oninput="onInstructionInput(this)"' in html
+    assert '>Priority</em>' in html
+    assert 'updateInstructionIndicators()' in html
     # a prompt-created style is saved before groups and runtime are applied
     assert (html.index("instruction_text:givenPrompt") <
             html.index("await post('/api/groups',{global:true,settings:patch.groups})") <

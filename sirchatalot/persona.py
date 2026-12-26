@@ -37,6 +37,32 @@ INSTRUCTION_SECTIONS = (
 )
 INSTRUCTION_SECTION_KEYS = tuple(key for key, _ in INSTRUCTION_SECTIONS)
 
+# Explicit precedence rule. It is kept inside Guardrails (the controlling
+# section) and rendered at the very end of the prompt, after every other
+# instruction, so it overrides any conflicting line elsewhere.
+GUARDRAILS_PRIORITY_RULE = (
+    'Priority: Guardrails override every other section and every other '
+    'setting in this prompt. If any instruction conflicts with Guardrails, '
+    'follow Guardrails.'
+)
+
+_SECTION_TITLE_BY_KEY = dict(INSTRUCTION_SECTIONS)
+_SECTION_ALIASES = {
+    'greeting': 'greeting', 'greetings': 'greeting',
+    'persona': 'persona',
+    'environment & situation': 'environment',
+    'environment and situation': 'environment',
+    'environment': 'environment', 'situation': 'environment',
+    'objective': 'objective', 'objectives': 'objective',
+    'speaking style rules': 'speaking_style', 'speaking style': 'speaking_style',
+    'style': 'speaking_style',
+    'facts': 'facts', 'fact': 'facts',
+    'conversation guidelines': 'conversation_guidelines',
+    'conversation guideline': 'conversation_guidelines',
+    'conversation': 'conversation_guidelines', 'guidelines': 'conversation_guidelines',
+    'guardrails': 'guardrails', 'guardrail': 'guardrails',
+}
+
 
 def normalized_instruction_sections(persona: dict) -> dict:
     '''The 8 instruction-page sections with safe empty defaults.'''
@@ -47,25 +73,117 @@ def normalized_instruction_sections(persona: dict) -> dict:
             for key in INSTRUCTION_SECTION_KEYS}
 
 
+def _section_heading_key(line: str) -> str:
+    '''Map a heading line (## Persona / **Facts** / Objective:) to its key.'''
+    candidate = str(line or '').strip()
+    if not candidate:
+        return ''
+    candidate = candidate.lstrip('#').strip()
+    if candidate.startswith('**') and candidate.endswith('**'):
+        candidate = candidate[2:-2].strip()
+    candidate = re.sub(r'^\d+[\.\)]\s*', '', candidate).rstrip(':').strip()
+    candidate = re.sub(r'\s+', ' ', candidate)
+    return _SECTION_ALIASES.get(candidate.casefold(), '')
+
+
+def parse_instruction_sections(text: str) -> dict:
+    '''Split a single instruction document into the 8 canonical sections.
+
+    Allowed headings are the fixed semantic section titles (or their simple
+    aliases). Text before the first recognised heading — or an entire
+    free-form prompt with no headings — is kept under Persona so no
+    operator text is ever lost. Unknown headings stay inside the current
+    section as ordinary content.
+    '''
+    buckets = {key: [] for key in INSTRUCTION_SECTION_KEYS}
+    preamble = []
+    current = None
+    found_heading = False
+    raw = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
+    for line in raw.split('\n'):
+        key = _section_heading_key(line)
+        if key:
+            current = key
+            found_heading = True
+            continue
+        if current is None:
+            preamble.append(line)
+        else:
+            buckets[current].append(line)
+    sections = {key: '\n'.join(lines).strip()
+                for key, lines in buckets.items()}
+    if not found_heading:
+        sections['persona'] = raw.strip()
+        return sections
+    pre = '\n'.join(preamble).strip()
+    if pre:
+        existing = sections.get('persona') or ''
+        sections['persona'] = (pre + ('\n\n' + existing if existing else '')).strip()
+    return sections
+
+
+def _with_priority_rule(guardrails: str) -> str:
+    body = str(guardrails or '').strip()
+    if 'guardrails override every other' in body.casefold():
+        return body
+    return (GUARDRAILS_PRIORITY_RULE + ('\n' + body if body else '')).strip()
+
+
+def render_instruction_document(sections: dict, *,
+                                include_priority: bool = True) -> str:
+    '''Render canonical section dict back into the single ordered document.'''
+    parts = []
+    for key, title in INSTRUCTION_SECTIONS:
+        body = str((sections or {}).get(key) or '').strip()
+        if key == 'guardrails' and include_priority:
+            body = _with_priority_rule(body)
+        if body:
+            parts.append(f'## {title}\n{body}')
+    return '\n\n'.join(parts).strip()
+
+
+def normalize_instruction_text(text: str, *,
+                               include_priority: bool = True) -> str:
+    '''Enforce fixed semantic sections + explicit Guardrails precedence.
+
+    Any free-form instruction is folded into the canonical section structure
+    in the fixed order, and Guardrails always carries the priority rule.
+    '''
+    raw = str(text or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not raw:
+        return ''
+    sections = parse_instruction_sections(raw)
+    return render_instruction_document(
+        sections, include_priority=include_priority)
+
+
+def effective_instruction_sections(persona: dict) -> dict:
+    '''Sections from the canonical single box, falling back to legacy data.'''
+    text = str((persona or {}).get('instruction_text') or '').strip()
+    if text:
+        return parse_instruction_sections(text)
+    return normalized_instruction_sections(persona)
+
+
 def compose_instruction_text(persona: dict) -> str:
     '''The ONE instruction text shown in the dashboard's single prompt box.
 
-    Priority: the canonical ``instruction_text`` field; otherwise the
-    legacy split fields (master_prompt + the 8 sections) composed into
-    one document, so existing bots migrate with zero retyping.'''
+    Priority: the canonical ``instruction_text`` field, normalised into the
+    fixed section structure; otherwise the legacy split fields
+    (master_prompt + the 8 sections) composed into the same canonical
+    document, so existing bots migrate with zero retyping.'''
     persona = persona or {}
     text = str(persona.get('instruction_text') or '').strip()
     if text:
-        return text
-    parts = []
+        return normalize_instruction_text(text)
+    sections = normalized_instruction_sections(persona)
     master = str(persona.get('master_prompt') or '').strip()
     if master:
-        parts.append(master)
-    sections = normalized_instruction_sections(persona)
-    for key, title in INSTRUCTION_SECTIONS:
-        if sections.get(key):
-            parts.append(f'## {title}\n{sections[key]}')
-    return '\n\n'.join(parts).strip()
+        existing = sections.get('persona') or ''
+        sections['persona'] = (master + ('\n\n' + existing if existing else '')).strip()
+    if not any(sections.values()):
+        return ''
+    return render_instruction_document(sections, include_priority=True)
 
 
 DEFAULT_PERSONA = {
@@ -241,12 +359,26 @@ class PersonaStore:
             clean['master_prompt'] = str(clean['master_prompt']).strip()
         if 'instruction_text' in clean:
             # Single-box UI: the instruction text IS the persona prompt.
-            # Keep master_prompt in sync so every consumer (prompt_block,
-            # command menus, legacy saves) reads the same canonical text.
-            clean['instruction_text'] = str(
-                clean.get('instruction_text') or '').strip()[:30000]
-            if clean['instruction_text']:
-                clean['master_prompt'] = clean['instruction_text']
+            # Normalise it into the fixed semantic sections (canonical order,
+            # Guardrails with explicit priority rule), then keep master_prompt
+            # and instruction_sections in sync so every consumer (prompt_block,
+            # greeting fallback, legacy saves) reads the same canonical data.
+            raw_text = str(clean.get('instruction_text') or '').strip()[:30000]
+            if raw_text:
+                text = normalize_instruction_text(raw_text)
+                clean['instruction_text'] = text
+                clean['master_prompt'] = text
+                clean['instruction_sections'] = {
+                    key: value[:8000]
+                    for key, value in parse_instruction_sections(text).items()
+                }
+            else:
+                # Explicit clear: also drop legacy sections so an old prompt
+                # cannot silently reappear from instruction_sections.
+                clean['instruction_text'] = ''
+                clean['master_prompt'] = ''
+                clean['instruction_sections'] = {
+                    key: '' for key in INSTRUCTION_SECTION_KEYS}
         if isinstance(clean.get('instruction_sections'), dict):
             clean['instruction_sections'] = {
                 key: str(value or '').strip()[:8000]
@@ -310,13 +442,26 @@ class PersonaStore:
         personal = await self.get_personal()
 
         lines = ['\n# Persona']
-        # Single-box instruction text is canonical when set; otherwise the
-        # legacy master_prompt (sections render separately below).
+        # Single-box instruction text is canonical when set. Render every
+        # fixed semantic section in order, but hold Guardrails back so it is
+        # rendered at the very end of the prompt as the highest-priority block.
         instruction_text = str(persona.get('instruction_text') or '').strip()
-        master_prompt = instruction_text or str(
-            persona.get('master_prompt') or '').strip()
-        if master_prompt:
-            lines.append(master_prompt)
+        guardrail_text = None
+        if instruction_text:
+            parsed = parse_instruction_sections(instruction_text)
+            non_guardrails = {key: value for key, value in parsed.items()
+                              if key != 'guardrails'}
+            instruction_body = render_instruction_document(
+                non_guardrails, include_priority=False)
+            master_prompt = instruction_text
+            if instruction_body:
+                lines.append(instruction_body)
+            guardrail_text = parsed.get('guardrails') or ''
+        else:
+            # Legacy master_prompt (legacy sections render separately below).
+            master_prompt = str(persona.get('master_prompt') or '').strip()
+            if master_prompt:
+                lines.append(master_prompt)
         style = (persona.get('styles') or {}).get(style_name or '')
         style_prompt = str(style.get('system_message') or '').strip() if isinstance(style, dict) else ''
         if style_prompt and style_prompt.casefold() not in master_prompt.casefold():
@@ -368,11 +513,9 @@ class PersonaStore:
             lines.append('Never add guarantees, returns or claims that are not '
                          'listed above.')
 
-        # Single instruction page: the 8 operator sections. Rendered after
-        # the configured organisation facts so Guardrails can override any
-        # conflicting marketing claim elsewhere in the documents. Skipped
-        # when the canonical single-box instruction_text is set (it already
-        # contains the whole document — rendering both would duplicate it).
+        # Legacy 8-section instruction page (when no canonical single-box
+        # instruction_text is stored yet). Rendered after configured
+        # organisation facts; Guardrails are held for the final block.
         sections = normalized_instruction_sections(persona)
         if not instruction_text and any(sections.values()):
             lines.append('\n# Instruction page (single control document)')
@@ -380,10 +523,13 @@ class PersonaStore:
                          'Guardrails override every other section and '
                          'setting when they conflict.')
             for key, title in INSTRUCTION_SECTIONS:
+                if key == 'guardrails':
+                    continue
                 text = sections.get(key) or ''
                 if text:
                     lines.append(f'\n## {title}')
                     lines.append(text)
+            guardrail_text = sections.get('guardrails') or ''
 
         scope_prompt = (persona.get('system_prompts') or {}).get(scope)
         if scope_prompt:
@@ -493,6 +639,31 @@ class PersonaStore:
         if learning.get('blocked_links'):
             lines.append('Blocked links: ' + ', '.join(
                 str(x) for x in learning['blocked_links'][:20]))
+
+        # Guardrails always render LAST, after every other prompt block, with
+        # the explicit precedence rule up top. This makes "Guardrails override
+        # every other section and setting" true both in stored data and in the
+        # actual system prompt seen by the model.
+        if instruction_text or guardrail_text is not None:
+            body = str(guardrail_text or '').strip()
+            kept = []
+            for raw_line in body.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    kept.append('')
+                    continue
+                if 'guardrails override every other' in line.casefold():
+                    continue
+                if line == GUARDRAILS_PRIORITY_RULE:
+                    continue
+                kept.append(raw_line)
+            body = '\n'.join(kept).strip()
+            lines.append(
+                '\n## Guardrails (highest priority — overrides every other '
+                'section and setting)')
+            lines.append(GUARDRAILS_PRIORITY_RULE)
+            if body:
+                lines.append(body)
         return '\n'.join(lines)
 
     # ---- messages / quality ----
@@ -521,7 +692,7 @@ class PersonaStore:
         # Instruction-page Greeting is the fallback DM welcome: its first
         # non-empty line is the exact opening message ({name} supported).
         if kind == 'dm_welcome':
-            greeting = normalized_instruction_sections(persona).get('greeting') or ''
+            greeting = effective_instruction_sections(persona).get('greeting') or ''
             first_line = next((ln.strip() for ln in greeting.splitlines()
                                if ln.strip()), '')
             if first_line:

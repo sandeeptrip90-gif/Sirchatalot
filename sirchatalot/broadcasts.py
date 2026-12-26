@@ -942,34 +942,51 @@ class ScheduleService:
                 entry_text = generated
         paced = False
         for chat_id in targets:
+            current_chat = str(chat_id)
+            migrated = False
             try:
-                settings = await self.groups.effective_settings(chat_id)
-                if settings.get('bot_muted'):
-                    continue
-                if paced:
-                    await _broadcast_jitter_sleep()
-                paced = True
-                method = getattr(self.bot, MEDIA_METHODS[kind])
-                kwargs = {'chat_id': int(chat_id), **SEND_TIMEOUTS}
-                text = entry_text
-                if kind == 'text':
-                    kwargs['text'] = text
-                else:
-                    kwargs[kind] = media_file_id
-                    if text:
-                        kwargs['caption'] = text[:1024]
-                if markup is not None:
-                    kwargs['reply_markup'] = markup
-                message = await method(**kwargs)
-                entry_sent += 1
-                delete_after = float(entry.get('delete_after_seconds') or 0)
-                message_id = getattr(message, 'message_id', None)
-                if delete_after > 0 and message_id:
-                    asyncio.create_task(self._delete_later(
-                        chat_id, message_id, delete_after))
+                while True:
+                    settings = await self.groups.effective_settings(
+                        current_chat)
+                    if settings.get('bot_muted'):
+                        break
+                    if paced:
+                        await _broadcast_jitter_sleep()
+                    paced = True
+                    method = getattr(self.bot, MEDIA_METHODS[kind])
+                    kwargs = {'chat_id': int(current_chat), **SEND_TIMEOUTS}
+                    text = entry_text
+                    if kind == 'text':
+                        kwargs['text'] = text
+                    else:
+                        kwargs[kind] = media_file_id
+                        if text:
+                            kwargs['caption'] = text[:1024]
+                    if markup is not None:
+                        kwargs['reply_markup'] = markup
+                    try:
+                        message = await method(**kwargs)
+                    except ChatMigrated as exc:
+                        new_id = getattr(exc, 'new_chat_id', None)
+                        if not migrated and new_id \
+                                and str(new_id) != current_chat:
+                            await self._persist_migration(
+                                current_chat, str(new_id))
+                            current_chat = str(new_id)
+                            migrated = True
+                            continue
+                        raise
+                    entry_sent += 1
+                    delete_after = float(
+                        entry.get('delete_after_seconds') or 0)
+                    message_id = getattr(message, 'message_id', None)
+                    if delete_after > 0 and message_id:
+                        asyncio.create_task(self._delete_later(
+                            current_chat, message_id, delete_after))
+                    break
             except Exception:
                 logger.debug('Could not send scheduled message to %s',
-                             chat_id, exc_info=True)
+                             current_chat, exc_info=True)
         if entry.get('notify_admin') and self.admin_id and entry_sent:
             try:
                 await self.bot.send_message(

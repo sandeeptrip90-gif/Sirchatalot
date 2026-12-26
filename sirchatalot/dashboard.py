@@ -6604,8 +6604,25 @@ class DashboardServer:
                     logger.warning('Could not refresh chat for group %s: %s: %s',
                                    chat_id, type(exc).__name__,
                                    str(exc)[:200])
-            logger.warning('Group sync probe %s: status=%s returned_id=%s title=%r',
-                           chat_id, status, returned_id, title)
+            if is_present and not re.match(r'^-100\d{9,}$', chat_id):
+                # getChat/getChatMember keep answering for an upgraded basic
+                # group id, but member-count (like sending) raises
+                # ChatMigrated with the supergroup's new chat id.
+                try:
+                    await asyncio.wait_for(
+                        bot.get_chat_member_count(chat_int), timeout=15)
+                except ChatMigrated as exc:
+                    try:
+                        await _follow_migration(
+                            chat_id, exc.new_chat_id,
+                            title=title or record.get('title') or '')
+                    except Exception:
+                        errors += 1
+                        logger.warning('Could not migrate group %s',
+                                       chat_id, exc_info=True)
+                    continue
+                except Exception:
+                    pass
             await store.mark_membership(
                 chat_id, is_present, title=title, member_status=status)
             if is_present:

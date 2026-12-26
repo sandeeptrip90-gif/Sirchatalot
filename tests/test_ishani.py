@@ -3563,6 +3563,47 @@ async def test_dashboard_group_refresh_detects_migration_via_get_chat(api, db):
     assert active[0]['status'] == 'active'
 
 
+async def test_dashboard_group_refresh_detects_migration_via_member_count(api, db):
+    '''Telegram keeps answering getChat/getChatMember for an upgraded basic
+    group id; getChatMemberCount raises ChatMigrated with the supergroup id.
+    Refresh must consolidate the record and leave only the supergroup active.'''
+    from telegram.error import ChatMigrated
+
+    store = GroupStore(db)
+    await store.register('-5394954979', title='Spurs', verified=True)
+    await store.register('-1006063495447', title='Spurs', verified=True)
+
+    async def get_me():
+        return type('U', (), {'id': 777001})()
+
+    async def get_chat_member(chat_id, user_id):
+        return type('M', (), {'status': 'administrator'})()
+
+    async def get_chat(chat_id):
+        return type('C', (), {
+            'id': int(chat_id), 'title': 'Spurs'})()
+
+    async def get_chat_member_count(chat_id):
+        if int(chat_id) == -5394954979:
+            raise ChatMigrated(-1006063495447)
+        return 291
+
+    api.fake_bot.get_me = get_me
+    api.fake_bot.get_chat_member = get_chat_member
+    api.fake_bot.get_chat = get_chat
+    api.fake_bot.get_chat_member_count = get_chat_member_count
+    resp = await api.post('/api/groups-refresh', json={})
+    assert resp.status == 200
+    data = await resp.json()
+    assert data['errors'] == 0 and data['present'] == 1 and data['removed'] == 1
+    old = await store.get_group('-5394954979')
+    assert old['status'] == 'left'
+    assert old['migrated_to'] == '-1006063495447'
+    active = await store.list_groups(active_only=True)
+    assert [str(g['chat_id']) for g in active] == ['-1006063495447']
+    assert active[0]['status'] == 'active'
+
+
 async def test_broadcast_follows_migration_without_duplicate(api, db):
     '''Broadcast to a migrated group redirects to the supergroup, updates the
     store, and sending both old+new targets delivers only one message.'''

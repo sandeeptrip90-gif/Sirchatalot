@@ -51,6 +51,14 @@ def sanitize_filename(filename: str | None) -> str:
     return name
 
 
+def _status_reporter(update, services) -> StatusReporter:
+    '''Live activity message only when the runtime setting allows it; off
+    means the typing indicator alone (no status text before replies/media).'''
+    chat_cfg = getattr(getattr(services, 'cfg', None), 'chat', None)
+    enabled = bool(getattr(chat_cfg, 'show_activity_status', True))
+    return StatusReporter(update, enabled=enabled)
+
+
 def _track(context, user_id: int, messages) -> None:
     '''Remember the ids of the bot's answer messages for this user's last turn,
     so /retry and /undo can delete them (best effort, in-memory).'''
@@ -77,8 +85,17 @@ async def _reply_outcome(update: Update, context, outcome) -> None:
     for image_bytes in outcome.media:
         sent.append(await update.effective_message.reply_photo(photo=image_bytes))
     if outcome.text:
-        parts = split_reply_chunks(outcome.text) \
-            if getattr(services.cfg.chat, 'split_replies', False) else [outcome.text]
+        chat_cfg = getattr(getattr(services, 'cfg', None), 'chat', None)
+        if getattr(chat_cfg, 'split_replies', False):
+            max_bubbles = max(1, int(getattr(
+                chat_cfg, 'max_reply_bubbles', 3) or 3))
+            min_chars = max(1, int(getattr(
+                chat_cfg, 'split_min_chars', 280) or 280))
+            parts = (split_reply_chunks(
+                outcome.text, max_parts=max_bubbles, min_chars=min_chars)
+                if max_bubbles > 1 else [outcome.text])
+        else:
+            parts = [outcome.text]
         for index, part in enumerate(parts):
             if index > 0:
                 # human-like pause between successive short messages
@@ -676,6 +693,12 @@ async def _maybe_deliver_learning_asset(update, context, services,
     file was sent (caller skips the AI reply).'''
     try:
         db = services.db
+        if getattr(services, 'persona', None) is not None:
+            behaviour = await services.persona.get_behaviour()
+            media = behaviour.get('media') or {}
+            if isinstance(media, dict) and not media.get(
+                    'auto_send_assets', True):
+                return False
         assets = [doc async for doc in
                   db.collection('learning_assets').find({})
                   .sort('created_at', -1).limit(100)]
@@ -780,17 +803,24 @@ _QUESTION_STOPWORDS = {
 }
 
 
-def _topic_tokens(text: str) -> set:
-    return {w for w in re.findall(r'[a-z0-9%]+', str(text or '').casefold())
-            if len(w) > 2 and w not in _QUESTION_STOPWORDS}
+def _topic_tokens(text: str, ignore: set | None = None) -> set:
+    tokens = {w for w in re.findall(r'[a-z0-9%]+', str(text or '').casefold())
+              if len(w) > 2 and w not in _QUESTION_STOPWORDS}
+    if ignore:
+        tokens -= ignore
+    return tokens
 
 
-def _reference_image_doc(assets: list, question: str):
+def _reference_image_doc(assets: list, question: str,
+                         ignore_tokens: set | None = None):
     '''Best matching saved reference IMAGE for a chat question, or None.
     Weighted token match: tag/caption hits beat filename, which beats
     excerpt (RAG decode text) hits. Pure questions like "profit kya
-    hai" match via the (auto-)tag; greetings match nothing.'''
-    q_tokens = _topic_tokens(question)
+    hai" match via the (auto-)tag; greetings match nothing. Brand tokens
+    (the configured company name) are ignored so a generic company
+    question does not attach a random image.'''
+    ignore = {str(t).casefold() for t in (ignore_tokens or set())}
+    q_tokens = _topic_tokens(question, ignore)
     if not q_tokens:
         return None
     low = str(question or '').casefold()
@@ -805,12 +835,12 @@ def _reference_image_doc(assets: list, question: str):
                 or ext in _ASSET_KIND_EXTS['image']):
             continue
         score = 0
-        score += 3 * len(_topic_tokens(doc.get('tag')) & q_tokens)
-        score += 3 * len(_topic_tokens(doc.get('caption')) & q_tokens)
+        score += 3 * len(_topic_tokens(doc.get('tag'), ignore) & q_tokens)
+        score += 3 * len(_topic_tokens(doc.get('caption'), ignore) & q_tokens)
         stem = filename.rsplit('.', 1)[0] if '.' in filename else filename
         score += 2 * len(_topic_tokens(stem.replace('_', ' ')
-                                       .replace('-', ' ')) & q_tokens)
-        score += len(_topic_tokens(doc.get('excerpt')) & q_tokens)
+                                       .replace('-', ' '), ignore) & q_tokens)
+        score += len(_topic_tokens(doc.get('excerpt'), ignore) & q_tokens)
         tag = str(doc.get('tag') or '').strip()
         if tag and tag.casefold() in low:
             score += 50
@@ -829,7 +859,21 @@ async def _find_reference_image(services, question: str):
         logger.debug('Could not list learning assets for reference image',
                      exc_info=True)
         return None
-    return _reference_image_doc(assets, question)
+    # The company name alone ("Spurs Live") is not a topic: every saved
+    # company image mentions it. Ignore those brand tokens so a generic
+    # "Spurs Live ke baare me batao" never attaches a random poster; a
+    # specific topic word (income plan, profit, overview...) still matches.
+    brand_tokens = set()
+    try:
+        persona_store = getattr(services, 'persona', None)
+        if persona_store is not None:
+            persona = await persona_store.get_persona()
+            company = (persona or {}).get('company') or {}
+            brand_tokens = _topic_tokens(company.get('name'))
+    except Exception:
+        logger.debug('Could not read company name for reference image',
+                     exc_info=True)
+    return _reference_image_doc(assets, question, brand_tokens)
 
 
 async def _behaviour_caption_parts(services, text: str) -> tuple[str, str]:
@@ -838,24 +882,23 @@ async def _behaviour_caption_parts(services, text: str) -> tuple[str, str]:
     behaviour/quality, char cap = quality max_characters when under the
     Telegram 1024 limit, else a short 700-char default). The remainder
     goes out as a normal follow-up text, so nothing is lost.'''
-    from sirchatalot.persona import _limit_emojis
+    from sirchatalot.persona import _limit_emojis, emoji_limit
 
     cleaned = str(text or '').strip()
     limit = 700
-    emoji_limit = 1
+    emoji_cap = 1
     try:
         behaviour = await services.persona.get_behaviour()
         quality = behaviour.get('quality') or {}
-        emoji_limit = min(int(behaviour.get('max_emojis', 1)),
-                          int(quality.get('max_emojis',
-                                          behaviour.get('max_emojis', 1))))
+        emoji_cap = emoji_limit(behaviour)
         qmax = int(quality.get('max_characters') or 0)
         if 0 < qmax < 1024:
             limit = qmax
     except Exception:
         logger.debug('Could not read behaviour for caption limits',
                      exc_info=True)
-    limited = _limit_emojis(cleaned, max(0, emoji_limit))
+    limited = (cleaned if emoji_cap is None
+               else _limit_emojis(cleaned, max(0, emoji_cap)))
     if len(limited) <= limit:
         return limited, ''
     cut = limited[:limit]
@@ -876,6 +919,15 @@ async def _maybe_attach_reference_image(update, context, services,
     True when sent (caller skips the plain text reply).'''
     if not str(question or '').strip() or not str(answer_text or '').strip():
         return False
+    try:
+        behaviour = await services.persona.get_behaviour()
+        media = behaviour.get('media') or {}
+        if isinstance(media, dict) and not media.get(
+                'attach_reference_image', True):
+            return False
+    except Exception:
+        logger.debug('Could not read behaviour for reference image',
+                     exc_info=True)
     doc = await _find_reference_image(services, question)
     if doc is None:
         return False
@@ -907,7 +959,9 @@ async def _maybe_attach_reference_image(update, context, services,
                        exc_info=True)
         return False
     if followup:
-        for chunk in split_reply_chunks(followup):
+        # The photo + caption is bubble 1; the remainder is bubble 2 at
+        # most (custom max_reply_bubbles stays under operator control).
+        for chunk in split_reply_chunks(followup, max_parts=1, min_chars=1):
             try:
                 sent.append(await context.bot.send_message(
                     chat_id=chat_id, text=chunk))
@@ -964,6 +1018,15 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         history_id = chat.id
     elif await _bot_paused(services):
         return
+    _em = _effective_message(update)
+    if _em is None:
+        return
+    _text = _em.text or _em.caption or ''
+    # Direct file/photo requests are delivered first: no welcome or status
+    # text is sent ahead of the requested media.
+    if _text and await _maybe_deliver_learning_asset(
+            update, context, services, _text):
+        return
     if not _is_group_chat(chat):
         # Private welcome: fires once per user (atomic claim in MongoDB),
         # then the normal AI pipeline continues with the original message.
@@ -977,14 +1040,7 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                                      'dm_nudged')
         except Exception:
             logger.debug('Lead dm_nudged flag failed', exc_info=True)
-    _em = _effective_message(update)
-    if _em is None:
-        return
-    _text = _em.text or _em.caption or ''
-    if _text and await _maybe_deliver_learning_asset(
-            update, context, services, _text):
-        return
-    status = StatusReporter(update)
+    status = _status_reporter(update, services)
     async with typing_action(context, update.effective_chat.id):
         await _attach_quoted_photo(update, context, services)
         outcome = await services.chat.process_text(
@@ -1139,6 +1195,39 @@ async def _capture_group_message(services, chat, sender, text,
         await _flush_group_transcript(services, chat.id)
 
 
+def _bot_mentioned(message, text: str, bot) -> bool:
+    '''True when the message mentions this bot. Raw ``@username`` in the
+    text covers the normal tap-to-mention case; the entity pass also
+    catches mention entities and ``tg://user?id=<bot>`` text links
+    (copied/forwarded mentions whose visible text is a display name).
+    ``bot.username``/``bot.id`` raise before the bot is initialized, so
+    they are read defensively instead of crashing the reply gate.'''
+    try:
+        username = bot.username
+    except Exception:
+        username = None
+    try:
+        bot_id = bot.id
+    except Exception:
+        bot_id = None
+    if username and f'@{username}'.casefold() in (text or '').casefold():
+        return True
+    for source, entities in ((text, getattr(message, 'entities', None)),
+                             (getattr(message, 'caption', None) or '',
+                              getattr(message, 'caption_entities', None))):
+        for entity in entities or []:
+            if getattr(entity, 'type', None) == 'text_link' and bot_id \
+                    and getattr(entity, 'url', None) == f'tg://user?id={bot_id}':
+                return True
+            if username and getattr(entity, 'type', None) == 'mention':
+                start = getattr(entity, 'offset', 0) or 0
+                length = getattr(entity, 'length', 0) or 0
+                if source[start:start + length].casefold() == \
+                        f'@{username}'.casefold():
+                    return True
+    return False
+
+
 async def _group_message_allowed(update, context, services) -> bool:
     '''Moderation + reply gate for group messages.'''
     groups = getattr(services, 'groups', None)
@@ -1224,9 +1313,7 @@ async def _group_message_allowed(update, context, services) -> bool:
                 logger.debug('Lead contained flag failed', exc_info=True)
         return False
     text = message.text or message.caption or ''
-    mentioned = bool(
-        context.bot.username
-        and f'@{context.bot.username}'.casefold() in text.casefold())
+    mentioned = _bot_mentioned(message, text, context.bot)
     reply = message.reply_to_message
     reply_to_bot = bool(
         reply and reply.from_user and reply.from_user.id == context.bot.id)
@@ -1239,11 +1326,23 @@ async def _group_message_allowed(update, context, services) -> bool:
         except Exception:
             logger.debug('Group transcript capture failed', exc_info=True)
     # Media without any text/caption still counts as content for gating.
-    return GroupStore.should_reply(
+    allowed = GroupStore.should_reply(
         text or 'media', settings, is_reply_to_bot=reply_to_bot,
         mentioned=mentioned,
         is_bot=bool(sender and sender.is_bot), behaviour=behaviour,
         is_admin=telegram_admin)
+    if not allowed:
+        # Never drop a group message silently: one line per gated
+        # message so "bot group mein jawab nahi de raha" is diagnosable
+        # from the log (muted / mode / admin-exempt / ack / link-only)
+        # instead of looking like the bot never saw the message.
+        logger.info(
+            'Group message not answered: chat=%s mode=%s muted=%s '
+            'mentioned=%s reply_to_bot=%s telegram_admin=%s sender=%s text=%r',
+            chat.id, settings.get('group_mode'), settings.get('bot_muted'),
+            mentioned, reply_to_bot, telegram_admin,
+            getattr(sender, 'id', None), text[:120])
+    return allowed
 
 
 async def moderate_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1266,7 +1365,7 @@ async def retry_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     '''Regenerate the answer to the last message.'''
     services = get_services(context)
     user_id = update.effective_user.id
-    status = StatusReporter(update)
+    status = _status_reporter(update, services)
     async with typing_action(context, update.effective_chat.id):
         outcome = await services.chat.retry(user_id, on_status=status,
                                             include_sources=False)
@@ -1317,7 +1416,7 @@ async def answer_voice_or_video(update: Update, context: ContextTypes.DEFAULT_TY
             '.ogg' if _em.voice else '.mp4')
         os.makedirs(VOICE_DIR, exist_ok=True)
         file_path = os.path.join(VOICE_DIR, f'{media.file_unique_id}{extension}')
-        status = StatusReporter(update)
+        status = _status_reporter(update, services)
         try:
             await tg_file.download_to_drive(custom_path=file_path)
             await _record_media(
@@ -1381,7 +1480,7 @@ async def process_image(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             return
         caption = _em.caption
         if caption:
-            status = StatusReporter(update)
+            status = _status_reporter(update, services)
             async with typing_action(context, update.effective_chat.id):
                 outcome = await services.chat.process_text(
                     user_id, caption, on_status=status, scope=scope,

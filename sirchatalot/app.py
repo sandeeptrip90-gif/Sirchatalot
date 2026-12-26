@@ -634,6 +634,28 @@ def build_application(cfg: AppConfig, db: Database,
             await set_command_menu(application.bot, cfg, db)
         except Exception:
             logger.exception('Could not set the bot command menu')
+        # Privacy Mode decides which group messages Telegram delivers at
+        # all: with it ON (the BotFather default) the bot only receives
+        # commands, @mentions, replies and service messages — ordinary
+        # group chatter never reaches any handler, so group_mode
+        # 'all'/'all_except_admins' silently looks broken in non-admin
+        # groups. There is no Bot API call to change this; surface it
+        # loudly at startup instead of failing silently per message.
+        try:
+            me = await application.bot.get_me()
+            if me is not None and not getattr(
+                    me, 'can_read_all_group_messages', True):
+                logger.warning(
+                    'Telegram Privacy Mode is ON for @%s '
+                    '(can_read_all_group_messages=False): in groups this '
+                    'bot only receives commands, @mentions and replies '
+                    'unless it is a group admin — plain group messages '
+                    'never arrive, so group_mode all/all_except_admins '
+                    'cannot answer them. Fix: BotFather /setprivacy -> '
+                    'Disable for this bot, or make the bot a group '
+                    'admin in each group.', me.username)
+        except Exception:
+            logger.debug('Could not check group privacy mode', exc_info=True)
         await reindex_if_embeddings_changed(services)
         await ingest_common_files(services)
         from sirchatalot.broadcasts import ScheduleService

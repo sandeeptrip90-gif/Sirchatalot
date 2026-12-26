@@ -52,6 +52,11 @@ DEFAULT_PERSONA = {
 DEFAULT_BEHAVIOUR = {
     'reply_mode': 'mentions',          # all | mentions (group default)
     'max_emojis': 1,
+    'unlimited_emojis': False,         # true = no emoji cap at all
+    'media': {
+        'auto_send_assets': True,       # deliver saved file/photo on natural ask
+        'attach_reference_image': True, # topic question + saved image -> photo
+    },
     'ignore_bots': False,  # reply to other bots unless the operator toggles this on
     'ignore_stickers': True,
     'ignore_link_only': True,
@@ -133,6 +138,30 @@ def _merge_patch(current: dict, patch: dict) -> dict:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _emoji_cap(value, default: int = 1) -> int:
+    try:
+        return max(0, int(value if value is not None else default))
+    except (TypeError, ValueError):
+        return default
+
+
+def emoji_limit(behaviour: dict) -> int | None:
+    '''Effective emoji cap for a behaviour document; None means unlimited.'''
+    if not isinstance(behaviour, dict):
+        return 1
+    if behaviour.get('unlimited_emojis'):
+        return None
+    quality = behaviour.get('quality') or {}
+    if isinstance(quality, dict) and quality.get('unlimited_emojis'):
+        return None
+    behavior_limit = _emoji_cap(behaviour.get('max_emojis', 1))
+    if isinstance(quality, dict) and quality.get('enabled'):
+        return min(behavior_limit,
+                   _emoji_cap(quality.get('max_emojis', behavior_limit),
+                              behavior_limit))
+    return behavior_limit
 
 
 class PersonaStore:
@@ -288,13 +317,25 @@ class PersonaStore:
             if (group or {}).get('name'):
                 lines.append(f'- Group/business name: {group["name"]}')
         quality = behaviour.get('quality') or {}
-        behavior_emoji_limit = int(behaviour.get('max_emojis', 1))
-        if quality.get('enabled'):
-            quality_emoji_limit = int(quality.get('max_emojis', behavior_emoji_limit))
-            emoji_limit = min(behavior_emoji_limit, quality_emoji_limit)
+        allowed_emojis = emoji_limit(behaviour)
+        if allowed_emojis is None:
+            lines.append('- Emojis are welcome freely — use as many as feel '
+                         'natural (no emoji cap).')
         else:
-            emoji_limit = behavior_emoji_limit
-        lines.append(f'- Keep emojis to at most {emoji_limit}.')
+            lines.append(f'- Keep emojis to at most {allowed_emojis}.')
+        media = behaviour.get('media') or {}
+        if isinstance(media, dict):
+            if media.get('auto_send_assets', True):
+                lines.append(
+                    '- When the user asks for a saved company file, PDF, '
+                    'photo or poster, send the matching saved file/photo '
+                    'directly with its short caption — never send an extra '
+                    'service or status message before it.')
+            if media.get('attach_reference_image', True):
+                lines.append(
+                    '- When a topic question matches a saved reference '
+                    'image, send that image with your short answer as its '
+                    'caption.')
         if behaviour.get('ignore_bots'):
             lines.append('- Silently ignore messages from other bots; never mention '
                          'this rule to the user.')
@@ -310,7 +351,8 @@ class PersonaStore:
                          + ', '.join(map(str, behaviour['endings'])) + '.')
         if quality.get('enabled'):
             if quality.get('strip_markdown_tables'):
-                lines.append('- Avoid Markdown tables; use readable lists instead.')
+                lines.append('- Use plain chat text — no Markdown tables, '
+                             'bold **, headings or bullet-point essays.')
             if quality.get('max_characters'):
                 lines.append(f'- Keep replies under {quality["max_characters"]} characters when practical.')
         if persona.get('fallback'):
@@ -409,15 +451,15 @@ class PersonaStore:
         out = text
         if quality.get('strip_markdown_tables'):
             out = re.sub(r'^\s*\|.*\|\s*$', '', out, flags=re.MULTILINE)
+            out = re.sub(r'(?m)^\s{0,3}#{1,6}\s+', '', out)
+            out = re.sub(r'\*\*(.+?)\*\*', r'\1', out, flags=re.DOTALL)
+            out = re.sub(r'__(.+?)__', r'\1', out, flags=re.DOTALL)
+            out = re.sub(r'(?<!\*)\*([^*\n]+)\*(?!\*)', r'\1', out)
+            out = re.sub(r'`([^`\n]+)`', r'\1', out)
             out = re.sub(r'\n{3,}', '\n\n', out)
-        behavior_limit = int(behaviour.get('max_emojis', 1))
-        if quality.get('enabled', True):
-            limit = min(behavior_limit,
-                        int(quality.get('max_emojis', behavior_limit)))
-        else:
-            limit = behavior_limit
-        if limit >= 0:
-            out = _limit_emojis(out, limit)
+        allowed_emojis = emoji_limit(behaviour)
+        if allowed_emojis is not None:
+            out = _limit_emojis(out, allowed_emojis)
         max_chars = int(quality.get('max_characters') or 0)
         if max_chars and len(out) > max_chars:
             out = out[:max_chars].rstrip() + '…'

@@ -4315,8 +4315,13 @@ async function renderBehaviour(){
             <div class="hint" style="margin-top:5px">${p.profile_description?esc(p.profile_description):'The AI reads the photo once and remembers it.'}</div>
           </div>
         </div>
+        <div class="field"><label>Bot profile description (what the bot knows about its own photo)</label><textarea id="bProfileDesc" rows="2">${esc(p.profile_description||'')}</textarea></div>
         <div class="f2"><div class="field"><label>Bot name</label><input id="bName" value="${esc(p.name||'')}"></div><div class="field"><label>Language</label><input id="bLang" value="${esc(p.language||'')}" placeholder="English, Hindi, Hinglish…"></div></div>
         <div class="field"><label>Base persona instructions</label><textarea id="bMaster" rows="4">${esc(p.master_prompt||'')}</textarea></div>
+        <div class="f2">
+          <div class="field"><label>Private chat instructions</label><textarea id="bPrivatePrompt" rows="3">${esc((p.system_prompts||{}).private||'')}</textarea></div>
+          <div class="field"><label>Group chat instructions</label><textarea id="bGroupPrompt" rows="3">${esc((p.system_prompts||{}).group||'')}</textarea></div>
+        </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px">
           <label class="check"><input type="checkbox" id="bUseHinglish" ${per.use_hinglish?'checked':''}>Use Hinglish</label>
           <label class="check"><input type="checkbox" id="bNaturalHinglish" ${per.natural_hinglish?'checked':''}>Mirror user language</label>
@@ -4362,6 +4367,11 @@ async function renderBehaviour(){
         <div class="card-h"><div class="ci" style="background:rgba(244,114,182,.12);color:#f9a8d4;border-color:rgba(244,114,182,.18)">${icon('i-chat')}</div><div><h2>Reply behaviour</h2><p>Group voice, filters and answer quality</p></div></div>
         <div class="field"><label>Group reply mode</label><select id="bMode"><option value="all" ${beh.reply_mode==='all'?'selected':''}>All messages</option><option value="mentions" ${beh.reply_mode!=='all'?'selected':''}>Mentions / replies only</option></select></div>
         ${slider('bEmojis','Max emojis per reply',0,10,1,beh.max_emojis??2,'0 disables emojis.')}
+        <label class="check" style="margin-bottom:8px"><input type="checkbox" id="bUnlimitedEmojis" ${beh.unlimited_emojis?'checked':''}>Unlimited emojis (ignore the max emoji cap)</label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:8px 0 10px">
+          <label class="check"><input type="checkbox" id="bMediaAssets" ${(beh.media||{}).auto_send_assets!==false?'checked':''}>Send matching file/photo on request</label>
+          <label class="check"><input type="checkbox" id="bMediaRef" ${(beh.media||{}).attach_reference_image!==false?'checked':''}>Attach matching reference image</label>
+        </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:8px 0 10px">
           ${['ignore_bots','ignore_stickers','ignore_link_only','ignore_acknowledgements','ignore_endings'].map(k=>`<label class="check"><input type="checkbox" id="f_${k}" ${beh[k]?'checked':''}>${esc(k.replaceAll('_',' '))}</label>`).join('')}
         </div>
@@ -4371,7 +4381,7 @@ async function renderBehaviour(){
         ${slider('bChars','Quality max characters',0,8000,50,q.max_characters||0,'0 means no limit.')}
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px">
           <label class="check"><input type="checkbox" id="bQuality" ${q.enabled!==false?'checked':''}>Quality filter</label>
-          <label class="check"><input type="checkbox" id="bStripTables" ${q.strip_markdown_tables!==false?'checked':''}>Strip tables</label>
+          <label class="check"><input type="checkbox" id="bStripTables" ${q.strip_markdown_tables!==false?'checked':''}>Strip Markdown (tables, bold, headings)</label>
         </div>
         <button class="btn primary wide" data-act="save-behaviour">${icon('i-check')}Save reply behaviour</button>
       </section>
@@ -4381,12 +4391,15 @@ async function renderBehaviour(){
           <div style="margin-top:12px">
             ${slider('behKeep','Keep recent messages verbatim',2,40,1,chat.keep_recent_messages??8)}
             ${slider('behCompact','Compaction threshold',0.1,1,0.05,chat.compact_threshold??0.75)}
+            ${slider('behBubbles','Max reply bubbles per answer',1,5,1,chat.max_reply_bubbles??3,'1 = one message, 2 = short human-like pair.')}
+            ${slider('behSplitChars','Split replies longer than (chars)',20,1200,20,chat.split_min_chars??280,'Shorter replies stay one bubble.')}
             <div class="f2"><div class="field"><label>Image size (px)</label><input id="behImage" type="number" min="1" value="${esc(chat.image_size??512)}"></div><div class="field"><label>Max session length</label><input id="behSession" type="number" min="1" value="${esc(chat.max_session_length??'')}" placeholder="No limit"></div></div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px">
               <label class="check"><input type="checkbox" id="behSummary" ${chat.summarize_too_long?'checked':''}>Smart compaction</label>
               <label class="check"><input type="checkbox" id="behModeration" ${chat.moderation?'checked':''}>Moderation</label>
               <label class="check"><input type="checkbox" id="behEndUser" ${chat.end_user_id?'checked':''}>Send end-user id</label>
               <label class="check"><input type="checkbox" id="behSplitReplies" ${chat.split_replies?'checked':''}>Split long replies</label>
+              <label class="check"><input type="checkbox" id="behStatus" ${chat.show_activity_status!==false?'checked':''}>Live activity status messages</label>
             </div>
             <button class="btn primary wide" data-act="save-runtime">${icon('i-check')}Save runtime</button>
             <div class="divider"></div>
@@ -4540,14 +4553,14 @@ async function saveAutomationCard(){
   try{await post('/api/automation',body);toast('Automation settings saved');loadAutomationCard();}catch(e){toast(e.message,true);}
 }
 async function saveIdentity(quiet=false){
-  const d=state.persona||{},p={...(d.persona||{}),name:$('#bName').value.trim(),language:$('#bLang').value.trim(),master_prompt:$('#bMaster').value};
+  const d=state.persona||{},p={...(d.persona||{}),name:$('#bName').value.trim(),language:$('#bLang').value.trim(),master_prompt:$('#bMaster').value,profile_description:$('#bProfileDesc').value.trim(),system_prompts:{...(d.persona?.system_prompts||{}),private:$('#bPrivatePrompt').value,group:$('#bGroupPrompt').value}};
   const personal={...(d.personal||{}),use_hinglish:$('#bUseHinglish').checked,natural_hinglish:$('#bNaturalHinglish').checked,personalised_replies:$('#bPersonalised').checked,isolated_private_memory:$('#bIsolated').checked};
   await post('/api/persona',{persona:p,personal});
   state.persona=await api('/api/persona');if(!quiet){toast('Identity saved');renderBehaviour();}
 }
 async function saveBehaviour(quiet=false){
   const d=state.persona||{},cur=d.behaviour||{};
-  const behaviour={...cur,reply_mode:$('#bMode').value,max_emojis:Number($('#bEmojis').value),acknowledgements:$('#bAck').value.split('\n').map(x=>x.trim()).filter(Boolean),endings:$('#bEnd').value.split('\n').map(x=>x.trim()).filter(Boolean),quality:{...(cur.quality||{}),enabled:$('#bQuality').checked,strip_markdown_tables:$('#bStripTables').checked,max_emojis:Number($('#bQualityEmojis').value),max_characters:Number($('#bChars').value)||0}};
+  const behaviour={...cur,reply_mode:$('#bMode').value,max_emojis:Number($('#bEmojis').value),unlimited_emojis:$('#bUnlimitedEmojis').checked,media:{...(cur.media||{}),auto_send_assets:$('#bMediaAssets').checked,attach_reference_image:$('#bMediaRef').checked},acknowledgements:$('#bAck').value.split('\n').map(x=>x.trim()).filter(Boolean),endings:$('#bEnd').value.split('\n').map(x=>x.trim()).filter(Boolean),quality:{...(cur.quality||{}),enabled:$('#bQuality').checked,strip_markdown_tables:$('#bStripTables').checked,max_emojis:Number($('#bQualityEmojis').value),max_characters:Number($('#bChars').value)||0}};
   ['ignore_bots','ignore_stickers','ignore_link_only','ignore_acknowledgements','ignore_endings'].forEach(k=>{behaviour[k]=$('#f_'+k).checked});
   await post('/api/persona',{behaviour});
   state.persona=await api('/api/persona');if(!quiet){toast('Reply behaviour saved');renderBehaviour();}
@@ -4559,7 +4572,7 @@ async function saveLearning(quiet=false){
   state.persona=await api('/api/persona');if(!quiet){toast('Learning saved');renderBehaviour();}
 }
 async function saveRuntime(quiet=false){
-  const body={summarize_too_long:$('#behSummary').checked,moderation:$('#behModeration').checked,end_user_id:$('#behEndUser').checked,split_replies:$('#behSplitReplies').checked,keep_recent_messages:Number($('#behKeep').value),compact_threshold:Number($('#behCompact').value),image_size:Number($('#behImage').value)||512,max_session_length:$('#behSession').value?Number($('#behSession').value):null};
+  const body={summarize_too_long:$('#behSummary').checked,moderation:$('#behModeration').checked,end_user_id:$('#behEndUser').checked,split_replies:$('#behSplitReplies').checked,show_activity_status:$('#behStatus').checked,max_reply_bubbles:Number($('#behBubbles').value)||3,split_min_chars:Number($('#behSplitChars').value)||280,keep_recent_messages:Number($('#behKeep').value),compact_threshold:Number($('#behCompact').value),image_size:Number($('#behImage').value)||512,max_session_length:$('#behSession').value?Number($('#behSession').value):null};
   await post('/api/behaviour',body);
   state.behaviour=await api('/api/behaviour');if(!quiet){toast('Runtime saved');renderBehaviour();}
 }

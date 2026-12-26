@@ -103,9 +103,17 @@ class ChatConfig(StrictModel):
     image_size: int = Field(default=512, gt=0)
     end_user_id: bool = True
     max_session_length: int | None = Field(default=None, gt=0)
-    # human-like delivery: long Telegram answers are split into 2-3 short
+    # human-like delivery: long Telegram answers are split into short
     # messages sent one after another with typing delays between them.
     split_replies: bool = True
+    # How many chat bubbles one answer may be split into, and the length
+    # above which splitting starts (shorter replies stay one bubble).
+    max_reply_bubbles: int = Field(default=3, ge=1, le=5)
+    split_min_chars: int = Field(default=280, ge=20, le=4000)
+    # Live tool-activity message (e.g. "Searching documents...") while the
+    # model works. Off = only the typing indicator, so no extra status
+    # message ever appears before a reply or media.
+    show_activity_status: bool = True
 
 
 class StyleConfig(StrictModel):

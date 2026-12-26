@@ -109,13 +109,14 @@ class StatusReporter:
     '''Live tool-activity status: a small message created on first update,
     edited on subsequent ones and deleted before the final answer.'''
 
-    def __init__(self, update: Update):
+    def __init__(self, update: Update, enabled: bool = True):
         self.update = update
         self.message = None
         self._last_text = None
+        self.enabled = enabled
 
     async def __call__(self, text: str) -> None:
-        if not text or text == self._last_text:
+        if not self.enabled or not text or text == self._last_text:
             return
         self._last_text = text
         try:

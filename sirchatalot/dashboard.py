@@ -240,7 +240,8 @@ async def apply_overrides(cfg, db: Database) -> None:
     chat = overrides.get('chat') or {}
     for key in ('summarize_too_long', 'compact_threshold', 'keep_recent_messages',
                 'moderation', 'image_size', 'end_user_id', 'max_session_length',
-                'split_replies'):
+                'split_replies', 'max_reply_bubbles', 'split_min_chars',
+                'show_activity_status'):
         if key in chat:
             setattr(cfg.chat, key, chat[key])
     files = overrides.get('files') or {}
@@ -4954,7 +4955,8 @@ class DashboardServer:
             await self._persona_store().save_persona({'master_prompt': message})
         for key in ('summarize_too_long', 'compact_threshold', 'keep_recent_messages',
                     'moderation', 'image_size', 'end_user_id', 'max_session_length',
-                    'split_replies'):
+                    'split_replies', 'max_reply_bubbles', 'split_min_chars',
+                    'show_activity_status'):
             if key in body:
                 setattr(self.cfg.chat, key, body[key])
         chat = self.cfg.chat.model_dump()
@@ -5997,12 +5999,12 @@ class DashboardServer:
                   'ALWAYS include persona.master_prompt whenever a persona or baseline identity is described: copy the base-persona section of the instruction (e.g. the text after "Base persona:") into master_prompt, even if similar points also appear in styles or system_prompts; never omit master_prompt and never return it empty when personality instructions are given. '
                   'Allowed top-level keys: persona, behaviour, learning, personal, groups, runtime. '
                   'persona fields: name, age, language, master_prompt, company{name,role,join_link,platform_link,end_goal,notes,facts}, system_prompts{private,group}, keyword_responses (object of text replies), fallback, styles (object keyed by style name with description and system_message; use null only to remove a specifically named style), prewritten_messages{welcome,left,dm_welcome}. '
-                  'behaviour fields: reply_mode (all|mentions), max_emojis (integer 0-10), ignore_bots, ignore_stickers, ignore_link_only, ignore_acknowledgements, ignore_endings, acknowledgements (array of strings), endings (array of strings), quality{enabled, max_emojis (integer 0-10), strip_markdown_tables, max_characters (integer 0-8000; 0 = no limit)}. '
+                  'behaviour fields: reply_mode (all|mentions), max_emojis (integer 0-10), unlimited_emojis (bool; true = no emoji cap), media{auto_send_assets (bool; send matching saved file/photo directly when asked), attach_reference_image (bool; send matching saved image with the answer)}, ignore_bots, ignore_stickers, ignore_link_only, ignore_acknowledgements, ignore_endings, acknowledgements (array of strings), endings (array of strings), quality{enabled, max_emojis (integer 0-10), strip_markdown_tables, max_characters (integer 0-8000; 0 = no limit)}. '
                   'learning fields: lessons (array of {text}), allowed_links, blocked_links, link_policy (allow|block), auto_learn (true to learn automatically from chats). '
                   'groups fields (global group defaults): group_mode (all|mentions), bot_muted, links_allowed, link_removal, abuse_removal, fraud_removal, bot_removal, flood_enabled, flood_limit (integer 1-100), flood_window_seconds (integer 1-300), blocked_keywords (array of strings), name, join_link, welcome_message, goodbye_message, notes. '
                   'personal fields: first_dm_welcome,use_hinglish,natural_hinglish,learning_from_corrections,personalised_replies,isolated_private_memory,no_group_join_pressure,full_memory_note. '
                   'runtime fields: style (only an existing style name from this list, or null: '
-                  + json.dumps(list(configured_styles)) + '), summarize_too_long (bool), moderation (bool), keep_recent_messages (integer 2-40), compact_threshold (number 0.1-1), image_size (integer > 0), end_user_id (bool), max_session_length (integer > 0 or null), split_replies (bool; split long Telegram replies into short successive messages). '
+                  + json.dumps(list(configured_styles)) + '), summarize_too_long (bool), moderation (bool), keep_recent_messages (integer 2-40), compact_threshold (number 0.1-1), image_size (integer > 0), end_user_id (bool), max_session_length (integer > 0 or null), split_replies (bool; split long Telegram replies into short successive messages), max_reply_bubbles (integer 1-5; maximum chat bubbles per answer, 1-2 = short human-like replies), split_min_chars (integer 20-4000; replies shorter than this stay one bubble), show_activity_status (bool; false = never send a live tool-status message before replies or media). '
                   'Omit every unspecified field. Use correct JSON types; facts, acknowledgements, endings, links and messages are arrays of strings. '
                   'Copy EVERY explicitly stated setting into its matching field, even when it appears in its own section of the instruction: include system_prompts when private or group instructions are stated, allowed_links when allowed links are listed, blocked_links when blocked links are listed, and set natural_hinglish separately from use_hinglish (a mirror-the-language instruction means natural_hinglish).')
         try:
@@ -6156,6 +6158,8 @@ class DashboardServer:
                 'behaviour.quality.max_characters': (0, 8000),
                 'runtime.keep_recent_messages': (2, 40),
                 'runtime.compact_threshold': (0.1, 1.0),
+                'runtime.max_reply_bubbles': (1, 5),
+                'runtime.split_min_chars': (20, 4000),
                 'groups.flood_limit': (1, 100),
                 'groups.flood_window_seconds': (1, 300),
             }

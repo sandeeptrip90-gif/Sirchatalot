@@ -169,6 +169,32 @@ async def test_prompt_and_quality_use_one_effective_emoji_limit(db):
     assert (await persona.apply_quality('😀😀😀')).count('😀') == 1
 
 
+async def test_quality_strips_markdown_formatting(db):
+    persona = PersonaStore(db)
+    out = await persona.apply_quality(
+        '**₹300** deposit aur `6%` bonus\n## Plan\n- **bold** line')
+    assert out == '₹300 deposit aur 6% bonus\nPlan\n- bold line'
+    await persona.save_behaviour(
+        {'quality': {'strip_markdown_tables': False}})
+    assert await persona.apply_quality('**₹300**') == '**₹300**'
+
+
+async def test_unlimited_emojis_and_media_toggles(db):
+    persona = PersonaStore(db)
+    await persona.save_behaviour({'max_emojis': 1, 'unlimited_emojis': True})
+    out = await persona.apply_quality('Hi 😀😀😀🔥🔥 there')
+    assert out == 'Hi 😀😀😀🔥🔥 there'
+    prompt = await persona.prompt_block()
+    assert 'no emoji cap' in prompt
+    assert 'Keep emojis to at most' not in prompt
+    await persona.save_behaviour({
+        'media': {'auto_send_assets': False,
+                  'attach_reference_image': False}})
+    prompt = await persona.prompt_block()
+    assert 'send the matching saved file/photo' not in prompt
+    assert 'matches a saved reference image' not in prompt
+
+
 async def test_lesson_actions_add_list_replace_forget(db):
     persona = PersonaStore(db)
     ok, _ = await persona.lesson_action('Never share prices')
@@ -701,6 +727,27 @@ async def test_question_attaches_reference_image_with_behaviour_caption(db):
         upd, fake_ctx, services, 'hello kaisi ho?',
         'Mai theek hoon, tum batao') is False
     assert photos == [] and texts == []
+
+
+def test_reference_image_ignores_company_brand_tokens():
+    '''Generic company-name questions must not attach a random poster;
+    specific topic words still match the right image.'''
+    from sirchatalot.tg import handlers
+
+    assets = [
+        {'filename': 'loss.png', 'kind': 'image',
+         'tag': 'Spurs Live Loss Protection', 'excerpt': ''},
+        {'filename': 'income.png', 'kind': 'image',
+         'tag': 'Spurs Live Income Plan', 'excerpt': ''},
+    ]
+    brand = {'spurs', 'live'}
+    assert handlers._reference_image_doc(
+        assets, 'Spurs Live ke baare me batao', brand) is None
+    match = handlers._reference_image_doc(
+        assets, 'income plan ke baare me batao', brand)
+    assert match is assets[1]
+    assert handlers._reference_image_doc(
+        assets, 'income plan ke baare me batao', set()) is not None
 
 
 async def test_rag_knowledge_files_are_never_delivered(db):

@@ -607,6 +607,14 @@ class GroupStore:
         stripped = (text or '').strip()
         if not stripped:
             return False
+        # A message explicitly addressed to the bot (mention or reply)
+        # always gets an answer: the ack/ending/link-only suppressions
+        # below exist for ambient chatter the bot was not asked about,
+        # and dropping "@bot ok" or a reply-to-bot containing only a
+        # link made the bot look dead in groups.
+        addressed = bool(mentioned or is_reply_to_bot)
+        if addressed:
+            return True
         lowered = stripped.casefold().strip(' .!?')
         if behaviour.get('ignore_acknowledgements', True) and lowered in {
                 str(x).casefold() for x in behaviour.get('acknowledgements', [])}:
@@ -621,4 +629,4 @@ class GroupStore:
             return True
         if mode == 'all_except_admins':
             return not is_admin
-        return bool(mentioned or is_reply_to_bot)
+        return False

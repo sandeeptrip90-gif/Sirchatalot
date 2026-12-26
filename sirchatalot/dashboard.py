@@ -4923,6 +4923,14 @@ class DashboardServer:
         key = str(request.query.get('key') or '')
         if not bucket or not key or '..' in key.split('/'):
             return self._fail('A valid bucket and key are required', 400)
+        # Bot isolation for profile pictures: only the active bot's own
+        # per-bot key (`profile/<bot>/profile.jpg`) may be served here.
+        # The legacy shared key (`profile/profile.jpg`) and every other
+        # bot's key return 404, so one bot's pic can never leak into
+        # another bot's dashboard/chat through a copied URL.
+        if key.startswith('profile/') and \
+                key != f'profile/{self._cache_bot_key()}/profile.jpg':
+            return self._fail('Profile image not found for this bot', 404)
         try:
             client = await self._media_storage_client()
         except StorageError as exc:

@@ -3070,6 +3070,38 @@ async def test_storage_object_proxy_streams_from_bucket(api, monkeypatch):
         assert missing.status == 404
 
 
+async def test_storage_object_profile_keys_are_bot_scoped(api, monkeypatch):
+    '''Profile pictures are per-bot: only the active bot's own
+    profile/<bot>/profile.jpg key serves; other bots' keys and the
+    legacy shared profile/profile.jpg key return 404.'''
+    from aiohttp.test_utils import TestServer
+
+    from sirchatalot.storage import S3Storage
+    app, _objects, buckets = _stub_s3_app()
+    buckets.add('media-bucket')
+    async with TestServer(app) as server:
+        client = S3Storage(f'http://127.0.0.1:{server.port}', 'AKID', 'secret',
+                           bucket='media-bucket')
+        await client.put_object('profile/primary/profile.jpg', b'primary pic', 'image/jpeg')
+        await client.put_object('profile/otherbot/profile.jpg', b'other pic', 'image/jpeg')
+        await client.put_object('profile/profile.jpg', b'legacy shared', 'image/jpeg')
+
+        async def fake_client(self, body=None):
+            return client
+
+        monkeypatch.setattr(DashboardServer, '_media_storage_client', fake_client)
+        own = await api.get(
+            '/api/storage/object?bucket=media-bucket&key=profile/primary/profile.jpg')
+        assert own.status == 200
+        assert await own.read() == b'primary pic'
+        other = await api.get(
+            '/api/storage/object?bucket=media-bucket&key=profile/otherbot/profile.jpg')
+        assert other.status == 404
+        legacy = await api.get(
+            '/api/storage/object?bucket=media-bucket&key=profile/profile.jpg')
+        assert legacy.status == 404
+
+
 def test_telegram_reply_context_extraction():
     '''Telegram replies carry role, quoted text and the quoted date.'''
     from datetime import datetime, timezone

@@ -47,6 +47,27 @@ def normalized_instruction_sections(persona: dict) -> dict:
             for key in INSTRUCTION_SECTION_KEYS}
 
 
+def compose_instruction_text(persona: dict) -> str:
+    '''The ONE instruction text shown in the dashboard's single prompt box.
+
+    Priority: the canonical ``instruction_text`` field; otherwise the
+    legacy split fields (master_prompt + the 8 sections) composed into
+    one document, so existing bots migrate with zero retyping.'''
+    persona = persona or {}
+    text = str(persona.get('instruction_text') or '').strip()
+    if text:
+        return text
+    parts = []
+    master = str(persona.get('master_prompt') or '').strip()
+    if master:
+        parts.append(master)
+    sections = normalized_instruction_sections(persona)
+    for key, title in INSTRUCTION_SECTIONS:
+        if sections.get(key):
+            parts.append(f'## {title}\n{sections[key]}')
+    return '\n\n'.join(parts).strip()
+
+
 DEFAULT_PERSONA = {
     'name': '',
     'age': None,
@@ -61,6 +82,7 @@ DEFAULT_PERSONA = {
         'facts': [],
     },
     'master_prompt': '',
+    'instruction_text': '',
     'instruction_sections': {key: '' for key in INSTRUCTION_SECTION_KEYS},
     'profile_image': '',
     'profile_description': '',
@@ -217,6 +239,14 @@ class PersonaStore:
         # instructions. Do not silently replace it with a baked-in persona.
         if 'master_prompt' in clean:
             clean['master_prompt'] = str(clean['master_prompt']).strip()
+        if 'instruction_text' in clean:
+            # Single-box UI: the instruction text IS the persona prompt.
+            # Keep master_prompt in sync so every consumer (prompt_block,
+            # command menus, legacy saves) reads the same canonical text.
+            clean['instruction_text'] = str(
+                clean.get('instruction_text') or '').strip()[:30000]
+            if clean['instruction_text']:
+                clean['master_prompt'] = clean['instruction_text']
         if isinstance(clean.get('instruction_sections'), dict):
             clean['instruction_sections'] = {
                 key: str(value or '').strip()[:8000]
@@ -280,7 +310,11 @@ class PersonaStore:
         personal = await self.get_personal()
 
         lines = ['\n# Persona']
-        master_prompt = str(persona.get('master_prompt') or '').strip()
+        # Single-box instruction text is canonical when set; otherwise the
+        # legacy master_prompt (sections render separately below).
+        instruction_text = str(persona.get('instruction_text') or '').strip()
+        master_prompt = instruction_text or str(
+            persona.get('master_prompt') or '').strip()
         if master_prompt:
             lines.append(master_prompt)
         style = (persona.get('styles') or {}).get(style_name or '')
@@ -336,9 +370,11 @@ class PersonaStore:
 
         # Single instruction page: the 8 operator sections. Rendered after
         # the configured organisation facts so Guardrails can override any
-        # conflicting marketing claim elsewhere in the documents.
+        # conflicting marketing claim elsewhere in the documents. Skipped
+        # when the canonical single-box instruction_text is set (it already
+        # contains the whole document — rendering both would duplicate it).
         sections = normalized_instruction_sections(persona)
-        if any(sections.values()):
+        if not instruction_text and any(sections.values()):
             lines.append('\n# Instruction page (single control document)')
             lines.append('These sections control the whole agent. '
                          'Guardrails override every other section and '

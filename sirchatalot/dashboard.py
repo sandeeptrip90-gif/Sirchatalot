@@ -46,7 +46,7 @@ from sirchatalot.logging_setup import get_logger
 from sirchatalot.multi_bot import PRIMARY_BOT_ID, BotManager, BotRuntime
 from sirchatalot.persona import (DEFAULT_BEHAVIOUR, DEFAULT_LEARNING,
                                  DEFAULT_PERSONA, DEFAULT_PERSONAL,
-                                 PersonaStore)
+                                 PersonaStore, compose_instruction_text)
 
 logger = get_logger('dashboard')
 
@@ -5887,6 +5887,10 @@ class DashboardServer:
             # Last prompt given in "Describe your bot once" — rendered back
             # into that textarea on every load (see renderBehaviour).
             'describe_prompt': await self._get_describe_prompt(),
+            # Canonical single-box instruction (composed from legacy
+            # master_prompt/sections for bots not yet migrated).
+            'instruction_text': compose_instruction_text(
+                await store.get_persona()),
             'describe_prompt_updated_at': str(
                 await self.db.get_meta(DESCRIBE_PROMPT_UPDATED_KEY) or ''),
             'defaults': {
@@ -6097,7 +6101,7 @@ class DashboardServer:
             # unambiguous, so fold them back before validation.
             persona_only = {
                 'name', 'age', 'language', 'master_prompt',
-                'instruction_sections', 'company',
+                'instruction_text', 'instruction_sections', 'company',
                 'system_prompts', 'keyword_responses', 'fallback', 'styles',
                 'prewritten_messages',
             }

@@ -4287,26 +4287,25 @@ async function ensurePersona(){
 async function renderBehaviour(){
   await ensurePersona();
   const d=state.persona||{},p=d.persona||{},beh=d.behaviour||{},q=beh.quality||{},learn=d.learning||{},per=d.personal||{},b=state.behaviour||{},chat=b.chat||{};
-  const ip=p.instruction_sections||{};
   let draft='';try{draft=localStorage.getItem(PROMPT_KEY)||''}catch(e){}
-  // Always show the prompt that was given: prefer this browser's unsaved
-  // draft, otherwise fall back to the server-saved instruction (which is
-  // what survives on other browsers/devices and after cache clears).
-  const serverPrompt=String(d.describe_prompt||'');
-  if(!draft.trim()&&serverPrompt){draft=serverPrompt;savePromptDraft(serverPrompt);}
+  // ONE instruction box (Sarvam-style): this single text controls the
+  // whole agent. Prefer this browser's unsaved draft, otherwise the
+  // server-saved canonical instruction (composed from legacy fields).
+  const serverInstruction=String(d.instruction_text||d.describe_prompt||'');
+  if(!draft.trim()&&serverInstruction){draft=serverInstruction;savePromptDraft(serverInstruction);}
   $('#view').innerHTML=`
   <section class="card" style="margin-bottom:14px">
-    <div class="card-h"><div class="ci">${icon('i-spark')}</div><div><h2>Describe your bot once</h2><p>Paste plain-language instructions — AI turns them into every setting below.</p></div><div class="right"><span class="badge violet">Smart setup</span></div></div>
-    <textarea id="promptConfigInput" class="prompt-area" placeholder="Tell the AI what kind of bot you want…" oninput="savePromptDraft(this.value)">${esc(draft)}</textarea>
+    <div class="card-h"><div class="ci">${icon('i-spark')}</div><div><h2>Agent instruction</h2><p>Ek hi prompt — isi se pura persona + behaviour control hota hai. Update dabao, AI saari settings bana degi.</p></div><div class="right"><span class="badge violet">1 prompt = pura agent</span></div></div>
+    <textarea id="instructionBox" class="prompt-area" rows="14" placeholder="Apne bot ko yahan describe karo — naam, role, tone, facts, plans, rules, guardrails sab isi ek box me…" oninput="savePromptDraft(this.value)">${esc(draft)}</textarea>
     <div class="row" style="margin-top:9px">
       <button class="btn sm ghost" data-act="prompt-example">Load complete example</button>
       <button class="btn sm ghost" data-act="prompt-clear">Clear</button>
       <button class="btn primary sm" data-act="prompt-generate">${icon('i-spark')}Update</button>
-      <span class="hint" style="margin-left:auto">Review the generated JSON before applying.</span>
+      <span class="hint" style="margin-left:auto">Update → neeche summary dekho → Apply dabao.</span>
     </div>
     <div id="promptReview" style="display:none;margin-top:12px">
-      <div class="field"><label>Generated settings (editable JSON)</label><textarea id="promptConfigPreview" class="json-area" spellcheck="false"></textarea></div>
-      <button class="btn primary wide" data-act="prompt-apply">${icon('i-check')}Apply approved changes</button>
+      <div class="field"><label>Update summary</label><div id="promptSummary" class="hint" style="white-space:pre-line"></div></div>
+      <button class="btn primary wide" data-act="prompt-apply">${icon('i-check')}Apply — pura agent update karo</button>
     </div>
   </section>
   <div class="beh-grid">
@@ -4323,11 +4322,7 @@ async function renderBehaviour(){
         </div>
         <div class="field"><label>Bot profile description (what the bot knows about its own photo)</label><textarea id="bProfileDesc" rows="2">${esc(p.profile_description||'')}</textarea></div>
         <div class="f2"><div class="field"><label>Bot name</label><input id="bName" value="${esc(p.name||'')}"></div><div class="field"><label>Language</label><input id="bLang" value="${esc(p.language||'')}" placeholder="English, Hindi, Hinglish…"></div></div>
-        <div class="field"><label>Base persona instructions</label><textarea id="bMaster" rows="4">${esc(p.master_prompt||'')}</textarea></div>
-        <div class="f2">
-          <div class="field"><label>Private chat instructions</label><textarea id="bPrivatePrompt" rows="3">${esc((p.system_prompts||{}).private||'')}</textarea></div>
-          <div class="field"><label>Group chat instructions</label><textarea id="bGroupPrompt" rows="3">${esc((p.system_prompts||{}).group||'')}</textarea></div>
-        </div>
+        <div class="hint" style="margin-bottom:8px">Persona instructions upar wale ek hi Instruction box se hote hain.</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px">
           <label class="check"><input type="checkbox" id="bUseHinglish" ${per.use_hinglish?'checked':''}>Use Hinglish</label>
           <label class="check"><input type="checkbox" id="bNaturalHinglish" ${per.natural_hinglish?'checked':''}>Mirror user language</label>
@@ -4335,11 +4330,6 @@ async function renderBehaviour(){
           <label class="check"><input type="checkbox" id="bIsolated" ${per.isolated_private_memory?'checked':''}>Isolated private memory</label>
         </div>
         <button class="btn primary wide" data-act="save-identity">${icon('i-check')}Save identity & language</button>
-      </section>
-      <section class="card">
-        <div class="card-h"><div class="ci" style="background:rgba(139,92,246,.12);color:#c4b5fd">${icon('i-spark')}</div><div><h2>Instruction page</h2><p>Single control document — isi 1 page se pura agent chalta hai (guardrails sabse upar)</p></div><div class="right"><span class="badge violet">8 sections</span></div></div>
-        ${[['greeting','1 · Greeting','Pehla private message (DM welcome fallback). {name} placeholder chalega — pehli line exact greeting banti hai.'],['persona','2 · Persona','Bot ki pehchan: naam, role, voice, tone, language.'],['environment','3 · Environment & Situation','Channel (private/group), market, dynamic values (user naam, group mode).'],['objective','4 · Objective','End goal: user ko help + naturally convince karke join karwana.'],['speaking_style','5 · Speaking Style Rules','1–2 bubbles, Hinglish, bold/italic highlight, emojis — short aur clear.'],['facts','6 · Facts','Sirf yehi facts bolo. Jo yahan nahi hai wo invent mat karo (office, registration, partnership).'],['conversation_guidelines','7 · Conversation Guidelines','Flow: greet → jawab → benefit → invite → close. Media direct, koi extra status nahi.'],['guardrails','8 · Guardrails','Sabse upar wale rules: jhootha proof nahi, profit guarantee nahi, link repeat nahi, refusal respect.']].map(([k,t,h])=>`<div class="field" style="margin-bottom:7px"><label>${t}</label><textarea id="ip_${k}" rows="3">${esc(ip[k]||'')}</textarea><div class="hint" style="margin-top:2px">${h}</div></div>`).join('')}
-        <button class="btn primary wide" data-act="save-instruction-page">${icon('i-check')}Save instruction page</button>
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(34,211,238,.12);color:#67e8f9;border-color:rgba(34,211,238,.18)">${icon('i-zap')}</div><div><h2>Learning</h2><p>Lessons, links and automatic learning</p></div><div class="right"><span class="badge lime">Autosave settings toggles</span></div></div>
@@ -4585,16 +4575,17 @@ async function saveAutomationCard(){
   try{await post('/api/automation',body);toast('Automation settings saved');loadAutomationCard();}catch(e){toast(e.message,true);}
 }
 async function saveIdentity(quiet=false){
-  const d=state.persona||{},p={...(d.persona||{}),name:$('#bName').value.trim(),language:$('#bLang').value.trim(),master_prompt:$('#bMaster').value,profile_description:$('#bProfileDesc').value.trim(),system_prompts:{...(d.persona?.system_prompts||{}),private:$('#bPrivatePrompt').value,group:$('#bGroupPrompt').value}};
+  const d=state.persona||{};
+  // Persona instructions live ONLY in the single instruction box above;
+  // identity save handles name/language/photo + personal toggles.
+  const p={...(d.persona||{}),name:$('#bName').value.trim(),language:$('#bLang').value.trim(),profile_description:$('#bProfileDesc').value.trim()};
+  delete p.master_prompt;delete p.system_prompts;delete p.instruction_sections;delete p.instruction_text;
+  const box=$('#instructionBox');
+  if(box&&box.value.trim()&&box.value.trim()!==(d.instruction_text||''))p.instruction_text=box.value;
   const personal={...(d.personal||{}),use_hinglish:$('#bUseHinglish').checked,natural_hinglish:$('#bNaturalHinglish').checked,personalised_replies:$('#bPersonalised').checked,isolated_private_memory:$('#bIsolated').checked};
   await post('/api/persona',{persona:p,personal});
+  if(p.instruction_text){savePromptDraft(p.instruction_text);await post('/api/persona',{describe_prompt:p.instruction_text});}
   state.persona=await api('/api/persona');if(!quiet){toast('Identity saved');renderBehaviour();}
-}
-async function saveInstructionPage(quiet=false){
-  const sections={};
-  ['greeting','persona','environment','objective','speaking_style','facts','conversation_guidelines','guardrails'].forEach(k=>{const el=$('#ip_'+k);sections[k]=el?el.value:'';});
-  await post('/api/persona',{persona:{instruction_sections:sections}});
-  state.persona=await api('/api/persona');if(!quiet){toast('Instruction page saved — pura agent isi se control hota hai');renderBehaviour();}
 }
 async function saveBehaviour(quiet=false){
   const d=state.persona||{},cur=d.behaviour||{};
@@ -5822,8 +5813,8 @@ async function handleAction(act,el){
     case 'rag-cancel-edit':ragEdit=null;return renderKnowledge();
     case 'rag-search':return ragSearch();
     case 'rag-config':return ragSaveConfig();
-    case 'prompt-example':$('#promptConfigInput').value=COMPLETE_PROMPT_EXAMPLE;savePromptDraft(COMPLETE_PROMPT_EXAMPLE);toast('Example loaded — replace every [bracketed] value');return;
-    case 'prompt-clear':$('#promptConfigInput').value='';savePromptDraft('');$('#promptReview').style.display='none';try{await post('/api/persona',{describe_prompt:''})}catch(e){}return;
+    case 'prompt-example':$('#instructionBox').value=COMPLETE_PROMPT_EXAMPLE;savePromptDraft(COMPLETE_PROMPT_EXAMPLE);toast('Example loaded — replace every [bracketed] value');return;
+    case 'prompt-clear':$('#instructionBox').value='';savePromptDraft('');pendingPromptPatch=null;$('#promptReview').style.display='none';try{await post('/api/persona',{describe_prompt:'',persona:{instruction_text:'',master_prompt:''}})}catch(e){}return;
     case 'prompt-generate':return generatePromptPatch(el);
     case 'prompt-apply':return applyPromptPatch();
     case 'profile-decode':{
@@ -5836,7 +5827,6 @@ async function handleAction(act,el){
       return;
     }
     case 'save-identity':return saveIdentity();
-    case 'save-instruction-page':return saveInstructionPage();
     case 'save-behaviour':return saveBehaviour();
     case 'save-learning':return saveLearning();
     case 'save-runtime':return saveRuntime();
@@ -5957,8 +5947,18 @@ function fillComposer(text){
   toast('Moved to the broadcast overlay');
   t.focus();
 }
+let pendingPromptPatch=null;
+function summarizePatch(patch){
+  const lines=[];
+  for(const [k,v] of Object.entries(patch||{})){
+    if(v&&typeof v==='object'&&!Array.isArray(v))lines.push(`${k}: ${Object.keys(v).join(', ')}`);
+    else if(Array.isArray(v))lines.push(`${k}: ${v.length} item(s)`);
+    else lines.push(`${k}: ${String(v).slice(0,80)}`);
+  }
+  return lines.join('\n');
+}
 async function generatePromptPatch(el){
-  const prompt=($('#promptConfigInput')?.value||'').trim();
+  const prompt=($('#instructionBox')?.value||'').trim();
   if(!prompt)return toast('Paste bot instructions first',true);
   savePromptDraft(prompt);
   el.disabled=true;const old=el.innerHTML;const started=Date.now();
@@ -5968,23 +5968,24 @@ async function generatePromptPatch(el){
     const r=await post('/api/persona/prompt-preview',{prompt});
     const patch=r.patch||{};
     if(!Object.keys(patch).length)return toast('No supported settings were detected',true);
-    $('#promptConfigPreview').value=JSON.stringify(patch,null,2);
+    pendingPromptPatch=patch.patch&&typeof patch.patch==='object'?patch.patch:patch;
+    const sum=$('#promptSummary');if(sum)sum.textContent=summarizePatch(pendingPromptPatch);
     $('#promptReview').style.display='block';
     $('#promptReview').scrollIntoView({behavior:'smooth',block:'nearest'});
-    toast('Review the generated settings, then apply');
+    toast('Summary dekho, phir Apply dabao — pura agent update hoga');
   }catch(e){toast(e.message,true)}
   finally{clearInterval(timer);el.disabled=false;el.innerHTML=old}
 }
 async function applyPromptPatch(){
-  let patch;
-  try{patch=JSON.parse($('#promptConfigPreview').value)}catch(e){return toast('Preview is not valid JSON',true)}
-  patch=patch.patch&&typeof patch.patch==='object'?patch.patch:patch;
-  const givenPrompt=($('#promptConfigInput')?.value||'').trim();
+  if(!pendingPromptPatch)return toast('Pehle Update dabao, phir summary dekh kar Apply karo',true);
+  const patch=pendingPromptPatch;
+  const givenPrompt=($('#instructionBox')?.value||'').trim();
   try{
-    // Persist the exact instruction server-side so the textarea always
-    // shows what prompt was given, on any browser/device.
+    // Persist the exact instruction server-side so the single box always
+    // shows what prompt was given, on any browser/device. The box text
+    // is the canonical persona prompt (master_prompt synced server-side).
     if(givenPrompt){savePromptDraft(givenPrompt);await post('/api/persona',{describe_prompt:givenPrompt});}
-    if(patch.persona)await post('/api/persona',{persona:patch.persona});
+    await post('/api/persona',{persona:{...(patch.persona||{}),instruction_text:givenPrompt}});
     if(patch.groups)await post('/api/groups',{global:true,settings:patch.groups});
     if(patch.behaviour)await post('/api/persona',{behaviour:patch.behaviour});
     if(patch.learning)await post('/api/persona',{learning:patch.learning});
@@ -6064,8 +6065,7 @@ document.addEventListener('input',e=>{
   const t=e.target,id=t.id||'';
   if(id.startsWith('gd_')){queueAutosave('defaults',()=>saveDefaultsQuiet());return;}
   if(id.startsWith('g_')&&state.openGroupId){queueAutosave('group',()=>saveGroupQuiet());return;}
-  if(id.startsWith('ip_')){queueAutosave('instruction',()=>saveInstructionPage(true));return;}
-  if(['bName','bLang','bMaster'].includes(id)){if($('#bName'))queueAutosave('identity',()=>saveIdentity(true));return;}
+  if(['bName','bLang'].includes(id)){if($('#bName'))queueAutosave('identity',()=>saveIdentity(true));return;}
   if(['lAllowed','lBlocked'].includes(id)){if($('#lAutoLearn'))queueAutosave('learning',()=>saveLearning(true));return;}
   if(['bAck','bEnd'].includes(id)){if($('#bMode'))queueAutosave('behaviour',()=>saveBehaviour(true));return;}
   if(['behImage','behSession'].includes(id)){if($('#behSummary'))queueAutosave('runtime',()=>saveRuntime(true));return;}

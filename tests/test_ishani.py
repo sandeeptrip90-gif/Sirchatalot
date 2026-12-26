@@ -206,6 +206,31 @@ async def test_instruction_page_sections_control_prompt_and_greeting(db):
     assert welcome == 'Hii Rohan! Main Sharvari, Spurs Live se 😊'
 
 
+async def test_single_instruction_text_is_canonical_prompt(db):
+    '''One-box UI: instruction_text syncs master_prompt, composes from
+    legacy fields when unset, and prompt_block renders it once (no
+    duplicate section dump).'''
+    from sirchatalot.persona import compose_instruction_text
+    persona = PersonaStore(db)
+    await persona.save_persona({
+        'master_prompt': 'Legacy master line.',
+        'instruction_sections': {'facts': 'Legacy facts line.',
+                                 'guardrails': 'Legacy guardrail line.'},
+    })
+    composed = compose_instruction_text(await persona.get_persona())
+    assert 'Legacy master line.' in composed
+    assert '## Facts' in composed and 'Legacy facts line.' in composed
+    assert '## Guardrails' in composed
+
+    await persona.save_persona({'instruction_text': 'ONE BOX PROMPT v1'})
+    saved = await persona.get_persona()
+    assert saved['instruction_text'] == 'ONE BOX PROMPT v1'
+    assert saved['master_prompt'] == 'ONE BOX PROMPT v1'
+    block = await persona.prompt_block()
+    assert block.count('ONE BOX PROMPT v1') == 1
+    assert '# Instruction page (single control document)' not in block
+
+
 async def test_unlimited_emojis_and_media_toggles(db):
     persona = PersonaStore(db)
     await persona.save_behaviour({'max_emojis': 1, 'unlimited_emojis': True})
@@ -1335,7 +1360,7 @@ def test_dedicated_telegram_and_behaviour_pages():
         dashboard = f.read()
     # One page now carries the old Telegram and Behaviour controls.
     for marker in ('data-nav="studio"', 'data-nav="audience"',
-                   'data-nav="behaviour"', 'id="promptConfigInput"',
+                   'data-nav="behaviour"', 'id="instructionBox"',
                    'data-act="prompt-example"', 'id="bcPicks"',
                    'data-act="group-member"',
                    'data-act="group-message"', '/api/telegram/ai-plan',
@@ -1344,6 +1369,12 @@ def test_dedicated_telegram_and_behaviour_pages():
     # the redundant first-DM control is gone from every surface
     assert 'id="pcWelcome"' not in behaviour
     assert 'id="pcWelcome"' not in dashboard
+    # Sarvam-style single prompt box: old multi-box prompt UI is gone
+    for gone in ('id="promptConfigInput"', 'id="promptConfigPreview"',
+                 'id="bMaster"', 'id="bPrivatePrompt"', 'id="bGroupPrompt"',
+                 'id="ip_greeting"', 'id="ip_guardrails"',
+                 'data-act="save-instruction-page"'):
+        assert gone not in dashboard, gone
 
 
 def test_knowledge_base_ui_in_unified_dashboard():
@@ -6296,7 +6327,7 @@ def test_prompt_setup_has_complete_example_and_sliders():
                     'Groups (global defaults):'):
         assert section in html, section
     # a prompt-created style is saved before groups and runtime are applied
-    assert (html.index("await post('/api/persona',{persona:patch.persona})") <
+    assert (html.index("instruction_text:givenPrompt") <
             html.index("await post('/api/groups',{global:true,settings:patch.groups})") <
             html.index("await post('/api/behaviour',patch.runtime)"))
     # the prompt draft survives re-renders and the action is labelled Update
@@ -6317,7 +6348,7 @@ def test_prompt_setup_has_complete_example_and_sliders():
     assert 'id="newBotToken"' in html
     assert 'bot-switch-pill' in html and 'bsp-plus' in html
     assert '{describe_prompt:givenPrompt}' in html
-    assert "{describe_prompt:''}" in html
+    assert "describe_prompt:''" in html
     assert 'Update</button>' in html
     assert 'GENERATE PREVIEW' not in html
     for marker in ('data-act="group-member"', 'data-act="group-message"',

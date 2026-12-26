@@ -4271,14 +4271,15 @@ async function ensurePersona(){
 async function renderBehaviour(){
   await ensurePersona();
   const d=state.persona||{},p=d.persona||{},beh=d.behaviour||{},q=beh.quality||{},learn=d.learning||{},per=d.personal||{},b=state.behaviour||{},chat=b.chat||{};
-  let draft='';try{draft=localStorage.getItem(PROMPT_KEY+(state.currentBotId?':'+state.currentBotId:''))||''}catch(e){}
   // ONE instruction box (Sarvam-style): this single text controls the whole
   // agent. Fixed semantic sections + explicit Guardrails precedence are
-  // normalised server-side on save. Prefer this browser's unsaved draft,
-  // otherwise the server-saved canonical instruction.
+  // normalised server-side on save. Always show the canonical server-saved
+  // instruction when one exists; localStorage is only a fallback for an
+  // empty server / crash-recovery draft of the current bot.
   const serverInstruction=String(d.instruction_text||d.describe_prompt||'');
-  const looksStructured=/^##\s+(Greeting|Persona|Environment|Objective|Speaking Style|Facts|Conversation|Guardrails)/mi.test(draft);
-  if(serverInstruction&&(!draft.trim()||(!looksStructured&&serverInstruction.includes('## ')))){draft=serverInstruction;savePromptDraft(serverInstruction);}
+  let draft=serverInstruction;
+  if(!draft.trim()){try{draft=localStorage.getItem(PROMPT_KEY+(state.currentBotId?':'+state.currentBotId:''))||''}catch(e){}}
+  else{savePromptDraft(serverInstruction);}
   $('#view').innerHTML=`
   <section class="card inst-card" style="margin-bottom:14px">
     <div class="inst-head">

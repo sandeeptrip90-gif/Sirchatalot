@@ -19,8 +19,13 @@ from sirchatalot.commands import ROLE_MASTER
 from sirchatalot.logging_setup import get_logger
 
 try:
-    from telegram.error import NetworkError, RetryAfter, TimedOut
+    from telegram.error import ChatMigrated, NetworkError, RetryAfter, TimedOut
 except Exception:  # pragma: no cover - telegram is a hard dependency
+    class ChatMigrated(Exception):
+        def __init__(self, new_chat_id: int = 0):
+            super().__init__(f'Group migrated to {new_chat_id}')
+            self.new_chat_id = int(new_chat_id or 0)
+
     class RetryAfter(Exception):
         retry_after = 1
 
@@ -124,9 +129,35 @@ class BroadcastService:
         role = await self.center.role_for(actor_id)
         if role == ROLE_MASTER:
             return role, [str(r.get('chat_id') or r.get('_id'))
-                          for r in await self.groups.list_groups()]
+                          for r in await self.groups.list_groups(
+                              active_only=True)]
         return role, await self.groups.visible_group_ids(
             actor_id, self.center.cfg.telegram.admin_id)
+
+    async def _persist_migration(self, old_chat_id, new_chat_id) -> None:
+        migrate = getattr(self.groups, 'migrate_group', None)
+        if migrate is None:
+            return
+        try:
+            await migrate(old_chat_id, new_chat_id)
+            logger.warning('Broadcast group %s migrated to %s',
+                           old_chat_id, new_chat_id)
+        except Exception:
+            logger.warning('Could not persist group migration %s -> %s',
+                           old_chat_id, new_chat_id, exc_info=True)
+
+    async def _canonical_group_id(self, chat_id) -> str:
+        getter = getattr(self.groups, 'get_group', None)
+        chat_id = str(chat_id)
+        if getter is None:
+            return chat_id
+        try:
+            record = await getter(chat_id)
+        except Exception:
+            return chat_id
+        if record and record.get('migrated_to'):
+            return str(record['migrated_to'])
+        return chat_id
 
     async def _delete_later(self, chat_id, message_id, seconds: float) -> None:
         try:
@@ -241,6 +272,8 @@ class BroadcastService:
                     mid = getattr(message, 'message_id', None)
                     if mid:
                         ids.append(mid)
+                except ChatMigrated:
+                    raise
                 except Exception as exc:
                     error = type(exc).__name__
                 continue
@@ -258,6 +291,8 @@ class BroadcastService:
                     mid = getattr(message, 'message_id', None)
                     if mid:
                         ids.append(mid)
+            except ChatMigrated:
+                raise
             except Exception:
                 fallback_error = ''
                 for data in chunk:
@@ -273,6 +308,11 @@ class BroadcastService:
                         mid = getattr(message, 'message_id', None)
                         if mid:
                             ids.append(mid)
+                    except ChatMigrated:
+                        if not ids:
+                            raise
+                        fallback_error = 'ChatMigrated'
+                        break
                     except Exception as inner:
                         fallback_error = type(inner).__name__
                 error = fallback_error
@@ -306,7 +346,12 @@ class BroadcastService:
         buttons = self.clean_inline_buttons(buttons)
         markup = self.inline_keyboard(buttons)
         role, allowed = await self._allowed_group_ids(actor_id)
-        requested = [str(x) for x in (group_ids or []) if str(x).strip()]
+        raw_requested = [str(x) for x in (group_ids or []) if str(x).strip()]
+        requested = []
+        for value in raw_requested:
+            canonical = await self._canonical_group_id(value)
+            if canonical not in requested:
+                requested.append(canonical)
         if audience == 'users':
             targets = []
         elif requested:
@@ -348,51 +393,88 @@ class BroadcastService:
                      'error': item.get('error') or ''})
 
         async def deliver(chat_id, label) -> dict:
-            item = {'target': str(chat_id), 'kind': label}
-            if kind == 'photo' and batch_items:
-                msg_ids, batch_error = await self._deliver_photo_batch(
-                    chat_id, batch_items, text, markup)
-                item['message_ids'] = msg_ids
-                if msg_ids:
-                    item['message_id'] = msg_ids[0]
-                item['ok'] = bool(msg_ids) and not batch_error
-                if batch_error:
-                    item['error'] = batch_error
-                if delete_after_seconds:
-                    for mid in msg_ids:
+            original = str(chat_id)
+            current = original
+            migrated = False
+            while True:
+                item = {'target': current, 'kind': label}
+                if current != original:
+                    item['migrated_from'] = original
+                if kind == 'photo' and batch_items:
+                    try:
+                        msg_ids, batch_error = await self._deliver_photo_batch(
+                            current, batch_items, text, markup)
+                    except ChatMigrated as exc:
+                        new_id = getattr(exc, 'new_chat_id', None)
+                        if not migrated and new_id \
+                                and str(new_id) != current:
+                            await self._persist_migration(
+                                current, str(new_id))
+                            current = str(new_id)
+                            migrated = True
+                            continue
+                        item['ok'] = False
+                        item['error'] = 'ChatMigrated'
+                        return item
+                    item['message_ids'] = msg_ids
+                    if msg_ids:
+                        item['message_id'] = msg_ids[0]
+                    item['ok'] = bool(msg_ids) and not batch_error
+                    if batch_error:
+                        item['error'] = batch_error
+                    if delete_after_seconds:
+                        for mid in msg_ids:
+                            asyncio.create_task(self._delete_later(
+                                current, mid, float(delete_after_seconds)))
+                    return item
+                try:
+                    method = getattr(self.bot, MEDIA_METHODS[kind])
+                    kwargs = {'chat_id': int(current)}
+                    if kind == 'text':
+                        kwargs['text'] = text
+                    else:
+                        kwargs[kind] = self._media_for_target(media)
+                        if text:
+                            kwargs['caption'] = text[:1024]
+                    if markup is not None:
+                        kwargs['reply_markup'] = markup
+                    message = await self._send_with_retry(method, kwargs)
+                    item['ok'] = True
+                    item['message_id'] = getattr(message, 'message_id', None)
+                    if delete_after_seconds and item['message_id']:
                         asyncio.create_task(self._delete_later(
-                            chat_id, mid, float(delete_after_seconds)))
-                return item
-            try:
-                method = getattr(self.bot, MEDIA_METHODS[kind])
-                kwargs = {'chat_id': int(chat_id)}
-                if kind == 'text':
-                    kwargs['text'] = text
-                else:
-                    kwargs[kind] = self._media_for_target(media)
-                    if text:
-                        kwargs['caption'] = text[:1024]
-                if markup is not None:
-                    kwargs['reply_markup'] = markup
-                message = await self._send_with_retry(method, kwargs)
-                item['ok'] = True
-                item['message_id'] = getattr(message, 'message_id', None)
-                if delete_after_seconds and item['message_id']:
-                    asyncio.create_task(self._delete_later(
-                        chat_id, item['message_id'],
-                        float(delete_after_seconds)))
-            except Exception as exc:
-                item['ok'] = False
-                item['error'] = type(exc).__name__
-            return item
+                            current, item['message_id'],
+                            float(delete_after_seconds)))
+                    return item
+                except ChatMigrated as exc:
+                    new_id = getattr(exc, 'new_chat_id', None)
+                    if not migrated and new_id and str(new_id) != current:
+                        await self._persist_migration(current, str(new_id))
+                        current = str(new_id)
+                        migrated = True
+                        continue
+                    item['ok'] = False
+                    item['error'] = 'ChatMigrated'
+                    return item
+                except Exception as exc:
+                    item['ok'] = False
+                    item['error'] = type(exc).__name__
+                    return item
 
         results = []
+        delivered_groups: dict[str, dict] = {}
         paced = False
         for chat_id in targets:
+            canonical = await self._canonical_group_id(chat_id)
+            if canonical in delivered_groups:
+                total_targets = max(0, total_targets - 1)
+                continue
             if paced:
                 await _broadcast_jitter_sleep()
             paced = True
-            item = await deliver(chat_id, 'group')
+            item = await deliver(canonical, 'group')
+            delivered_groups[canonical] = item
+            delivered_groups[str(item.get('target') or canonical)] = item
             results.append(item)
             await _progress(item)
 
@@ -777,11 +859,16 @@ class ScheduleService:
             if (await self.db.get_meta(key)) == '1':
                 return 0
             await self.db.set_meta(key, '1')
-        groups = await self.groups.list_groups()
+        all_groups = await self.groups.list_groups()
+        aliases = {str(g.get('chat_id') or g.get('_id')):
+                   str(g.get('migrated_to'))
+                   for g in all_groups if g.get('migrated_to')}
+        groups = [g for g in all_groups if g.get('status') != 'left']
         targets = [str(g.get('chat_id') or g.get('_id')) for g in groups]
-        selected = [str(x) for x in (entry.get('group_ids') or [])]
+        selected = [aliases.get(str(x), str(x))
+                    for x in (entry.get('group_ids') or [])]
         if selected:
-            targets = [t for t in targets if t in selected]
+            targets = [t for t in targets if t in set(selected)]
         elif entry.get('verified_only', True):
             targets = [str(g.get('chat_id') or g.get('_id'))
                        for g in groups if g.get('status') == 'verified']
@@ -1002,7 +1089,8 @@ class ScheduleService:
         # to); fall back to any verified group, then the admin chat.
         chat_id = 0
         try:
-            groups = await self.groups.list_groups()
+            groups = [g for g in await self.groups.list_groups()
+                      if g.get('status') != 'left']
             ids = {str(g.get('chat_id') or g.get('_id')): g for g in groups}
             for gid in (entry.get('group_ids') or []):
                 if str(gid) in ids:

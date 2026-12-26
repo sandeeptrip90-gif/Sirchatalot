@@ -512,6 +512,9 @@ def register_handlers(application: Application) -> None:
     application.add_handler(ChatMemberHandler(
         handlers.chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     application.add_handler(MessageHandler(
+        filters.UpdateType.MESSAGE & filters.StatusUpdate.MIGRATE,
+        handlers.group_migrated))
+    application.add_handler(MessageHandler(
         filters.UpdateType.MESSAGE & filters.StatusUpdate.NEW_CHAT_MEMBERS,
         handlers.group_new_members))
 

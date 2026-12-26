@@ -3481,6 +3481,124 @@ async def test_dashboard_groups_auto_syncs_when_stale(api, db):
     assert (await store.get_group('-2002'))['status'] == 'left'
 
 
+async def test_group_migration_consolidates_records_and_hides_old(db):
+    '''Upgraded group: old basic-group record becomes hidden/left with
+    migrated_to, while settings/owners/members carry over to the supergroup.'''
+    store = GroupStore(db)
+    await store.register('-5394954979', title='Spurs', owner_id=555,
+                         verified=True)
+    await store.update_settings('-5394954979', {
+        'name': 'Spurs Live', 'group_mode': 'all_except_admins'})
+    await store.add_member('-5394954979', 111)
+    await store.register('-1006063495447', title='Spurs', verified=False)
+    await store.add_member('-1006063495447', 222)
+    moved = await store.migrate_group('-5394954979', '-1006063495447')
+    assert moved['chat_id'] == '-1006063495447'
+    assert moved['status'] == 'active' and 'owner_ids' in moved
+    assert moved['settings']['group_mode'] == 'all_except_admins'
+    assert moved['owner_ids'] == [555]
+    assert 111 in moved['member_ids'] and 222 in moved['member_ids']
+    old = await store.get_group('-5394954979')
+    assert old['status'] == 'left' and old['migrated_to'] == '-1006063495447'
+    active = await store.list_groups(active_only=True)
+    assert [str(r['chat_id']) for r in active] == ['-1006063495447']
+    # Old chat id can never resurrect itself from stale activity/checks.
+    assert (await store.ensure_group('-5394954979'))['status'] == 'left'
+    checked = await store.mark_membership('-5394954979', True)
+    assert checked['status'] == 'left'
+    assert len(await store.list_groups(active_only=True)) == 1
+
+
+async def test_dashboard_group_refresh_detects_migration(api, db):
+    '''A ChatMigrated / changed chat id response consolidates the old record
+    and leaves only the supergroup active in the connected list.'''
+    from telegram.error import ChatMigrated
+
+    store = GroupStore(db)
+    await store.register('-5394954979', title='Spurs', verified=True)
+    await store.register('-1006063495447', title='Spurs', verified=True)
+    _stub_membership(api.fake_bot, {
+        -5394954979: ChatMigrated(-1006063495447),
+        -1006063495447: 'administrator',
+    }, title='Spurs')
+    resp = await api.post('/api/groups-refresh', json={})
+    assert resp.status == 200
+    data = await resp.json()
+    assert data['errors'] == 0 and data['present'] == 1
+    old = await store.get_group('-5394954979')
+    assert old['status'] == 'left'
+    assert old['migrated_to'] == '-1006063495447'
+    assert [str(g['chat_id']) for g in await store.list_groups(
+        active_only=True)] == ['-1006063495447']
+
+
+async def test_dashboard_group_refresh_detects_migration_via_get_chat(api, db):
+    '''If getChat returns the supergroup id for the old basic-group id, the
+    old record is migrated even when getChatMember still answers present.'''
+    store = GroupStore(db)
+    await store.register('-5394954979', title='Spurs', verified=True)
+
+    async def get_me():
+        return type('U', (), {'id': 777001})()
+
+    async def get_chat_member(chat_id, user_id):
+        return type('M', (), {'status': 'administrator'})()
+
+    async def get_chat(chat_id):
+        return type('C', (), {
+            'id': -1006063495447, 'title': 'Spurs'})()
+
+    api.fake_bot.get_me = get_me
+    api.fake_bot.get_chat_member = get_chat_member
+    api.fake_bot.get_chat = get_chat
+    resp = await api.post('/api/groups-refresh', json={})
+    assert resp.status == 200
+    data = await resp.json()
+    assert data['errors'] == 0 and data['present'] == 1
+    old = await store.get_group('-5394954979')
+    assert old['status'] == 'left'
+    assert old['migrated_to'] == '-1006063495447'
+    active = await store.list_groups(active_only=True)
+    assert [str(g['chat_id']) for g in active] == ['-1006063495447']
+    assert active[0]['status'] == 'active'
+
+
+async def test_broadcast_follows_migration_without_duplicate(api, db):
+    '''Broadcast to a migrated group redirects to the supergroup, updates the
+    store, and sending both old+new targets delivers only one message.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.broadcasts import BroadcastService
+    from telegram.error import ChatMigrated
+
+    store = GroupStore(db)
+    await store.register('-5394954979', title='Spurs', verified=True)
+    await store.register('-1006063495447', title='Spurs', verified=True)
+    center, persona, groups, cfg = make_center(db)
+    calls = []
+
+    class Bot:
+        async def send_message(self, chat_id=None, text=None, **kwargs):
+            calls.append(chat_id)
+            if int(chat_id) == -5394954979:
+                raise ChatMigrated(-1006063495447)
+            return SimpleNamespace(message_id=77)
+
+    svc = BroadcastService(db, groups, center, Bot())
+    result = await svc.send(
+        actor_id=999, kind='text', text='hi',
+        group_ids=['-5394954979', '-1006063495447'], audience='groups')
+    assert result['sent'] == 1 and result['failed'] == 0
+    assert calls == [-5394954979, -1006063495447]
+    assert len(result['results']) == 1
+    assert result['results'][0]['target'] == '-1006063495447'
+    old = await store.get_group('-5394954979')
+    assert old['status'] == 'left'
+    assert old['migrated_to'] == '-1006063495447'
+    assert [str(g['chat_id']) for g in await store.list_groups(
+        active_only=True)] == ['-1006063495447']
+
+
 def test_dashboard_group_refresh_ui_present():
     '''Audience groups: refresh button, removed toggle, active-only counts.'''
     with open('web/dashboard.html', 'r', encoding='utf-8') as f:

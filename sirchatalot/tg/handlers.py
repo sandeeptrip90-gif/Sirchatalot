@@ -1898,6 +1898,30 @@ async def _send_group_join_welcome(chat, user, context, groups, services) -> Non
         welcome_mod.forget_group_join(chat.id, user.id)
 
 
+async def group_migrated(update: Update,
+                         context: ContextTypes.DEFAULT_TYPE) -> None:
+    '''Telegram upgraded a basic group to a supergroup (new chat id).'''
+    chat = update.effective_chat
+    message = getattr(update, 'message', None) \
+        or getattr(update, 'effective_message', None)
+    new_chat_id = getattr(message, 'migrate_to_chat_id', None)
+    if not _is_group_chat(chat) or not new_chat_id:
+        return
+    services = get_services(context)
+    groups = getattr(services, 'groups', None)
+    migrate = getattr(groups, 'migrate_group', None)
+    if migrate is None:
+        return
+    try:
+        await migrate(chat.id, new_chat_id,
+                      title=getattr(chat, 'title', '') or '')
+        logger.warning('Group upgraded: %s migrated to %s',
+                       chat.id, new_chat_id)
+    except Exception:
+        logger.warning('Could not persist group migration %s -> %s',
+                       chat.id, new_chat_id, exc_info=True)
+
+
 async def group_new_members(update: Update,
                             context: ContextTypes.DEFAULT_TYPE) -> None:
     '''Fallback for Telegram's new-member service message update.'''

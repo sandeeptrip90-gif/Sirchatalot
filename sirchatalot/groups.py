@@ -238,8 +238,10 @@ class GroupStore:
         if title and title != record.get('title'):
             await self.db.save_group(chat_id, {'title': title})
             record['title'] = title
-        if record.get('status') == 'left':
+        if record.get('status') == 'left' and not record.get('migrated_to'):
             # Any live activity from the group proves the bot is back inside.
+            # A migrated legacy record never reactivates; its old chat id is
+            # dead and the supergroup record is the active one.
             await self.db.save_group(
                 chat_id, {'status': 'active', 'left_at': None})
             record['status'] = 'active'
@@ -247,6 +249,77 @@ class GroupStore:
 
     async def get_group(self, chat_id: int | str) -> dict | None:
         return await self.db.get_group(chat_id)
+
+    async def migrate_group(self, old_chat_id: int | str, new_chat_id: int | str, *,
+                            title: str = '') -> dict:
+        '''Consolidate a basic group upgraded to a supergroup on Telegram.
+
+        Telegram changes the chat id on upgrade (``ChatMigrated``). The old
+        record is kept for history/settings but marked ``left`` with
+        ``migrated_to`` pointing at the new chat id, so it drops out of every
+        active-groups list and broadcast picker. Settings, owners, members and
+        the title carry over to the new supergroup record.
+        '''
+        old_id, new_id = str(old_chat_id), str(new_chat_id)
+        if not new_id or old_id == new_id:
+            return await self.ensure_group(new_id or old_id, title or None)
+        old = await self.get_group(old_id) or {}
+        current = await self.get_group(new_id) or {}
+        now = _now()
+
+        def _merge_ids(old_value, new_value) -> list[int]:
+            merged: list[int] = []
+            seen: set[int] = set()
+            for value in list(old_value or []) + list(new_value or []):
+                try:
+                    item = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if item not in seen:
+                    seen.add(item)
+                    merged.append(item)
+            return merged
+
+        owners = _merge_ids(old.get('owner_ids'), current.get('owner_ids'))
+        members = _merge_ids(old.get('member_ids'), current.get('member_ids'))
+        merged_settings = {
+            **(old.get('settings') or {}),
+            **(current.get('settings') or {}),
+        }
+        merged_business = {
+            **(old.get('business') or {}),
+            **(current.get('business') or {}),
+        }
+        chosen_title = title or old.get('title') or current.get('title') or ''
+        fields: dict = {
+            'status': 'active',
+            'left_at': None,
+            'last_checked_at': now,
+        }
+        if chosen_title:
+            fields['title'] = chosen_title
+        if merged_settings:
+            fields['settings'] = merged_settings
+        if merged_business:
+            fields['business'] = merged_business
+        if owners:
+            fields['owner_ids'] = sorted(owners)
+        if members:
+            fields['member_ids'] = members[-1000:]
+        member_status = (current.get('bot_member_status')
+                         or old.get('bot_member_status') or '')
+        if member_status:
+            fields['bot_member_status'] = member_status
+        await self.db.save_group(new_id, fields)
+        if old:
+            await self.db.save_group(old_id, {
+                'status': 'left',
+                'left_at': now,
+                'last_checked_at': now,
+                'bot_member_status': 'left',
+                'migrated_to': new_id,
+            })
+        return await self.db.get_group(new_id) or {}
 
     async def list_groups(self, active_only: bool = False) -> list[dict]:
         records = await self.db.list_groups()
@@ -410,6 +483,14 @@ class GroupStore:
         '''
         record = await self.ensure_group(chat_id, title or None)
         now = _now()
+        if present and record.get('migrated_to'):
+            # A stale membership check on a legacy chat id must never
+            # resurrect it; keep the old record hidden and make sure the
+            # supergroup target stays active.
+            target = str(record['migrated_to'])
+            record = await self.migrate_group(
+                chat_id, target, title=title or record.get('title') or '')
+            return await self.db.get_group(str(chat_id)) or record
         fields: dict = {'last_checked_at': now}
         if member_status:
             fields['bot_member_status'] = member_status

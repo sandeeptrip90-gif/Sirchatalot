@@ -6421,6 +6421,7 @@ class DashboardServer:
                     'bot_member_status': record.get('bot_member_status') or '',
                     'last_checked_at': _json_safe(record.get('last_checked_at')),
                     'left_at': _json_safe(record.get('left_at')),
+                    'migrated_to': str(record.get('migrated_to') or ''),
                     'created_at': _json_safe(record.get('created_at')),
                 })
             last_sync, owners = await asyncio.gather(
@@ -6503,11 +6504,33 @@ class DashboardServer:
                      'bot was kicked', 'chat_id is empty',
                      'group chat was upgraded', 'not enough rights')
         records = await store.list_groups()
+        known_ids = {str(r.get('chat_id') or r.get('_id') or '')
+                     for r in records}
         checked = present = removed = errors = 0
+
+        async def _follow_migration(old_id: str, new_id, title: str = '') -> bool:
+            '''Consolidate an upgraded basic group with its supergroup record.'''
+            nonlocal present, removed
+            new_id = str(new_id or '')
+            if not new_id or new_id == old_id:
+                return False
+            await store.migrate_group(old_id, new_id, title=title or '')
+            if new_id not in known_ids:
+                known_ids.add(new_id)
+                present += 1
+            else:
+                removed += 1
+            logger.warning('Group %s migrated to %s; old record hidden',
+                           old_id, new_id)
+            return True
+
         for index, record in enumerate(records):
+            chat_id = str(record.get('chat_id') or record.get('_id') or '')
+            if record.get('migrated_to') and record.get('status') == 'left':
+                # Old chat id already consolidated into its supergroup.
+                continue
             if index:
                 await asyncio.sleep(0.35)  # stay well under API flood limits
-            chat_id = str(record.get('chat_id') or record.get('_id') or '')
             try:
                 chat_int = int(chat_id)
             except ValueError:
@@ -6517,10 +6540,19 @@ class DashboardServer:
             try:
                 member = await asyncio.wait_for(
                     bot.get_chat_member(chat_int, bot_id), timeout=15)
-            except (BadRequest, Forbidden, ChatMigrated) as exc:
+            except ChatMigrated as exc:
+                try:
+                    await _follow_migration(
+                        chat_id, exc.new_chat_id,
+                        title=record.get('title') or '')
+                except Exception:
+                    errors += 1
+                    logger.warning('Could not migrate group %s',
+                                   chat_id, exc_info=True)
+                continue
+            except (BadRequest, Forbidden) as exc:
                 message = str(exc).casefold()
-                if isinstance(exc, ChatMigrated) or any(
-                        marker in message for marker in permanent):
+                if any(marker in message for marker in permanent):
                     await store.mark_membership(
                         chat_id, False, member_status='left')
                     removed += 1
@@ -6546,6 +6578,27 @@ class DashboardServer:
                     chat = await asyncio.wait_for(
                         bot.get_chat(chat_int), timeout=15)
                     title = getattr(chat, 'title', '') or ''
+                    returned_id = getattr(chat, 'id', None)
+                    if returned_id is not None \
+                            and str(returned_id) != chat_id:
+                        try:
+                            await _follow_migration(
+                                chat_id, returned_id, title=title)
+                        except Exception:
+                            errors += 1
+                            logger.warning('Could not migrate group %s',
+                                           chat_id, exc_info=True)
+                        continue
+                except ChatMigrated as exc:
+                    try:
+                        await _follow_migration(
+                            chat_id, exc.new_chat_id,
+                            title=record.get('title') or title)
+                    except Exception:
+                        errors += 1
+                        logger.warning('Could not migrate group %s',
+                                       chat_id, exc_info=True)
+                    continue
                 except Exception:
                     logger.debug('Could not refresh title for group %s',
                                  chat_id, exc_info=True)

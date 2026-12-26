@@ -1194,7 +1194,7 @@ const AV=['linear-gradient(135deg,#8b5cf6,#6366f1)','linear-gradient(135deg,#06b
 const avCol=id=>AV[Math.abs(String(id).split('').reduce((a,c)=>a+c.charCodeAt(0),0))%AV.length];
 const avatar=(name,id,size=38)=>`<div class="avatar" style="width:${size}px;height:${size}px;background:${avCol(id??name)};font-size:${Math.round(size*.32)}px">${esc(initials(name))}</div>`;
 function statusBadge(s){const v=String(s||'active');const c=v==='verified'?'lime':v==='muted'?'amber':v==='pending'?'violet':v==='left'?'red':'';return `<span class="badge ${c}">${esc(v)}</span>`}
-function activeGroups(){return state.groups.filter(g=>g.status!=='left')}
+function activeGroups(){return state.groups.filter(g=>g.status!=='left'&&!g.migrated_to)}
 function removedCount(){return state.groups.filter(g=>g.status==='left').length}
 function showLoading(){/* noop */}
 let toastTimer=null;

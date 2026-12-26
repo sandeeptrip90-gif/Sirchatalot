@@ -3931,7 +3931,12 @@ async function openGroupDefaults(){
   <div class="drawer-body"><div class="dsec"><div class="hint" style="margin-bottom:10px">Ye saari values is waqt saved hain — koi bhi field edit karke <b>Save &amp; update</b> dabao. Toggles, text, numbers aur keywords autosave bhi hote hain; save ke baad drawer fresh saved values ke saath refresh hoga.</div>${groupSettingsHtml('gd_',s)}<button class="btn primary wide" data-act="group-defaults-save">${icon('i-check')}Save & update global defaults</button></div></div>`);
 }
 /* ---------- Knowledge / RAG ---------- */
-let ragData=null,ragEdit=null,ragFilter='',pendingLearnAssets=[];
+let ragData=null,ragEdit=null,ragFilter='',pendingLearnAssets=[],pendingAssetTag='',pendingAssetCaption='';
+function selectLearnFiles(files){
+  pendingLearnAssets=[...(files||[])];
+  const chip=$('#assetChosen');
+  if(chip)chip.textContent=pendingLearnAssets.length?`${pendingLearnAssets.length} file(s): ${pendingLearnAssets.map(f=>f.name).join(', ')}`:'No file chosen';
+}
 const RAG_TEXT_EXAMPLE=`# Company knowledge
 ## About
 [Company name] — [one line about what the business does].
@@ -4344,14 +4349,15 @@ async function renderBehaviour(){
         <div class="hint" style="margin-top:6px">Approved Q&amp;A pairs bot ke replies ko guide karte hain. Group chats se auto-captured pending Q&amp;A bhi yahin approve/reject ho sakte hain.</div>
         <div class="divider"></div>
         <div class="comp-title">Company files</div>
-        <div class="field" style="margin-bottom:7px"><label for="learnAssetTag">Tag / topic (files ke liye required; image bina tag bhi save hogi)</label><input id="learnAssetTag" placeholder="e.g. BTC platform, refund policy, office timings"></div>
-        <div class="field" style="margin-bottom:7px"><label for="learnAssetCaption">Caption <span class="hint float-none">(optional — user ko file ke saath ye short line dikhegi; blank = RAG/tag caption)</span></label><input id="learnAssetCaption" maxlength="200" placeholder="e.g. Spurs LIVE — 2026-27 season ka official poster"></div>
-        <div class="row" style="gap:7px;margin-bottom:8px">
+        <div class="field" style="margin-bottom:7px"><label for="learnAssetTag">Tag / topic (files ke liye required; image bina tag bhi save hogi)</label><input id="learnAssetTag" value="${esc(pendingAssetTag)}" placeholder="e.g. BTC platform, refund policy, office timings"></div>
+        <div class="field" style="margin-bottom:7px"><label for="learnAssetCaption">Caption <span class="hint float-none">(optional — user ko file ke saath ye short line dikhegi; blank = RAG/tag caption)</span></label><input id="learnAssetCaption" maxlength="200" value="${esc(pendingAssetCaption)}" placeholder="e.g. Spurs LIVE — 2026-27 season ka official poster"></div>
+        <div class="row" id="assetDrop" style="gap:7px;margin-bottom:8px;border:1px dashed rgba(255,255,255,.18);border-radius:10px;padding:7px" title="Files yahan drag-drop karo — multiple chalega">
           <input type="file" id="learnAssetFile" hidden multiple>
-          <button type="button" class="btn sm soft" data-act="asset-pick" title="Choose one or more files">＋ Files</button>
-          <span id="assetChosen" class="hint grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No file chosen</span>
+          <button type="button" class="btn sm soft" data-act="asset-pick" title="Choose one or more files (Ctrl+click se multiple select karo)">＋ Files</button>
+          <span id="assetChosen" class="hint grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${pendingLearnAssets.length?pendingLearnAssets.length+' file(s): '+pendingLearnAssets.map(f=>esc(f.name)).join(', '):'No file chosen'}</span>
           <button type="button" class="btn sm primary" data-act="asset-save">${icon('i-check')}Save</button>
         </div>
+        <div class="hint" style="margin-top:4px">Kai files ek saath select karo (Ctrl+click) ya upar wale box me drag-drop karo — sab ek saath save hongi.</div>
         <div id="assetList" class="stack" style="gap:5px;max-height:170px;overflow-y:auto"></div>
         <div class="divider" style="margin-top:12px"></div>
         <div class="f2"><div class="field"><label>Link policy</label><select id="lPolicy"><option value="allow" ${learn.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${learn.link_policy==='block'?'selected':''}>Block</option></select></div><div class="field"><label>Run learning</label><button class="btn sm wide" data-act="learning-run-now">Learn from recent chats</button></div></div>
@@ -4429,7 +4435,18 @@ async function renderBehaviour(){
     </div>
   </div>`;
   loadLearningHistory();loadLearningExtras();loadFeatureToggles();loadAutomationCard();
-  const laf=$('#learnAssetFile');if(laf)laf.addEventListener('change',()=>{pendingLearnAssets=[...(laf.files||[])];const chip=$('#assetChosen');if(chip)chip.textContent=pendingLearnAssets.length?`${pendingLearnAssets.length} file(s): ${pendingLearnAssets.map(f=>f.name).join(', ')}`:'No file chosen';});
+  const laf=$('#learnAssetFile');if(laf)laf.addEventListener('change',()=>selectLearnFiles(laf.files));
+  const lat=$('#learnAssetTag');if(lat)lat.addEventListener('input',()=>{pendingAssetTag=lat.value;});
+  const lac=$('#learnAssetCaption');if(lac)lac.addEventListener('input',()=>{pendingAssetCaption=lac.value;});
+  const drop=$('#assetDrop');
+  if(drop){
+    ['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.style.borderColor='rgba(167,139,250,.8)';}));
+    ['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.style.borderColor='';}));
+    drop.addEventListener('drop',e=>{
+      const fs=[...(e.dataTransfer?.files||[])];
+      if(fs.length)selectLearnFiles(fs);
+    });
+  }
 }
 function savePromptDraft(v){try{localStorage.setItem(PROMPT_KEY,v)}catch(e){}}
 async function loadLearningHistory(){
@@ -4481,8 +4498,8 @@ async function assetCaptionEdit(el){
 }
 async function handleLearnAsset(btn){
   const files=pendingLearnAssets||[];
-  const tag=($('#learnAssetTag')?.value||'').trim();
-  const caption=($('#learnAssetCaption')?.value||'').trim();
+  const tag=($('#learnAssetTag')?.value||pendingAssetTag||'').trim();
+  const caption=($('#learnAssetCaption')?.value||pendingAssetCaption||'').trim();
   if(!files.length)return toast('＋ Files button se file(s) choose karo',true);
   const needsTag=files.some(f=>!f.type.startsWith('image/'));
   if(!tag&&needsTag)return toast('Tag likho pehle — files tag ke saath save hoti hain (image bina tag auto-decode se save hogi)',true);
@@ -4500,7 +4517,7 @@ async function handleLearnAsset(btn){
     }
     if(saved)toast(`${saved} file(s) saved — user maangne par bot yehi file(s) bhej dega`);
     if(saved&&!failed){
-      pendingLearnAssets=[];
+      pendingLearnAssets=[];pendingAssetTag='';pendingAssetCaption='';
       if($('#learnAssetFile'))$('#learnAssetFile').value='';
       if($('#assetChosen'))$('#assetChosen').textContent='No file chosen';
       if($('#learnAssetTag'))$('#learnAssetTag').value='';

@@ -630,10 +630,23 @@ _ASSET_KIND_EXTS = {
 }
 
 
+def _strip_md_markers(text: str) -> str:
+    '''Remove Markdown formatting syntax (**bold**, *italic*, `code`,
+    headings, [text](url)) keeping the words — for plain-text contexts
+    (photo captions, fallbacks) where Telegram would show raw markers.'''
+    out = re.sub(r'\[([^\]]+)\]\((https?://[^)]+)\)', r'\1: \2', str(text or ''))
+    out = re.sub(r'\*\*(.+?)\*\*', r'\1', out, flags=re.DOTALL)
+    out = re.sub(r'__(.+?)__', r'\1', out, flags=re.DOTALL)
+    out = re.sub(r'(?<!\*)\*([^*\n]+)\*(?!\*)', r'\1', out)
+    out = re.sub(r'`([^`\n]+)`', r'\1', out)
+    out = re.sub(r'(?m)^\s{0,3}#{1,6}\s+', '', out)
+    return out
+
+
 def _clean_asset_caption(value: str, limit: int = 200) -> str:
     '''One short caption line: whitespace collapsed, OCR labels stripped,
     cut at a word boundary so raw OCR dumps never reach the user.'''
-    text = ' '.join(str(value or '').split()).strip()
+    text = ' '.join(_strip_md_markers(str(value or '')).split()).strip()
     text = re.sub(r'^(TEXT|DESCRIPTION|CAPTION)\s*:\s*', '', text,
                   flags=re.IGNORECASE)
     if len(text) <= limit:
@@ -884,7 +897,9 @@ async def _behaviour_caption_parts(services, text: str) -> tuple[str, str]:
     goes out as a normal follow-up text, so nothing is lost.'''
     from sirchatalot.persona import _limit_emojis, emoji_limit
 
-    cleaned = str(text or '').strip()
+    # Captions/follow-ups go out as plain text: strip Markdown markers
+    # first so **bold** never shows literally under a photo.
+    cleaned = _strip_md_markers(str(text or '')).strip()
     limit = 700
     emoji_cap = 1
     try:

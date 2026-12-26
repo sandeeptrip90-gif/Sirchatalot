@@ -2368,8 +2368,15 @@ async def test_auto_learning_consolidates_when_list_grows(db):
                     'Noted, winters are cold there', 'group:-5')
     assert await service.run_once() == 1
     learning = await persona.get_learning()
-    assert [x['text'] for x in learning['lessons']] == ['Be brief', 'Be friendly']
+    # Global legacy lessons consolidate among themselves; the new lesson is
+    # group-scoped and stays isolated for group:-5 only.
+    assert [x['text'] for x in learning['lessons']] == [
+        'Be brief', 'Be friendly', 'A brand new unique lesson about winter']
+    assert learning['lessons'][-1]['scope'] == 'group:-5'
     assert len(engine.calls) == 2
+    # Consolidated operator-authored lessons remain global in every prompt.
+    block = await persona.prompt_block(scope='private')
+    assert 'Be brief' in block and 'Be friendly' in block
 
 
 async def test_chat_turns_feed_auto_learning(db):

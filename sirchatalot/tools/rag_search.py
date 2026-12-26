@@ -56,7 +56,8 @@ READ_SCHEMA = {
 
 @registry.register(READ_SCHEMA, requires='files_rag')
 async def read_file(ctx: ToolContext, filename: str, part: int | None = None) -> ToolResult:
-    result = await ctx.files_rag.read_file(filename=filename, user_id=ctx.user_id,
+    owner = ctx.rag_owner or ctx.user_id
+    result = await ctx.files_rag.read_file(filename=filename, user_id=owner,
                                            part=part or 1)
     if result is None:
         return ToolResult(for_model=f'File not found: {filename}')
@@ -72,8 +73,9 @@ async def semantic_search(ctx: ToolContext, text: str, n_results: int | None = N
         n_results = max(1, min(n_results, max_results))
     else:
         n_results = max_results
+    owner = ctx.rag_owner or ctx.user_id
     hits = await ctx.files_rag.semantic_search(
-        text, user_id=ctx.user_id, n_results=n_results
+        text, user_id=owner, n_results=n_results
     )
     if not hits:
         return ToolResult(for_model='No results found in the uploaded documents.')

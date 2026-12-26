@@ -6274,13 +6274,25 @@ class DashboardServer:
                         for item in value:
                             if isinstance(item, str):
                                 text = item.strip()
+                                entry = {'text': text} if text else None
                             elif isinstance(item, dict):
                                 raw_text = item.get('text') or item.get('lesson') or ''
                                 text = as_text(raw_text)
+                                entry = {'text': text} if text is not SKIP and text else None
+                                if entry is not None:
+                                    # Preserve group scoping/source metadata so
+                                    # saving from the dashboard never promotes
+                                    # a group-scoped auto lesson to global.
+                                    scope = str(item.get('scope') or '').strip()
+                                    if scope.startswith('group:') and len(scope) <= 64:
+                                        entry['scope'] = scope
+                                    source = str(item.get('source') or '').strip()
+                                    if source in ('auto', 'manual', 'operator'):
+                                        entry['source'] = source
                             else:
-                                text = SKIP
-                            if text is not SKIP and text:
-                                items.append({'text': text})
+                                entry = None
+                            if entry is not None:
+                                items.append(entry)
                         return items or SKIP
                     items = []
                     for item in value:

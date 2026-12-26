@@ -4332,9 +4332,9 @@ async function renderBehaviour(){
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(34,211,238,.12);color:#67e8f9;border-color:rgba(34,211,238,.18)">${icon('i-zap')}</div><div><h2>Learning</h2><p>Lessons, links and automatic learning</p></div><div class="right"><span class="badge lime">Autosave settings toggles</span></div></div>
-        <label class="check" style="margin-bottom:8px"><input type="checkbox" id="lAutoLearn" ${learn.auto_learn!==false?'checked':''}>Auto-learn from group chats</label>
+        <label class="check" style="margin-bottom:8px" title="Auto-learned lessons stay scoped to the group they came from; they never appear in other groups or private chats."><input type="checkbox" id="lAutoLearn" ${learn.auto_learn!==false?'checked':''}>Auto-learn from group chats (scoped per group)</label>
         <div class="row" style="margin-bottom:8px"><input id="lNew" placeholder="Add a lesson — e.g. always answer briefly" style="flex:1"><button class="btn sm" data-act="lesson-add">Add</button></div>
-        <div id="lessonList" class="stack" style="gap:5px;max-height:190px;overflow-y:auto;margin-bottom:9px">${(learn.lessons||[]).length?learn.lessons.map((x,i)=>`<div class="item"><span class="grow" style="font-size:11px">${esc(x.text)}${x.source?' <span class="badge lime">auto</span>':''}</span><button class="mini" data-act="lesson-del" data-i="${i}">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No lessons yet</div>'}</div>
+        <div id="lessonList" class="stack" style="gap:5px;max-height:190px;overflow-y:auto;margin-bottom:9px">${(learn.lessons||[]).length?learn.lessons.map((x,i)=>`<div class="item"><span class="grow" style="font-size:11px">${esc(x.text)}${x.source?' <span class="badge lime">auto</span>':''}${x.scope?' <span class="badge">'+esc(x.scope)+'</span>':''}</span><button class="mini" data-act="lesson-del" data-i="${i}">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">No lessons yet</div>'}</div>
         <div class="divider"></div>
         <div class="comp-title">Q&amp;A knowledge</div>
         <div class="field" style="margin-bottom:7px"><label>Question</label><input id="qaQuestion" placeholder="e.g. Admin kon hai? / refund policy kya hai?"></div>

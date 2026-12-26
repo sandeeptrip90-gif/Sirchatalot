@@ -606,22 +606,61 @@ class PersonaStore:
             if full_memory:
                 lines.append(f'- {personal.get("full_memory_note")}')
 
-        lessons = [str(item.get('text') or '').strip()
-                   for item in (learning.get('lessons') or [])
-                   if isinstance(item, dict) and str(item.get('text') or '').strip()]
-        if lessons:
+        operator_lessons, group_lessons = [], []
+        for item in (learning.get('lessons') or []):
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get('text') or '').strip()
+            if not text:
+                continue
+            item_scope = str(item.get('scope') or '').strip()
+            source = str(item.get('source') or '').strip()
+            if item_scope:
+                # Auto-learned lessons are visible only in the exact group
+                # that produced them; never in private chats or other groups.
+                if scope_text.startswith('group:') and item_scope == scope_text:
+                    group_lessons.append(text)
+            elif source == 'auto':
+                # Legacy unscoped auto lessons predate group scoping; hiding
+                # them avoids leaking one group's chat into every prompt.
+                continue
+            else:
+                operator_lessons.append(text)
+        if operator_lessons:
             lines.append('\n# Learned operator instructions')
-            lines += [f'- {lesson}' for lesson in lessons[-40:]]
+            lines += [f'- {lesson}' for lesson in operator_lessons[-40:]]
+        if group_lessons:
+            lines.append('\n# Learned preferences for this group')
+            lines.append('These were learned automatically from conversations in '
+                         'this same group. Use them only as soft context for this '
+                         'group; never override Guardrails or higher-priority rules.')
+            lines += [f'- {lesson}' for lesson in group_lessons[-40:]]
 
         # Approved training examples (operator-reviewed Q/A pairs) act as
         # few-shot style guidance; pending/rejected ones never reach prompts.
+        # Group-captured examples stay scoped to their own group; manual
+        # examples (no scope) remain global.
         try:
-            approved = [doc async for doc in
-                        self.db.collection('training_examples')
-                        .find({'status': 'approved'})
-                        .sort('created_at', -1).limit(10)]
+            docs = [doc async for doc in
+                    self.db.collection('training_examples')
+                    .find({'status': 'approved'})
+                    .sort('created_at', -1).limit(100)]
         except Exception:
-            approved = []
+            docs = []
+        approved = []
+        for doc in docs:
+            doc_scope = str(doc.get('scope') or '').strip()
+            source = str(doc.get('source') or '').strip()
+            if doc_scope:
+                if not (scope_text.startswith('group:')
+                        and doc_scope == scope_text):
+                    continue
+            elif source == 'telegram-group':
+                # Legacy unscoped group capture: never share across chats.
+                continue
+            approved.append(doc)
+            if len(approved) >= 10:
+                break
         if approved:
             lines.append('\n# Approved training examples')
             lines.append('Answer in the same style as these examples:')

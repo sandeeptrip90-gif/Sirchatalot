@@ -28,6 +28,10 @@ class ToolResult:
 @dataclass
 class ToolContext:
     user_id: int
+    # Owner for RAG/file tools. Group chats pass 'group:<chat_id>' so tools
+    # only read that group's documents (plus common), never the sender's
+    # private uploads. Falls back to user_id in private chats.
+    rag_owner: Any = None
     user_message: str = ''
     image_engine: Any = None      # media.images.ImageEngine
     web_search: Any = None        # tools.web.GoogleSearch

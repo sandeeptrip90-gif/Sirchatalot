@@ -1103,57 +1103,62 @@ async def _flush_group_transcript(services, chat_id) -> None:
     entries = _group_transcript_buffers.pop(key, [])
     _group_transcript_last_flush[key] = time.time()
     # Entries are (line, is_admin) tuples; tolerate plain strings from
-    # any older in-flight buffer shape.
+    # any older in-flight buffer shape. Admin messages go ONLY to the
+    # authoritative admin-statements document; the rolling transcript
+    # holds ordinary member messages (untrusted chat data).
     lines, admin_lines = [], []
     for entry in entries:
         if isinstance(entry, tuple):
             line, is_admin_entry = entry
             if is_admin_entry:
                 admin_lines.append(line)
+                continue
         else:
             line = entry
         lines.append(line)
-    if not lines:
+    if not lines and not admin_lines:
         return
     db = getattr(services, 'db', None)
     if db is None:
         return
     owner = f'group:{chat_id}'
     filename = 'transcript.txt'
-    existing = ''
-    try:
-        blob = await db.get_document(owner, filename)
-        if blob:
-            existing = blob.decode('utf-8', 'replace')
-    except Exception:
-        logger.debug('Could not read group transcript', exc_info=True)
-    kept = (existing.splitlines() + lines)[-GROUP_TRANSCRIPT_MAX_LINES:]
-    combined = '\n'.join(kept)
-    try:
-        # register+replace: the transcript must stay readable via
-        # get_document across flushes (S3-backed storage resolves blobs
-        # through the registry) and overwrite the previous revision.
-        await db.put_document(owner, filename, combined.encode('utf-8'),
-                              source='group-transcript', register=True,
-                              replace=True)
-    except Exception:
-        logger.debug('Could not store group transcript', exc_info=True)
-        return
     rag = getattr(services, 'files_rag', None)
-    indexed = False
-    if rag is not None:
+    if lines:
+        existing = ''
         try:
-            indexed = bool(await rag.process_text(
-                combined, user_id=owner, filename=filename))
+            blob = await db.get_document(owner, filename)
+            if blob:
+                existing = blob.decode('utf-8', 'replace')
         except Exception:
-            logger.debug('Could not index group transcript', exc_info=True)
-    try:
-        await db.upsert_file(owner, filename, '', indexed)
-    except Exception:
-        logger.debug('Could not register group transcript file', exc_info=True)
+            logger.debug('Could not read group transcript', exc_info=True)
+        kept = (existing.splitlines() + lines)[-GROUP_TRANSCRIPT_MAX_LINES:]
+        combined = '\n'.join(kept)
+        try:
+            # register+replace: the transcript must stay readable via
+            # get_document across flushes (S3-backed storage resolves blobs
+            # through the registry) and overwrite the previous revision.
+            await db.put_document(owner, filename, combined.encode('utf-8'),
+                                  source='group-transcript', register=True,
+                                  replace=True)
+        except Exception:
+            logger.debug('Could not store group transcript', exc_info=True)
+        else:
+            indexed = False
+            if rag is not None:
+                try:
+                    indexed = bool(await rag.process_text(
+                        combined, user_id=owner, filename=filename))
+                except Exception:
+                    logger.debug('Could not index group transcript', exc_info=True)
+            try:
+                await db.upsert_file(owner, filename, '', indexed)
+            except Exception:
+                logger.debug('Could not register group transcript file', exc_info=True)
     if admin_lines:
         # Long-lived admin memory for this group, indexed under the same
-        # group owner so group turns can retrieve it.
+        # group owner so group turns can retrieve it with admin authority.
+        # It is never mixed into the untrusted member transcript.
         try:
             existing_admin = ''
             blob = await db.get_document(
@@ -1533,16 +1538,28 @@ async def imagine_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 # ---- files ----
 
+def _document_owner(chat, user_id) -> str:
+    '''Owner key for an uploaded document: group knowledge for group
+    uploads, private per-user library for private chats.'''
+    if _is_group_chat(chat) and getattr(chat, 'id', None) is not None:
+        return f'group:{chat.id}'
+    return str(user_id)
+
+
 @is_authorized
 async def downloader(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = get_services(context)
-    if _is_group_chat(update.effective_chat) and not await _group_message_allowed(
-            update, context, services):
+    chat = update.effective_chat
+    is_group = _is_group_chat(chat)
+    if is_group and not await _group_message_allowed(update, context, services):
         return
     if services.files_rag is None:
         await update.effective_message.reply_text('Sorry, working with files is not enabled.')
         return
     user_id = update.effective_user.id
+    # Group uploads belong to the group's knowledge base, not the uploader's
+    # private file library. Private chats keep per-user ownership.
+    owner = _document_owner(chat, user_id)
     try:
         _em = _effective_message(update)
         document = _em.document if _em else None
@@ -1558,9 +1575,9 @@ async def downloader(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             return
         data = bytes(await tg_file.download_as_bytearray())
         blob_id = await services.db.put_document(
-            str(user_id), filename, data,
+            owner, filename, data,
             content_type=getattr(document, 'mime_type', None), source='upload')
-        logger.info('File %s stored in MongoDB for user %s', filename, user_id)
+        logger.info('File %s stored in MongoDB for owner %s', filename, owner)
         progress = await update.effective_message.reply_text(
             f'File {filename} was saved. Processing the file...')
 
@@ -1568,18 +1585,18 @@ async def downloader(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             text = await services.files_proc.convert_bytes_to_text(data, filename)
             if text is None:
                 # no searchable text: don't leave an orphaned original behind
-                await services.db.delete_document(str(user_id), filename)
-                await services.db.delete_rag_document(str(user_id), filename)
+                await services.db.delete_document(owner, filename)
+                await services.db.delete_rag_document(owner, filename)
                 await progress.edit_text('Sorry, could not extract text from the file.')
                 return
-            processed = await services.files_rag.process_text(text, user_id=user_id,
+            processed = await services.files_rag.process_text(text, user_id=owner,
                                                               filename=filename)
             if not processed:
                 await progress.edit_text(
                     'Sorry, could not process the file into the RAG dataset.')
                 return
             summary = await services.chat.summarize_text(text[:4096]) or ''
-            await services.db.upsert_file(str(user_id), filename, summary, True)
+            await services.db.upsert_file(owner, filename, summary, True)
             blob_text = str(blob_id or '')
             if blob_text.startswith('s3:'):
                 _bucket, _, _key = blob_text[3:].partition('/')
@@ -1587,7 +1604,7 @@ async def downloader(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                                 'key': _key}
             else:
                 doc_location = {'storage': 'mongodb', 'place': 'gridfs',
-                                'owner': str(user_id), 'filename': filename}
+                                'owner': owner, 'filename': filename}
             await _record_media(
                 services, user_id=user_id, file_type='document',
                 file_size=document.file_size or len(data),

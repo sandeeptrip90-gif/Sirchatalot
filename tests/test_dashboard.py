@@ -1373,6 +1373,41 @@ async def test_prompt_preview_normalises_single_string_lists(client, dashboard,
         {'text': 'Be brief'}, {'text': 'Stay polite'}]
 
 
+async def test_prompt_preview_preserves_scoped_lesson_metadata(
+        client, dashboard, monkeypatch):
+    server, _, _ = dashboard
+    service = server._services()
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'learning': {'lessons': [
+                {'text': 'Group scoped lesson', 'scope': 'group:-111',
+                 'source': 'auto'},
+                {'text': 'Forged scope', 'scope': 'other', 'source': 'hack'},
+                'Plain lesson',
+            ]},
+        }})}
+
+    async def complete(*args, **kwargs):
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, preview = await jpost(client, '/api/persona/prompt-preview',
+                                  {'prompt': 'Keep group lessons scoped.'},
+                                  headers=headers())
+    assert status == 200
+    assert preview['patch']['learning']['lessons'] == [
+        {'text': 'Group scoped lesson', 'scope': 'group:-111',
+         'source': 'auto'},
+        {'text': 'Forged scope'},
+        {'text': 'Plain lesson'},
+    ]
+
+
 async def test_prompt_preview_folds_singular_style_key(client, dashboard,
                                                         monkeypatch):
     '''Styles flattened as top-level "style" still land in persona.styles.'''

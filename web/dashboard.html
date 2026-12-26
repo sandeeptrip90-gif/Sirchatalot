@@ -4287,6 +4287,7 @@ async function ensurePersona(){
 async function renderBehaviour(){
   await ensurePersona();
   const d=state.persona||{},p=d.persona||{},beh=d.behaviour||{},q=beh.quality||{},learn=d.learning||{},per=d.personal||{},b=state.behaviour||{},chat=b.chat||{};
+  const ip=p.instruction_sections||{};
   let draft='';try{draft=localStorage.getItem(PROMPT_KEY)||''}catch(e){}
   // Always show the prompt that was given: prefer this browser's unsaved
   // draft, otherwise fall back to the server-saved instruction (which is
@@ -4334,6 +4335,11 @@ async function renderBehaviour(){
           <label class="check"><input type="checkbox" id="bIsolated" ${per.isolated_private_memory?'checked':''}>Isolated private memory</label>
         </div>
         <button class="btn primary wide" data-act="save-identity">${icon('i-check')}Save identity & language</button>
+      </section>
+      <section class="card">
+        <div class="card-h"><div class="ci" style="background:rgba(139,92,246,.12);color:#c4b5fd">${icon('i-spark')}</div><div><h2>Instruction page</h2><p>Single control document — isi 1 page se pura agent chalta hai (guardrails sabse upar)</p></div><div class="right"><span class="badge violet">8 sections</span></div></div>
+        ${[['greeting','1 · Greeting','Pehla private message (DM welcome fallback). {name} placeholder chalega — pehli line exact greeting banti hai.'],['persona','2 · Persona','Bot ki pehchan: naam, role, voice, tone, language.'],['environment','3 · Environment & Situation','Channel (private/group), market, dynamic values (user naam, group mode).'],['objective','4 · Objective','End goal: user ko help + naturally convince karke join karwana.'],['speaking_style','5 · Speaking Style Rules','1–2 bubbles, Hinglish, bold/italic highlight, emojis — short aur clear.'],['facts','6 · Facts','Sirf yehi facts bolo. Jo yahan nahi hai wo invent mat karo (office, registration, partnership).'],['conversation_guidelines','7 · Conversation Guidelines','Flow: greet → jawab → benefit → invite → close. Media direct, koi extra status nahi.'],['guardrails','8 · Guardrails','Sabse upar wale rules: jhootha proof nahi, profit guarantee nahi, link repeat nahi, refusal respect.']].map(([k,t,h])=>`<div class="field" style="margin-bottom:7px"><label>${t}</label><textarea id="ip_${k}" rows="3">${esc(ip[k]||'')}</textarea><div class="hint" style="margin-top:2px">${h}</div></div>`).join('')}
+        <button class="btn primary wide" data-act="save-instruction-page">${icon('i-check')}Save instruction page</button>
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(34,211,238,.12);color:#67e8f9;border-color:rgba(34,211,238,.18)">${icon('i-zap')}</div><div><h2>Learning</h2><p>Lessons, links and automatic learning</p></div><div class="right"><span class="badge lime">Autosave settings toggles</span></div></div>
@@ -4583,6 +4589,12 @@ async function saveIdentity(quiet=false){
   const personal={...(d.personal||{}),use_hinglish:$('#bUseHinglish').checked,natural_hinglish:$('#bNaturalHinglish').checked,personalised_replies:$('#bPersonalised').checked,isolated_private_memory:$('#bIsolated').checked};
   await post('/api/persona',{persona:p,personal});
   state.persona=await api('/api/persona');if(!quiet){toast('Identity saved');renderBehaviour();}
+}
+async function saveInstructionPage(quiet=false){
+  const sections={};
+  ['greeting','persona','environment','objective','speaking_style','facts','conversation_guidelines','guardrails'].forEach(k=>{const el=$('#ip_'+k);sections[k]=el?el.value:'';});
+  await post('/api/persona',{persona:{instruction_sections:sections}});
+  state.persona=await api('/api/persona');if(!quiet){toast('Instruction page saved — pura agent isi se control hota hai');renderBehaviour();}
 }
 async function saveBehaviour(quiet=false){
   const d=state.persona||{},cur=d.behaviour||{};
@@ -5824,6 +5836,7 @@ async function handleAction(act,el){
       return;
     }
     case 'save-identity':return saveIdentity();
+    case 'save-instruction-page':return saveInstructionPage();
     case 'save-behaviour':return saveBehaviour();
     case 'save-learning':return saveLearning();
     case 'save-runtime':return saveRuntime();
@@ -6051,6 +6064,7 @@ document.addEventListener('input',e=>{
   const t=e.target,id=t.id||'';
   if(id.startsWith('gd_')){queueAutosave('defaults',()=>saveDefaultsQuiet());return;}
   if(id.startsWith('g_')&&state.openGroupId){queueAutosave('group',()=>saveGroupQuiet());return;}
+  if(id.startsWith('ip_')){queueAutosave('instruction',()=>saveInstructionPage(true));return;}
   if(['bName','bLang','bMaster'].includes(id)){if($('#bName'))queueAutosave('identity',()=>saveIdentity(true));return;}
   if(['lAllowed','lBlocked'].includes(id)){if($('#lAutoLearn'))queueAutosave('learning',()=>saveLearning(true));return;}
   if(['bAck','bEnd'].includes(id)){if($('#bMode'))queueAutosave('behaviour',()=>saveBehaviour(true));return;}

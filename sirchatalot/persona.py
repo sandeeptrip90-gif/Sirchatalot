@@ -22,6 +22,31 @@ from sirchatalot.logging_setup import get_logger
 
 logger = get_logger('persona')
 
+# Single instruction page (Sarvam/Indus-style): one structured document that
+# controls the whole agent. Keys are stable; titles are display labels.
+# Guardrails (last) override every other section and every other setting.
+INSTRUCTION_SECTIONS = (
+    ('greeting', 'Greeting'),
+    ('persona', 'Persona'),
+    ('environment', 'Environment & Situation'),
+    ('objective', 'Objective'),
+    ('speaking_style', 'Speaking Style Rules'),
+    ('facts', 'Facts'),
+    ('conversation_guidelines', 'Conversation Guidelines'),
+    ('guardrails', 'Guardrails'),
+)
+INSTRUCTION_SECTION_KEYS = tuple(key for key, _ in INSTRUCTION_SECTIONS)
+
+
+def normalized_instruction_sections(persona: dict) -> dict:
+    '''The 8 instruction-page sections with safe empty defaults.'''
+    raw = (persona or {}).get('instruction_sections') or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {key: str(raw.get(key) or '').strip()
+            for key in INSTRUCTION_SECTION_KEYS}
+
+
 DEFAULT_PERSONA = {
     'name': '',
     'age': None,
@@ -36,6 +61,7 @@ DEFAULT_PERSONA = {
         'facts': [],
     },
     'master_prompt': '',
+    'instruction_sections': {key: '' for key in INSTRUCTION_SECTION_KEYS},
     'profile_image': '',
     'profile_description': '',
     'styles': {},
@@ -191,6 +217,11 @@ class PersonaStore:
         # instructions. Do not silently replace it with a baked-in persona.
         if 'master_prompt' in clean:
             clean['master_prompt'] = str(clean['master_prompt']).strip()
+        if isinstance(clean.get('instruction_sections'), dict):
+            clean['instruction_sections'] = {
+                key: str(value or '').strip()[:8000]
+                for key, value in clean['instruction_sections'].items()
+                if key in INSTRUCTION_SECTION_KEYS}
         return await self._save('persona', DEFAULT_PERSONA,
                                 _merge_patch(current, clean))
 
@@ -302,6 +333,21 @@ class PersonaStore:
                 lines.append(f'- Fact: {fact}')
             lines.append('Never add guarantees, returns or claims that are not '
                          'listed above.')
+
+        # Single instruction page: the 8 operator sections. Rendered after
+        # the configured organisation facts so Guardrails can override any
+        # conflicting marketing claim elsewhere in the documents.
+        sections = normalized_instruction_sections(persona)
+        if any(sections.values()):
+            lines.append('\n# Instruction page (single control document)')
+            lines.append('These sections control the whole agent. '
+                         'Guardrails override every other section and '
+                         'setting when they conflict.')
+            for key, title in INSTRUCTION_SECTIONS:
+                text = sections.get(key) or ''
+                if text:
+                    lines.append(f'\n## {title}')
+                    lines.append(text)
 
         scope_prompt = (persona.get('system_prompts') or {}).get(scope)
         if scope_prompt:
@@ -432,8 +478,20 @@ class PersonaStore:
             return (template.replace('{name}', name or 'there')
                     .replace('{bot}', bot_name or str(persona.get('name') or 'the bot')))
         messages = (persona.get('prewritten_messages') or {}).get(kind) or []
-        return self._pick(messages, name,
-                          bot_name or str(persona.get('name') or 'the bot'))
+        picked = self._pick(messages, name,
+                            bot_name or str(persona.get('name') or 'the bot'))
+        if picked:
+            return picked
+        # Instruction-page Greeting is the fallback DM welcome: its first
+        # non-empty line is the exact opening message ({name} supported).
+        if kind == 'dm_welcome':
+            greeting = normalized_instruction_sections(persona).get('greeting') or ''
+            first_line = next((ln.strip() for ln in greeting.splitlines()
+                               if ln.strip()), '')
+            if first_line:
+                return self._pick([first_line], name,
+                                  bot_name or str(persona.get('name') or 'the bot'))
+        return picked
 
     async def keyword_reply(self, text: str) -> str | None:
         persona = await self.get_persona()

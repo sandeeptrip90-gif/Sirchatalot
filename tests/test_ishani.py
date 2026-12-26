@@ -181,6 +181,31 @@ async def test_quality_strips_markdown_formatting(db):
     assert await persona.apply_quality('**₹300**') == '**₹300**'
 
 
+async def test_instruction_page_sections_control_prompt_and_greeting(db):
+    '''Single instruction page: 8 sections render into the prompt
+    (guardrails last/overriding) and Greeting is the DM-welcome fallback.'''
+    persona = PersonaStore(db)
+    await persona.save_persona({'instruction_sections': {
+        'greeting': 'Hii {name}! Main Sharvari, Spurs Live se 😊',
+        'persona': 'Sharvari, friendly live agent.',
+        'guardrails': 'Never invent office or registration details.',
+        'bogus_key': 'must be dropped',
+    }})
+    block = await persona.prompt_block()
+    assert '# Instruction page (single control document)' in block
+    assert '## Greeting' in block and 'Hii {name}!' in block
+    assert '## Persona' in block and 'friendly live agent' in block
+    assert '## Guardrails' in block and 'Never invent office' in block
+    assert 'must be dropped' not in block
+    # guardrails render after persona (override order)
+    assert block.index('## Guardrails') > block.index('## Persona')
+    saved = await persona.get_persona()
+    assert 'bogus_key' not in (saved.get('instruction_sections') or {})
+    assert saved['instruction_sections']['speaking_style'] == ''
+    welcome = await persona.render_message('dm_welcome', name='Rohan')
+    assert welcome == 'Hii Rohan! Main Sharvari, Spurs Live se 😊'
+
+
 async def test_unlimited_emojis_and_media_toggles(db):
     persona = PersonaStore(db)
     await persona.save_behaviour({'max_emojis': 1, 'unlimited_emojis': True})

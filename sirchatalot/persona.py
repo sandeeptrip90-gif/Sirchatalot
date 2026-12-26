@@ -351,8 +351,10 @@ class PersonaStore:
                          + ', '.join(map(str, behaviour['endings'])) + '.')
         if quality.get('enabled'):
             if quality.get('strip_markdown_tables'):
-                lines.append('- Use plain chat text — no Markdown tables, '
-                             'bold **, headings or bullet-point essays.')
+                lines.append('- No Markdown tables, headings or bullet-point '
+                             'essays. **Bold** and *italic* sparingly use karo '
+                             'key points/numbers par — Telegram me real '
+                             'formatting dikhegi, cool lagega.')
             if quality.get('max_characters'):
                 lines.append(f'- Keep replies under {quality["max_characters"]} characters when practical.')
         if persona.get('fallback'):
@@ -450,12 +452,11 @@ class PersonaStore:
             return text
         out = text
         if quality.get('strip_markdown_tables'):
+            # Only table rows/headings are stripped: **bold** and *italic*
+            # stay — they render as real Telegram formatting and make the
+            # reply look lively instead of plain.
             out = re.sub(r'^\s*\|.*\|\s*$', '', out, flags=re.MULTILINE)
             out = re.sub(r'(?m)^\s{0,3}#{1,6}\s+', '', out)
-            out = re.sub(r'\*\*(.+?)\*\*', r'\1', out, flags=re.DOTALL)
-            out = re.sub(r'__(.+?)__', r'\1', out, flags=re.DOTALL)
-            out = re.sub(r'(?<!\*)\*([^*\n]+)\*(?!\*)', r'\1', out)
-            out = re.sub(r'`([^`\n]+)`', r'\1', out)
             out = re.sub(r'\n{3,}', '\n\n', out)
         allowed_emojis = emoji_limit(behaviour)
         if allowed_emojis is not None:

@@ -170,10 +170,12 @@ async def test_prompt_and_quality_use_one_effective_emoji_limit(db):
 
 
 async def test_quality_strips_markdown_formatting(db):
+    # strip_markdown_tables only removes table rows + headings; **bold**
+    # and *italic* stay so Telegram renders real formatting.
     persona = PersonaStore(db)
     out = await persona.apply_quality(
         '**₹300** deposit aur `6%` bonus\n## Plan\n- **bold** line')
-    assert out == '₹300 deposit aur 6% bonus\nPlan\n- bold line'
+    assert out == '**₹300** deposit aur `6%` bonus\nPlan\n- **bold** line'
     await persona.save_behaviour(
         {'quality': {'strip_markdown_tables': False}})
     assert await persona.apply_quality('**₹300**') == '**₹300**'
@@ -5285,6 +5287,9 @@ def test_group_mode_all_except_admins():
                   is_admin=True) is False
     assert should('@bot hello', {'group_mode': 'mentions'},
                   is_admin=True, mentioned=True) is True
+    # all_except_admins is strict: even a mention from an admin gets no reply
+    assert should('@bot hello', exc, is_admin=True, mentioned=True) is False
+    assert should('hello', exc, is_admin=False, mentioned=True) is True
 
 
 async def test_group_rag_grounding_uses_group_owner(db):

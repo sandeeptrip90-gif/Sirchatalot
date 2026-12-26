@@ -3931,7 +3931,7 @@ async function openGroupDefaults(){
   <div class="drawer-body"><div class="dsec"><div class="hint" style="margin-bottom:10px">Ye saari values is waqt saved hain — koi bhi field edit karke <b>Save &amp; update</b> dabao. Toggles, text, numbers aur keywords autosave bhi hote hain; save ke baad drawer fresh saved values ke saath refresh hoga.</div>${groupSettingsHtml('gd_',s)}<button class="btn primary wide" data-act="group-defaults-save">${icon('i-check')}Save & update global defaults</button></div></div>`);
 }
 /* ---------- Knowledge / RAG ---------- */
-let ragData=null,ragEdit=null,ragFilter='',pendingLearnAsset=null;
+let ragData=null,ragEdit=null,ragFilter='',pendingLearnAssets=[];
 const RAG_TEXT_EXAMPLE=`# Company knowledge
 ## About
 [Company name] — [one line about what the business does].
@@ -4347,13 +4347,12 @@ async function renderBehaviour(){
         <div class="field" style="margin-bottom:7px"><label for="learnAssetTag">Tag / topic (files ke liye required; image bina tag bhi save hogi)</label><input id="learnAssetTag" placeholder="e.g. BTC platform, refund policy, office timings"></div>
         <div class="field" style="margin-bottom:7px"><label for="learnAssetCaption">Caption <span class="hint float-none">(optional — user ko file ke saath ye short line dikhegi; blank = RAG/tag caption)</span></label><input id="learnAssetCaption" maxlength="200" placeholder="e.g. Spurs LIVE — 2026-27 season ka official poster"></div>
         <div class="row" style="gap:7px;margin-bottom:8px">
-          <input type="file" id="learnAssetFile" hidden>
-          <button type="button" class="btn sm soft" data-act="asset-pick" title="Choose any file">＋ File</button>
+          <input type="file" id="learnAssetFile" hidden multiple>
+          <button type="button" class="btn sm soft" data-act="asset-pick" title="Choose one or more files">＋ Files</button>
           <span id="assetChosen" class="hint grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No file chosen</span>
           <button type="button" class="btn sm primary" data-act="asset-save">${icon('i-check')}Save</button>
         </div>
         <div id="assetList" class="stack" style="gap:5px;max-height:170px;overflow-y:auto"></div>
-        <div class="hint" style="margin-top:6px">Caption kaise aata hai: 1) Caption box me tum jo likhoge wahi dikhega (control — sabse upar) 2) Blank rakha to RAG text (file ka extracted text) ki pehli short line caption banti hai — TEXT:/DESCRIPTION: labels aur lambi OCR dump kabhi nahi dikhti 3) Phir tag. PDF kabhi OCR nahi hoti — sirf uska embedded text RAG me jata hai; bina text wali (scanned) PDF seedhi stored rehti hai, uska caption tumhara likha hua ya tag hoga. Baad me kisi file ka caption badalna ho to list me ✎ dabao. Sawal par image: user chat me sawal puchega jaise "profit kya hai?" to topic-match wali reference image AI jawab ke saath caption attach karke jayegi (behaviour ke hisaab se short caption). Image bina tag: Save kar do — AI model image decode karke auto-tag bana dega aur text knowledge (RAG) me index hoga. Flow: 1) Tag likho (files ke liye; image auto-tag bhi chalega) 2) ＋ File se koi bhi file choose karo (PDF, image, document, zip, audio, video) 3) Save dabao — file tag ke saath Filebase (configured ho to) me save hoti hai. User bas chat me bole "company pdf" ya "refund policy bhej do" — koi command nahi, Q&amp;A ki tarah bot original file short caption ke saath bhej dega. Same filename dobara save karne par purani file replace ho jati hai.</div>
         <div class="divider" style="margin-top:12px"></div>
         <div class="f2"><div class="field"><label>Link policy</label><select id="lPolicy"><option value="allow" ${learn.link_policy!=='block'?'selected':''}>Allow</option><option value="block" ${learn.link_policy==='block'?'selected':''}>Block</option></select></div><div class="field"><label>Run learning</label><button class="btn sm wide" data-act="learning-run-now">Learn from recent chats</button></div></div>
         <div class="field"><label>Allowed links (one per line)</label><textarea id="lAllowed" rows="2">${esc((learn.allowed_links||[]).join('\n'))}</textarea></div>
@@ -4365,7 +4364,7 @@ async function renderBehaviour(){
     <div class="stack">
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(244,114,182,.12);color:#f9a8d4;border-color:rgba(244,114,182,.18)">${icon('i-chat')}</div><div><h2>Reply behaviour</h2><p>Group voice, filters and answer quality</p></div></div>
-        <div class="field"><label>Group reply mode</label><select id="bMode"><option value="all" ${beh.reply_mode==='all'?'selected':''}>All messages</option><option value="mentions" ${beh.reply_mode!=='all'?'selected':''}>Mentions / replies only</option></select></div>
+        <div class="field"><label>Group reply mode</label><select id="bMode"><option value="all" ${beh.reply_mode==='all'?'selected':''}>All messages (everyone incl. admins)</option><option value="all_except_admins" ${beh.reply_mode==='all_except_admins'?'selected':''}>Everyone except admins</option><option value="mentions" ${!beh.reply_mode||beh.reply_mode==='mentions'?'selected':''}>Mentions / replies only</option></select><div class="hint" style="margin-top:4px">“Everyone except admins”: group me har member ke message par reply, admins ko no reply. Group-specific mode group settings me set hota hai; ye global default ke liye hai.</div></div>
         ${slider('bEmojis','Max emojis per reply',0,10,1,beh.max_emojis??2,'0 disables emojis.')}
         <label class="check" style="margin-bottom:8px"><input type="checkbox" id="bUnlimitedEmojis" ${beh.unlimited_emojis?'checked':''}>Unlimited emojis (ignore the max emoji cap)</label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:8px 0 10px">
@@ -4381,7 +4380,7 @@ async function renderBehaviour(){
         ${slider('bChars','Quality max characters',0,8000,50,q.max_characters||0,'0 means no limit.')}
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px">
           <label class="check"><input type="checkbox" id="bQuality" ${q.enabled!==false?'checked':''}>Quality filter</label>
-          <label class="check"><input type="checkbox" id="bStripTables" ${q.strip_markdown_tables!==false?'checked':''}>Strip Markdown (tables, bold, headings)</label>
+          <label class="check"><input type="checkbox" id="bStripTables" ${q.strip_markdown_tables!==false?'checked':''}>Strip tables/headings (keep bold &amp; italic)</label>
         </div>
         <button class="btn primary wide" data-act="save-behaviour">${icon('i-check')}Save reply behaviour</button>
       </section>
@@ -4430,7 +4429,7 @@ async function renderBehaviour(){
     </div>
   </div>`;
   loadLearningHistory();loadLearningExtras();loadFeatureToggles();loadAutomationCard();
-  const laf=$('#learnAssetFile');if(laf)laf.addEventListener('change',()=>{pendingLearnAsset=laf.files?.[0]||null;const chip=$('#assetChosen');if(chip)chip.textContent=pendingLearnAsset?`${pendingLearnAsset.name} · ${num(pendingLearnAsset.size)} bytes`:'No file chosen';});
+  const laf=$('#learnAssetFile');if(laf)laf.addEventListener('change',()=>{pendingLearnAssets=[...(laf.files||[])];const chip=$('#assetChosen');if(chip)chip.textContent=pendingLearnAssets.length?`${pendingLearnAssets.length} file(s): ${pendingLearnAssets.map(f=>f.name).join(', ')}`:'No file chosen';});
 }
 function savePromptDraft(v){try{localStorage.setItem(PROMPT_KEY,v)}catch(e){}}
 async function loadLearningHistory(){
@@ -4481,22 +4480,32 @@ async function assetCaptionEdit(el){
   catch(e){toast(e.message,true);}
 }
 async function handleLearnAsset(btn){
-  const file=pendingLearnAsset;
+  const files=pendingLearnAssets||[];
   const tag=($('#learnAssetTag')?.value||'').trim();
   const caption=($('#learnAssetCaption')?.value||'').trim();
-  if(!tag&&!file.type.startsWith('image/'))return toast('Tag likho pehle — files tag ke saath save hoti hain (image bina tag auto-decode se save hogi)',true);
-  if(!file)return toast('＋ File button se file choose karo',true);
-  if(file.size>20*1024*1024)return toast('File exceeds the 20 MB limit',true);
+  if(!files.length)return toast('＋ Files button se file(s) choose karo',true);
+  const needsTag=files.some(f=>!f.type.startsWith('image/'));
+  if(!tag&&needsTag)return toast('Tag likho pehle — files tag ke saath save hoti hain (image bina tag auto-decode se save hogi)',true);
+  const oversize=files.find(f=>f.size>20*1024*1024);
+  if(oversize)return toast(`${oversize.name} 20 MB limit se badi hai`,true);
   const old=btn?btn.innerHTML:'';if(btn){btn.disabled=true;btn.innerHTML='Saving…';}
+  let saved=0,failed=0;
   try{
-    const data=await fileData(file);
-    const r=await post('/api/learning/assets',{filename:file.name,data,content_type:file.type||'',tag,caption});
-    toast(`${file.name} saved${r.asset?.storage==='filebase'?' in Filebase':''} — user maangne par bot yehi file bhej dega`);
-    pendingLearnAsset=null;
-    if($('#learnAssetFile'))$('#learnAssetFile').value='';
-    if($('#assetChosen'))$('#assetChosen').textContent='No file chosen';
-    if($('#learnAssetTag'))$('#learnAssetTag').value='';
-    if($('#learnAssetCaption'))$('#learnAssetCaption').value='';
+    for(const file of files){
+      try{
+        const data=await fileData(file);
+        await post('/api/learning/assets',{filename:file.name,data,content_type:file.type||'',tag,caption});
+        saved++;
+      }catch(e){failed++;toast(`${file.name}: ${e.message}`,true);}
+    }
+    if(saved)toast(`${saved} file(s) saved — user maangne par bot yehi file(s) bhej dega`);
+    if(saved&&!failed){
+      pendingLearnAssets=[];
+      if($('#learnAssetFile'))$('#learnAssetFile').value='';
+      if($('#assetChosen'))$('#assetChosen').textContent='No file chosen';
+      if($('#learnAssetTag'))$('#learnAssetTag').value='';
+      if($('#learnAssetCaption'))$('#learnAssetCaption').value='';
+    }
     await loadLearningExtras();
   }catch(e){toast(e.message,true);}
   finally{if(btn){btn.disabled=false;btn.innerHTML=old;}}

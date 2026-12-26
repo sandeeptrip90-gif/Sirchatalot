@@ -613,6 +613,12 @@ class GroupStore:
         # and dropping "@bot ok" or a reply-to-bot containing only a
         # link made the bot look dead in groups.
         addressed = bool(mentioned or is_reply_to_bot)
+        # all_except_admins is strict: admins get no answer at all in this
+        # mode, even when they mention/reply to the bot (admin commands in
+        # the group still work — they are separate handlers).
+        _mode_pre = settings.get('group_mode') or behaviour.get('reply_mode', 'mentions')
+        if _mode_pre == 'all_except_admins' and is_admin:
+            return False
         if addressed:
             return True
         lowered = stripped.casefold().strip(' .!?')

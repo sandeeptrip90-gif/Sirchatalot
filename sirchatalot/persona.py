@@ -446,8 +446,9 @@ class PersonaStore:
         # fixed semantic section in order, but hold Guardrails back so it is
         # rendered at the very end of the prompt as the highest-priority block.
         instruction_text = str(persona.get('instruction_text') or '').strip()
+        has_instruction = bool(instruction_text)
         guardrail_text = None
-        if instruction_text:
+        if has_instruction:
             parsed = parse_instruction_sections(instruction_text)
             non_guardrails = {key: value for key, value in parsed.items()
                               if key != 'guardrails'}
@@ -462,22 +463,22 @@ class PersonaStore:
             master_prompt = str(persona.get('master_prompt') or '').strip()
             if master_prompt:
                 lines.append(master_prompt)
-        style = (persona.get('styles') or {}).get(style_name or '')
-        style_prompt = str(style.get('system_message') or '').strip() if isinstance(style, dict) else ''
-        if style_prompt and style_prompt.casefold() not in master_prompt.casefold():
-            lines.append('\n# Selected response style')
-            lines.append(style_prompt)
+        # Legacy response styles only apply when no canonical single-box
+        # instruction exists: instruction_text controls the whole agent.
+        if not has_instruction:
+            style = (persona.get('styles') or {}).get(style_name or '')
+            style_prompt = str(style.get('system_message') or '').strip() if isinstance(style, dict) else ''
+            if style_prompt and style_prompt.casefold() not in master_prompt.casefold():
+                lines.append('\n# Selected response style')
+                lines.append(style_prompt)
         name = str(persona.get('name') or '').strip()
-        named_pattern = r'\b(?:named|your\s+name\s+is)\s+' + re.escape(name) + r'\b'
-        if name and not re.search(named_pattern, master_prompt, re.IGNORECASE):
+        if name and name.casefold() not in master_prompt.casefold():
             lines.append(f'Your name is {name}.')
-        if persona.get('age') is not None:
-            lines.append(f'Configured age: {persona["age"]}. Use only if relevant.')
+        age = persona.get('age')
+        if age is not None and str(age) not in master_prompt:
+            lines.append(f'Configured age: {age}. Use only if relevant.')
         language = str(persona.get('language') or '').strip()
-        language_pattern = (r'\b(?:preferred\s+language\s*(?:is|:)?|'
-                            r'(?:answer|respond|speak)\s+(?:in|using))\s*'
-                            + re.escape(language) + r'\b')
-        if language and not re.search(language_pattern, master_prompt, re.IGNORECASE):
+        if language and language.casefold() not in master_prompt.casefold():
             lines.append(f'Preferred language: {language}.')
         profile_description = str(persona.get('profile_description') or '').strip()
         if profile_description:
@@ -517,7 +518,7 @@ class PersonaStore:
         # instruction_text is stored yet). Rendered after configured
         # organisation facts; Guardrails are held for the final block.
         sections = normalized_instruction_sections(persona)
-        if not instruction_text and any(sections.values()):
+        if not has_instruction and any(sections.values()):
             lines.append('\n# Instruction page (single control document)')
             lines.append('These sections control the whole agent. '
                          'Guardrails override every other section and '
@@ -531,10 +532,13 @@ class PersonaStore:
                     lines.append(text)
             guardrail_text = sections.get('guardrails') or ''
 
-        scope_prompt = (persona.get('system_prompts') or {}).get(scope)
-        if scope_prompt:
-            lines.append(f'\n# {scope.title()} instructions')
-            lines.append(str(scope_prompt).strip())
+        # Legacy per-scope system prompts would conflict with the canonical
+        # single-box instruction, so they apply only for legacy personas.
+        if not has_instruction:
+            scope_prompt = (persona.get('system_prompts') or {}).get(scope)
+            if scope_prompt:
+                lines.append(f'\n# {scope.title()} instructions')
+                lines.append(str(scope_prompt).strip())
 
         lines.append('\n# Behaviour')
         if scope == 'group':
@@ -585,7 +589,7 @@ class PersonaStore:
                              'formatting dikhegi, cool lagega.')
             if quality.get('max_characters'):
                 lines.append(f'- Keep replies under {quality["max_characters"]} characters when practical.')
-        if persona.get('fallback'):
+        if not has_instruction and persona.get('fallback'):
             lines.append('- If no configured facts or reliable knowledge answer the question, use this fallback: '
                          + str(persona['fallback']).strip())
         # Language mirroring applies in groups too, not only private chats;
@@ -719,6 +723,16 @@ class PersonaStore:
                              bot_name: str = '') -> str:
         persona = await self.get_persona()
         personal = await self.get_personal()
+        has_instruction = bool(str(persona.get('instruction_text') or '').strip())
+        # Canonical instruction Greeting wins for welcome messages when set;
+        # legacy prewritten/first_dm_welcome fields are fallback-only.
+        if has_instruction and kind in ('dm_welcome', 'welcome'):
+            greeting = effective_instruction_sections(persona).get('greeting') or ''
+            first_line = next((ln.strip() for ln in greeting.splitlines()
+                               if ln.strip()), '')
+            if first_line:
+                return self._pick([first_line], name,
+                                  bot_name or str(persona.get('name') or 'the bot'))
         if kind == 'dm_welcome' and personal.get('first_dm_welcome'):
             template = str(personal['first_dm_welcome'])
             return (template.replace('{name}', name or 'there')
@@ -728,9 +742,10 @@ class PersonaStore:
                             bot_name or str(persona.get('name') or 'the bot'))
         if picked:
             return picked
-        # Instruction-page Greeting is the fallback DM welcome: its first
-        # non-empty line is the exact opening message ({name} supported).
-        if kind == 'dm_welcome':
+        # Legacy instruction-page Greeting (when no canonical instruction_text
+        # exists yet) is the DM-welcome fallback: its first non-empty line is
+        # the exact opening message ({name} supported).
+        if kind in ('dm_welcome', 'welcome') and not has_instruction:
             greeting = effective_instruction_sections(persona).get('greeting') or ''
             first_line = next((ln.strip() for ln in greeting.splitlines()
                                if ln.strip()), '')
@@ -741,6 +756,10 @@ class PersonaStore:
 
     async def keyword_reply(self, text: str) -> str | None:
         persona = await self.get_persona()
+        # A canonical instruction_text supersedes legacy keyword_responses;
+        # the model (following the instruction) handles the whole agent.
+        if str(persona.get('instruction_text') or '').strip():
+            return None
         replies = persona.get('keyword_responses') or {}
         lowered = (text or '').casefold()
         for keyword, reply in replies.items():

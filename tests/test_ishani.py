@@ -295,6 +295,85 @@ Keep this custom detail.
         'Namaste Rohan! Main Sharvari. 😊'
 
 
+async def test_canonical_instruction_supersedes_legacy_prompt_overrides(db):
+    '''Single instruction box controls every surface: legacy system prompts,
+    styles, fallback, keyword replies and welcome templates are ignored
+    while instruction_text is set; Guardrails still render last.'''
+    from sirchatalot.persona import GUARDRAILS_PRIORITY_RULE
+    from tests.test_agent import text_result
+    persona = PersonaStore(db)
+    await persona.save_persona({
+        'name': 'Sharvari',
+        'system_prompts': {'private': 'LEGACY PRIVATE PROMPT',
+                           'group': 'LEGACY GROUP PROMPT'},
+        'styles': {'Old': {'description': 'Old',
+                           'system_message': 'LEGACY STYLE PROMPT'}},
+        'fallback': 'LEGACY FALLBACK LINE',
+        'keyword_responses': {'ping': 'LEGACY KEYWORD REPLY'},
+        'prewritten_messages': {'welcome': ['LEGACY WELCOME'],
+                                'left': ['LEGACY LEFT'],
+                                'dm_welcome': ['LEGACY DM WELCOME']},
+    })
+    await persona.save_personal({'first_dm_welcome': 'LEGACY FIRST DM'})
+    await persona.save_persona({'instruction_text': (
+        '## Greeting\n'
+        'Namaste {name}! CANONICAL GREETING 😊\n\n'
+        '## Persona\n'
+        'CANONICAL PERSONA RULE: Sharvari, short Hinglish replies.\n\n'
+        '## Guardrails\n'
+        'CANONICAL GUARDRAIL: never invent proof.\n')})
+    block = await persona.prompt_block(scope='private', style_name='Old')
+    assert 'CANONICAL PERSONA RULE' in block
+    assert 'CANONICAL GREETING' in block
+    assert 'LEGACY PRIVATE PROMPT' not in block
+    assert 'LEGACY STYLE PROMPT' not in block
+    assert 'LEGACY FALLBACK LINE' not in block
+    assert block.rindex('## Guardrails') > block.index('CANONICAL PERSONA RULE')
+    assert block.count(GUARDRAILS_PRIORITY_RULE) == 1
+    group_block = await persona.prompt_block(
+        scope='group:-100999', group={'group_mode': 'all_except_admins'},
+        style_name='Old')
+    assert 'LEGACY GROUP PROMPT' not in group_block
+    assert 'CANONICAL PERSONA RULE' in group_block
+    assert 'Reply mode: all_except_admins.' in group_block
+    assert await persona.keyword_reply('ping') is None
+    assert await persona.render_message('dm_welcome', name='Rohan') == \
+        'Namaste Rohan! CANONICAL GREETING 😊'
+    assert await persona.render_message('welcome', name='Rohan') == \
+        'Namaste Rohan! CANONICAL GREETING 😊'
+
+    # Keyword fast-path must not bypass the canonical instruction.
+    manager, registry = make_manager(
+        db, [text_result('MODEL ANSWER')], persona=persona)
+    outcome = await manager.process_text(4242, 'ping')
+    assert outcome.text == 'MODEL ANSWER'
+    system = registry.engines['primary'].calls[0]['messages'][0]['content']
+    assert 'LEGACY PRIVATE PROMPT' not in system
+    assert 'CANONICAL PERSONA RULE' in system
+
+
+async def test_legacy_prompt_fields_still_work_without_instruction_text(db):
+    '''Backward compatibility: when the single box is empty, legacy fields
+    keep driving prompt, welcome and keyword replies as before.'''
+    persona = PersonaStore(db)
+    await persona.save_persona({
+        'master_prompt': 'LEGACY MASTER WORKING',
+        'system_prompts': {'private': 'LEGACY PRIVATE WORKING'},
+        'styles': {'Old': {'system_message': 'LEGACY STYLE WORKING'}},
+        'fallback': 'LEGACY FALLBACK WORKING',
+        'keyword_responses': {'ping': 'LEGACY KEYWORD WORKING'},
+        'prewritten_messages': {'dm_welcome': ['LEGACY DM WORKING']},
+    })
+    block = await persona.prompt_block(scope='private', style_name='Old')
+    assert 'LEGACY MASTER WORKING' in block
+    assert 'LEGACY PRIVATE WORKING' in block
+    assert 'LEGACY STYLE WORKING' in block
+    assert 'LEGACY FALLBACK WORKING' in block
+    assert await persona.keyword_reply('ping') == 'LEGACY KEYWORD WORKING'
+    assert await persona.render_message('dm_welcome', name='Rohan') == \
+        'LEGACY DM WORKING'
+
+
 async def test_unlimited_emojis_and_media_toggles(db):
     persona = PersonaStore(db)
     await persona.save_behaviour({'max_emojis': 1, 'unlimited_emojis': True})
@@ -6448,6 +6527,39 @@ def test_prompt_setup_has_complete_example_and_sliders():
                  'data-section="image"', 'data-section="audio"',
                  'data-section="commands"'):
         assert gone not in html
+
+
+def test_prompt_example_matches_current_agent_rules():
+    '''The Load example template is ready-to-use current Hinglish copy:
+    media-first, short bubbles, both links, correct profit wording, group
+    all_except_admins and no invented-proof/guarantee lines.'''
+    with open('web/dashboard.html', 'r', encoding='utf-8') as f:
+        html = f.read()
+    start = html.index('const COMPLETE_PROMPT_EXAMPLE=`') \
+        + len('const COMPLETE_PROMPT_EXAMPLE=`')
+    end = html.index('`;', start)
+    example = html[start:end]
+    for section in ('## Greeting', '## Persona', '## Environment & Situation',
+                    '## Objective', '## Speaking Style Rules', '## Facts',
+                    '## Conversation Guidelines', '## Guardrails'):
+        assert section in example, section
+    for needle in (
+            'all_except_admins',
+            'https://t.me/+kKXC7tvKn95jNjVl',
+            'https://spursbb.live/access/signup?id=757702',
+            '2%–5%', '3.5%', '~7%',
+            'Match profit daily vary ho sakta hai.',
+            '**bold**', '*italic*',
+            '1 line', '2 short bubbles', 'unlimited',
+            'matching saved file/photo seedha short caption',
+            'Group Join', 'Platform Signup',
+            'profit-first', 'No physical office'):
+        assert needle in example, needle
+    for stale in ('₹10,000 × 2% = ₹200 daily',
+                  '2% ke hisaab se ₹200 daily banta hai',
+                  '[Bot name]', '[Company name]',
+                  '100% risk-free', 'money-back guarantee'):
+        assert stale not in example, stale
 
 
 def test_websearch_command_in_command_specs():

@@ -152,6 +152,46 @@ async def test_prompt_preview_returns_only_valid_partial_settings(client, dashbo
     assert await db.get_setting('persona')
 
 
+async def test_prompt_preview_schema_uses_canonical_instruction_not_legacy_overrides(
+        client, dashboard, monkeypatch):
+    '''The preview schema must not steer the model into legacy prompt fields
+    that the single instruction box now supersedes.'''
+    server, _, _ = dashboard
+    service = server._services()
+    seen = {}
+
+    class Result:
+        message = {'content': json.dumps({'patch': {
+            'persona': {'name': 'Aria'}}})}
+
+    async def complete(user_id, messages, **kwargs):
+        seen['schema'] = messages[0]['content']
+        return Result(), None
+
+    async def engine_for_user(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service.registry, 'complete', complete)
+    monkeypatch.setattr(service.registry, 'engine_for_user', engine_for_user)
+    status, _ = await jpost(client, '/api/persona/prompt-preview',
+                            {'prompt': 'Bot name is Aria.'}, headers=headers())
+    assert status == 200
+    schema = seen['schema']
+    assert 'instruction_text' in schema
+    assert 'never copy or paraphrase it into legacy prompt fields' in schema
+    persona_fields = schema.split('persona fields:', 1)[1].split(
+        ' behaviour fields:', 1)[0]
+    assert 'company{name' in persona_fields
+    for legacy in ('master_prompt', 'instruction_sections',
+                   'system_prompts', 'keyword_responses', 'fallback',
+                   'styles', 'prewritten_messages'):
+        assert legacy not in persona_fields, legacy
+    personal_fields = schema.split('personal fields:', 1)[1].split(
+        ' runtime fields:', 1)[0]
+    assert 'first_dm_welcome' not in personal_fields
+    assert 'use_hinglish' in personal_fields
+
+
 async def test_prompt_preview_remembers_the_given_prompt(client, dashboard,
                                                           monkeypatch):
     '''The exact "Describe your bot once" instruction is persisted server-side

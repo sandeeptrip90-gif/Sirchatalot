@@ -6573,6 +6573,7 @@ class DashboardServer:
             is_present = status in ('creator', 'administrator', 'member',
                                     'restricted')
             title = ''
+            returned_id = None
             if is_present:
                 try:
                     chat = await asyncio.wait_for(
@@ -6599,9 +6600,12 @@ class DashboardServer:
                         logger.warning('Could not migrate group %s',
                                        chat_id, exc_info=True)
                     continue
-                except Exception:
-                    logger.debug('Could not refresh title for group %s',
-                                 chat_id, exc_info=True)
+                except Exception as exc:
+                    logger.warning('Could not refresh chat for group %s: %s: %s',
+                                   chat_id, type(exc).__name__,
+                                   str(exc)[:200])
+            logger.warning('Group sync probe %s: status=%s returned_id=%s title=%r',
+                           chat_id, status, returned_id, title)
             await store.mark_membership(
                 chat_id, is_present, title=title, member_status=status)
             if is_present:

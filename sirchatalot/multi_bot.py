@@ -138,6 +138,15 @@ class BotManager:
         self.control_db = control_db or primary_db
         self.primary_db = primary_db or control_db
         self.primary_cfg = primary_cfg
+        # Pristine base-config snapshot taken at construction time (before
+        # the primary's dashboard overrides are applied to the shared cfg
+        # object in main()). Secondary bots start from THIS snapshot plus
+        # their own overrides only — the primary's applied chat/telegram/
+        # feature settings must never leak into another bot's config.
+        # AI model connections still arrive shared via dashboard-overrides
+        # merging at each bot's apply_overrides() step.
+        self._base_cfg = (primary_cfg.model_copy(deep=True)
+                          if primary_cfg is not None else None)
         self.primary_application = primary_application
         self.runtimes: dict[str, BotRuntime] = {}
         self._primary_ensured = False
@@ -149,6 +158,13 @@ class BotManager:
 
     def register_primary(self, cfg, db, application) -> BotRuntime:
         self.primary_cfg = cfg
+        if self._base_cfg is None and cfg is not None:
+            # First registration wins: never overwrite the pristine
+            # snapshot with an already-override-mutated primary cfg.
+            try:
+                self._base_cfg = cfg.model_copy(deep=True)
+            except Exception:
+                self._base_cfg = None
         self.primary_db = db
         if self.control_db is None:
             self.control_db = db
@@ -364,13 +380,16 @@ class BotManager:
 
         from sirchatalot.app import build_application
 
-        cfg = self.primary_cfg.model_copy(deep=True)
+        # Start from the pristine base snapshot (not the primary's
+        # override-mutated cfg); this bot's own dashboard overrides are
+        # applied on top in build_application/post_init. inherit_db is
+        # kept ONLY for reading shared AI model connections.
+        base_cfg = self._base_cfg or self.primary_cfg
+        cfg = base_cfg.model_copy(deep=True)
         cfg.telegram.token = token
         bot_db = Database(
             db_name=str(record.get('db_name') or ''),
-            inherit_db=self.primary_db or self.control_db,
-            seed_collections=('training_examples', 'quick_replies',
-                              'mcp_servers'))
+            inherit_db=self.primary_db or self.control_db)
         application = build_application(cfg, bot_db, _NoopWatchdog(),
                                         shared_bot_data={},
                                         enable_dashboard=False)

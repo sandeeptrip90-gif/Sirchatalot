@@ -699,7 +699,8 @@ async def test_start_bot_builds_runtime_on_its_own_database(dashboard, monkeypat
     assert captured['token'] == '999999:SECONDARY_TOKEN'
     assert captured['db_name'] == 'perbot_db'
     assert runtime.db.inherit_db is db
-    assert 'training_examples' in runtime.db.seed_collections
+    # Bot isolation: no content collections are seeded from the primary.
+    assert runtime.db.seed_collections == ()
     assert runtime.application.updater.running is True
     assert runtime.application.updater.poll_kwargs['timeout'] == int(cfg.telegram.network.poll_timeout)
     await manager.stop_bot('bot42')

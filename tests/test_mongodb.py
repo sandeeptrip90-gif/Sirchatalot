@@ -409,7 +409,7 @@ async def test_migration_is_idempotent_and_keeps_originals(mongo, tmp_path):
     assert (files_dir / '7' / 'a.txt').exists()
 
 
-# ---- secondary bots inherit primary settings / RAG ----
+# ---- bot isolation: secondary bots share ONLY AI model connections ----
 
 @pytest_asyncio.fixture
 async def inherited_pair():
@@ -426,45 +426,51 @@ async def inherited_pair():
          'model_reply': 'hello'})
     secondary = Database(uri='mongodb://example.invalid/', db_name='secondary',
                          client=client, bucket_factory=buckets,
-                         inherit_db=primary,
-                         seed_collections=('training_examples',))
+                         inherit_db=primary)
     await secondary.connect()
     yield primary, secondary, client
     await secondary.close()
     await primary.close()
 
 
-async def test_secondary_inherits_settings_meta_and_seeded_collections(
+async def test_secondary_settings_meta_isolated_except_model_connections(
         inherited_pair):
     primary, secondary, _client = inherited_pair
     await primary.set_setting('persona', {'name': 'Jazmin', 'age': 24})
     await primary.set_setting('behaviour', {'master_prompt': 'HARD RULES'})
-    got = await secondary.get_setting('persona')
-    assert got == {'name': 'Jazmin', 'age': 24}
-    got['name'] = 'mutated'
-    assert (await secondary.get_setting('persona'))['name'] == 'Jazmin'
-    # Own write overrides; deleting it falls back to the primary value.
+    # Prompt/behaviour settings NEVER transfer between bots.
+    assert await secondary.get_setting('persona') is None
+    assert await secondary.get_setting('behaviour') is None
     await secondary.set_setting('persona', {'name': 'Sharvari'})
+    got = await secondary.get_setting('persona')
+    assert got == {'name': 'Sharvari'}
+    got['name'] = 'mutated'
     assert (await secondary.get_setting('persona'))['name'] == 'Sharvari'
     assert (await primary.get_setting('persona'))['name'] == 'Jazmin'
+    # Deleting the secondary's own document does NOT fall back to primary.
     await secondary.delete_setting('persona')
-    assert (await secondary.get_setting('persona'))['name'] == 'Jazmin'
+    assert await secondary.get_setting('persona') is None
 
+    # AI model connections ARE shared (InvokeAI image-model meta keys).
     await primary.set_meta('invokeai_server_url', 'http://invoke:9090')
+    await primary.set_meta('invokeai_auth_token', 'tok')
     assert await secondary.get_meta('invokeai_server_url') == 'http://invoke:9090'
-    # Per-bot runtime state is never inherited.
+    assert await secondary.get_meta('invokeai_auth_token') == 'tok'
+    # Everything else meta stays per-bot.
+    await primary.set_meta('describe_prompt', 'PRIMARY PROMPT')
+    assert await secondary.get_meta('describe_prompt') is None
     await primary.set_meta('bot_paused', '1')
     assert await secondary.get_meta('bot_paused') is None
     await primary.set_meta('sched:x', '1')
     assert await secondary.get_meta('sched:x') is None
 
-    # Seeded content collections copy once into the secondary database.
+    # Content collections are never seeded/copied between bots.
     examples = [doc async for doc in
                 secondary.collection('training_examples').find({})]
-    assert [doc['_id'] for doc in examples] == ['seed1']
+    assert examples == []
 
 
-async def test_secondary_inherits_dashboard_overrides_without_primary_token(
+async def test_secondary_shares_only_model_connections_via_overrides(
         inherited_pair):
     import json
 
@@ -472,40 +478,47 @@ async def test_secondary_inherits_dashboard_overrides_without_primary_token(
     primary, secondary, _client = inherited_pair
     await primary.set_meta('dashboard_overrides', json.dumps({
         'models': [{'name': 'local', 'model': 'm', 'base_url': 'http://localhost'}],
+        'default_model': 'local',
         'chat': {'compact_threshold': 0.5},
         'media_storage': {'bucket': 'media', 'access_key_id': 'ak',
                           'secret_access_key': 'secret'},
         'telegram': {'token': 'PRIMARY_SECRET_TOKEN', 'admin_id': 42},
     }))
     merged = await load_overrides(secondary)
+    # Shared: AI model connections only.
     assert merged['models'][0]['name'] == 'local'
-    assert merged['media_storage']['bucket'] == 'media'
-    assert merged['telegram']['admin_id'] == 42
-    assert 'token' not in merged['telegram']
+    assert merged['default_model'] == 'local'
+    # Isolated: chat/media_storage/telegram never propagate.
+    assert 'chat' not in merged
+    assert 'media_storage' not in merged
+    assert 'telegram' not in merged
 
-    # Saving a secondary change stores only the overlay delta.
-    merged['chat']['compact_threshold'] = 0.8
+    # Secondary save writes its FULL own payload (no diff vs primary);
+    # model keys are redirected to the primary doc (single source).
+    merged['chat'] = {'compact_threshold': 0.8}
+    merged['models'] = [{'name': 'local', 'model': 'm2',
+                         'base_url': 'http://localhost'}]
     await save_overrides(secondary, merged)
     raw = json.loads(await secondary._read_raw_meta('dashboard_overrides'))
     assert raw == {'chat': {'compact_threshold': 0.8}}
+    praw = json.loads(await primary._read_raw_meta('dashboard_overrides'))
+    assert praw['models'][0]['model'] == 'm2'
 
-    # Later primary changes for untouched keys keep propagating.
-    await primary.set_meta('dashboard_overrides', json.dumps({
-        'models': [{'name': 'local', 'model': 'm2', 'base_url': 'http://localhost'}],
-        'chat': {'compact_threshold': 0.5},
-        'telegram': {'token': 'PRIMARY_SECRET_TOKEN', 'admin_id': 42},
-    }))
-    # Clear the child's merged cache; the primary cache was refreshed on write.
-    secondary._meta_cache.pop('dashboard_overrides', None)
     after = await load_overrides(secondary)
     assert after['models'][0]['model'] == 'm2'
     assert after['chat']['compact_threshold'] == 0.8
-    assert 'media_storage' not in after
-    assert 'token' not in after['telegram']
+
+    # Later primary chat changes do NOT leak into the secondary.
+    await primary.set_meta('dashboard_overrides', json.dumps({
+        'models': [{'name': 'local', 'model': 'm2', 'base_url': 'http://localhost'}],
+        'chat': {'compact_threshold': 0.9},
+    }))
+    secondary._meta_cache.pop('dashboard_overrides', None)
+    after = await load_overrides(secondary)
+    assert after['chat']['compact_threshold'] == 0.8
 
 
-async def test_secondary_inherits_rag_and_can_override_or_remove(
-        inherited_pair):
+async def test_secondary_rag_is_isolated_from_primary(inherited_pair):
     primary, secondary, _client = inherited_pair
     rag_primary = rag_for(primary)
     assert await rag_primary.process_text(
@@ -514,29 +527,28 @@ async def test_secondary_inherits_rag_and_can_override_or_remove(
     await primary.put_document('group:-100', 'plan.txt', b'plan bytes')
     rag_secondary = rag_for(secondary)
 
-    docs = await secondary.list_rag_documents()
-    assert [doc['filename'] for doc in docs] == ['plan.txt']
-    assert await secondary.count_chunks() == 1
-    assert [c['text'] for c in await secondary.find_chunks(['group:-100'])] == [
-        'BTC Construction Partner Plan gives 2% to 3% daily returns.']
-    assert await secondary.get_document('group:-100', 'plan.txt') == b'plan bytes'
-    assert await secondary.get_document_id('group:-100', 'plan.txt') is not None
+    # Nothing transfers: the primary's documents are invisible here.
+    assert await secondary.list_rag_documents() == []
+    assert await secondary.count_chunks() == 0
+    assert await secondary.find_chunks(['group:-100']) == []
+    assert await secondary.get_document('group:-100', 'plan.txt') is None
+    assert await secondary.get_document_id('group:-100', 'plan.txt') is None
     hits = await rag_secondary.semantic_search('BTC plan', user_id='group:-100')
-    assert hits and hits[0].filename == 'plan.txt'
+    assert not hits
 
-    # Uploading the same file on the secondary replaces the inherited chunks
-    # instead of duplicating them.
+    # The secondary's own upload is visible only on the secondary.
     assert await rag_secondary.process_text(
         'Secondary own version about BTC.', 'group:-100', 'plan.txt')
-    chunks = await secondary.find_chunks(['group:-100'], 'plan.txt')
-    assert [c['text'] for c in chunks] == ['Secondary own version about BTC.']
+    assert [d['filename'] for d in await secondary.list_rag_documents()] == [
+        'plan.txt']
     assert await secondary.count_chunks() == 1
+    assert [d['filename'] for d in await primary.list_rag_documents()] == [
+        'plan.txt']
+    assert await primary.count_chunks() == 1
 
-    # Deleting the inherited file hides it on this bot only.
+    # Deleting on the secondary never touches the primary's copy.
     assert await rag_secondary.remove_file('group:-100', 'plan.txt')
     assert await secondary.list_rag_documents() == []
-    assert await secondary.find_chunks(['group:-100']) == []
-    assert await secondary.count_chunks() == 0
     assert [d['filename'] for d in await primary.list_rag_documents()] == [
         'plan.txt']
     assert await primary.count_chunks() == 1

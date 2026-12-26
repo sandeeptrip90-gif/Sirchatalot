@@ -39,8 +39,7 @@ from sirchatalot.broadcasts import (MEDIA_METHODS, BroadcastService,
 from sirchatalot.commands import (COMMAND_SPECS, CommandCenter,
                                   CommandContext)
 from sirchatalot.db import (COMMON_USER, RAG_TOOL_GROUPS, WEB_TOOL_GROUPS,
-                            Database, _parse_json_dict,
-                            _sanitize_inherited_overrides)
+                            Database, _parse_json_dict)
 from sirchatalot.groups import (DEFAULT_GROUP_SETTINGS, GroupStore,
                                 normalize_settings)
 from sirchatalot.logging_setup import get_logger
@@ -184,8 +183,10 @@ async def load_overrides(db: Database) -> dict:
 
 
 def _deep_diff(base, data):
-    '''Minimal overlay that turns ``base`` into ``data`` (for secondary bots
-    so inherited primary settings keep propagating for unchanged keys).'''
+    '''Minimal overlay that turns ``base`` into ``data``.
+
+    Retained for compatibility; bot isolation means secondary bots no
+    longer store diffs against the primary (see save_overrides).'''
     if isinstance(base, dict) and isinstance(data, dict):
         out = {}
         for key, value in data.items():
@@ -202,12 +203,32 @@ def _deep_diff(base, data):
 
 
 async def save_overrides(db: Database, data: dict) -> None:
-    payload = data
+    '''Persist dashboard overrides for ONE bot.
+
+    Bot isolation: a secondary bot stores its FULL own payload (never a
+    diff against the primary, so primary edits can no longer propagate
+    into it). The single shared exception is AI model connections
+    (``models`` / ``default_model``): when present they are written to
+    the PRIMARY bot's overrides document (single source of truth) and
+    stripped from the secondary's own document, so every bot reads the
+    same model connections while everything else stays separate.'''
+    payload = deepcopy(data)
     parent = getattr(db, 'inherit_db', None)
     if parent is not None:
-        base = _sanitize_inherited_overrides(
-            _parse_json_dict(await parent.get_meta(OVERRIDES_KEY)))
-        payload = _deep_diff(base, data)
+        shared = {key: payload.pop(key)
+                  for key in ('models', 'default_model') if key in payload}
+        if shared:
+            read_raw = getattr(parent, '_read_raw_meta', None)
+            parent_raw = (await read_raw(OVERRIDES_KEY)) if read_raw \
+                else await parent.get_meta(OVERRIDES_KEY)
+            parent_data = _parse_json_dict(parent_raw)
+            await parent.set_meta(
+                OVERRIDES_KEY,
+                json.dumps({**parent_data, **shared}, default=_json_safe))
+            # The secondary's merged read cache must not serve stale models.
+            cache = getattr(db, '_meta_cache', None)
+            if isinstance(cache, dict):
+                cache.pop(OVERRIDES_KEY, None)
     await db.set_meta(OVERRIDES_KEY, json.dumps(payload, default=_json_safe))
 
 

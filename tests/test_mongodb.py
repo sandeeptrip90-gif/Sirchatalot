@@ -96,7 +96,7 @@ async def test_async_client_is_created_once_and_reused(monkeypatch):
     # Wire compression on by default (bandwidth), with pymongo's
     # camelCase level option (snake_case raises ConfigurationError).
     assert created[0][1]['compressors'] == ['zlib']
-    assert created[0][1]['zlibCompressionLevel'] == 6
+    assert created[0][1]['zlibCompressionLevel'] == 1
     assert db._mongo_db.name == 'sirchatalot_connection_test'
     await db.close()
 

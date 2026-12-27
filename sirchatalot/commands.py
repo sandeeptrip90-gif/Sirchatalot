@@ -552,13 +552,19 @@ class CommandCenter:
                 sent = await welcome_mod.send_media(
                     ctx.bot, ctx.actor_id, cfg['media'], caption=rendered,
                     parse_mode='HTML' if html_mode else None)
+                if isinstance(sent, str) and sent:
+                    await welcome_mod.remember_private_media_file_id(
+                        self.db, sent)
                 if sent:
                     return None
             elif cfg.get('media'):
                 # Caption too long for Telegram: media first, then the
                 # full text as the /start reply (only possible split).
-                await welcome_mod.send_media(ctx.bot, ctx.actor_id,
-                                             cfg['media'])
+                sent = await welcome_mod.send_media(ctx.bot, ctx.actor_id,
+                                                    cfg['media'])
+                if isinstance(sent, str) and sent:
+                    await welcome_mod.remember_private_media_file_id(
+                        self.db, sent)
             if html_mode:
                 # The /start reply path sends plain text; strip tags so
                 # mentions render as readable names instead of raw HTML.

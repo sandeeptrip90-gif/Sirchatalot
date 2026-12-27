@@ -1847,7 +1847,8 @@ async def _send_group_join_welcome(chat, user, context, groups, services) -> Non
     db = getattr(services, 'db', None)
     if db is not None:
         try:
-            gdoc = await welcome_mod.get_group_welcome(db, chat.id)
+            gdoc = await welcome_mod.get_group_welcome_for_send(
+                db, chat.id)
         except Exception:
             logger.warning('group welcome: could not load config for chat=%s, falling back to legacy',
                            chat.id, exc_info=True)
@@ -1873,6 +1874,9 @@ async def _send_group_join_welcome(chat, user, context, groups, services) -> Non
             button_label=gdoc.get('button_label')
             or welcome_mod.DEFAULT_GROUP_BUTTON,
             button_url=button_url)
+        if isinstance(sent, str) and sent and db is not None:
+            await welcome_mod.remember_group_media_file_id(
+                db, chat.id, sent)
         if sent:
             logger.warning('group welcome: sent for user=%s (%s) in chat=%s (%s)',
                            user.id, getattr(user, 'first_name', ''), chat.id,

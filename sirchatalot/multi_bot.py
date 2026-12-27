@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import secrets
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -150,6 +151,11 @@ class BotManager:
         self.primary_application = primary_application
         self.runtimes: dict[str, BotRuntime] = {}
         self._primary_ensured = False
+        # Last full primary-record check (monotonic). Dashboard requests
+        # resolve bot context per request; without throttling every API
+        # call (incl. 10-15s frontend polls) paid a Mongo round-trip in
+        # ensure_primary_bot even though the record was already seeded.
+        self._primary_checked_at = 0.0
 
     # ---- registry (control database) ----
 
@@ -190,7 +196,16 @@ class BotManager:
 
     async def ensure_primary_bot(self) -> dict | None:
         '''Seed the primary bot record once (migration of the existing
-        single bot into the registry). Safe to call on every request.'''
+        single bot into the registry). Safe to call on every request.
+
+        Throttled: after a successful check, repeat calls within 60s
+        return immediately without a Mongo round-trip (this runs on
+        every dashboard API request, including frontend polls). The
+        periodic re-check keeps the identity/token backfill self-healing.'''
+        if self._primary_ensured \
+                and time.monotonic() - self._primary_checked_at < 60.0:
+            return {'_id': PRIMARY_BOT_ID, 'is_primary': True,
+                    'status': 'active'}
         try:
             doc = await self.coll().find_one({'_id': PRIMARY_BOT_ID})
             if doc:
@@ -216,6 +231,7 @@ class BotManager:
                         {'_id': PRIMARY_BOT_ID}, {'$set': patch})
                     doc = {**doc, **patch}
                 self._primary_ensured = True
+                self._primary_checked_at = time.monotonic()
                 return doc
             token = (getattr(self.primary_cfg.telegram, 'token', '') or '').strip() \
                 if self.primary_cfg is not None else ''
@@ -236,6 +252,7 @@ class BotManager:
             await self.coll().update_one({'_id': PRIMARY_BOT_ID},
                                          {'$set': doc}, upsert=True)
             self._primary_ensured = True
+            self._primary_checked_at = time.monotonic()
             return doc
         except Exception:
             logger.debug('Could not seed primary bot record', exc_info=True)

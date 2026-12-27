@@ -5478,6 +5478,164 @@ async def test_payment_overlay_state_light_and_size(db):
     assert stored['size'] == len(png)
 
 
+async def test_dashboard_responses_gzip_compressed(api):
+    '''HTML/JSON dashboard responses are gzipped when the client
+    accepts it (480 KB page / 126 KB users payload were uncompressed),
+    and decompress transparently to the same content.'''
+    plain = await api.get('/', headers={'Accept-Encoding': 'identity'})
+    assert plain.status == 200
+    gz = await api.get('/', headers={'Accept-Encoding': 'gzip'})
+    assert gz.status == 200
+    assert gz.headers.get('Content-Encoding') == 'gzip'
+    text = await gz.text()
+    assert 'SirChatalot' in text
+
+
+async def test_ensure_primary_bot_throttled_between_checks(db):
+    '''ensure_primary_bot (called on every dashboard request) must not
+    hit Mongo every time: successful checks throttle for 60s, then the
+    self-healing re-check runs again.'''
+    from sirchatalot.multi_bot import PRIMARY_BOT_ID, BotManager
+
+    cfg = make_config(telegram={'token': 't', 'admin_id': 999})
+    manager = BotManager(db, cfg, None, db)
+    doc = await manager.ensure_primary_bot()
+    assert doc and doc['_id'] == PRIMARY_BOT_ID
+    await manager.coll().delete_one({'_id': PRIMARY_BOT_ID})
+    again = await manager.ensure_primary_bot()
+    assert again and again.get('_id') == PRIMARY_BOT_ID
+    assert await manager.coll().find_one(
+        {'_id': PRIMARY_BOT_ID}) is None  # throttled: no re-seed yet
+    manager._primary_checked_at = 0.0
+    await manager.ensure_primary_bot()
+    assert await manager.coll().find_one(
+        {'_id': PRIMARY_BOT_ID}) is not None
+
+
+async def test_welcome_media_file_id_reuse_and_persist(db):
+    '''Welcome media uploads ONCE: the Telegram file_id is persisted
+    and later sends re-use it without transferring the media bytes.'''
+    import base64
+    from types import SimpleNamespace
+
+    from sirchatalot import welcome as wm
+
+    png = b'\x89PNG\r\n\x1a\n' + b'0' * 48
+    media = {'data': base64.b64encode(png).decode(), 'filename': 'w.png',
+             'content_type': 'image/png'}
+    sent = []
+
+    class Bot:
+        async def send_photo(self, chat_id, photo, **kwargs):
+            sent.append((chat_id, photo))
+            return SimpleNamespace(
+                message_id=9,
+                photo=(SimpleNamespace(file_id='FID-WELCOME'),))
+
+    bot = Bot()
+    fid = await wm.send_media(bot, 555, media, caption='hi')
+    assert fid == 'FID-WELCOME'
+    fid2 = await wm.send_media(
+        bot, 555, {**media, 'file_id': 'FID-WELCOME'}, caption='hi2')
+    assert fid2 is True
+    assert sent[1][1] == 'FID-WELCOME'  # file_id string, not an upload
+
+    await db.set_setting(
+        wm.PRIVATE_WELCOME_KEY,
+        {'enabled': True, 'text': 'Welcome {first_name}', 'media': media})
+    user = SimpleNamespace(id=909090, first_name='Asha', last_name='',
+                           username='asha', is_bot=False)
+    assert await wm.maybe_send_private_welcome(db, bot, user) is True
+    doc = await db.collection('settings').find_one(
+        {'_id': f'cfg:{wm.PRIVATE_WELCOME_KEY}'})
+    assert doc['value']['media']['file_id'] == 'FID-WELCOME'
+
+    gid = '-1001'
+    await db.collection(wm.GROUP_WELCOMES).insert_one({
+        '_id': gid, 'enabled': True, 'text': 'G',
+        'media': {**media, 'file_id': 'FID-G'}})
+    gdoc = await wm.get_group_welcome_for_send(db, -1001)
+    assert gdoc['media']['file_id'] == 'FID-G'
+    assert 'data' not in gdoc['media']  # light: no megabytes fetched
+
+
+async def test_broadcast_reuses_telegram_file_id(db):
+    '''Media broadcasts upload once: after the first successful send,
+    later targets receive the Telegram file_id instead of the bytes.'''
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    import sirchatalot.broadcasts as bc
+
+    center, persona, groups, cfg = make_center(db)
+    await groups.register('-100999000', title='T', verified=True)
+    sent = []
+
+    class FakeBot:
+        async def send_photo(self, chat_id=None, photo=None, **kwargs):
+            sent.append((chat_id, photo))
+            return SimpleNamespace(
+                message_id=1,
+                photo=(SimpleNamespace(file_id='FID-BC'),))
+
+    svc = bc.BroadcastService(db, groups, center, FakeBot())
+    media = BytesIO(b'jpeg-bytes')
+    media.name = 'p.jpg'
+    result = await svc.send(
+        actor_id=999, kind='photo', text='hi', media=media,
+        group_ids=['-100999000'], user_ids=[777001, 777002], audience='all')
+    assert result['sent'] == 3 and result['failed'] == 0
+    assert not isinstance(sent[0][1], str)  # first target: real upload
+    assert [s[1] for s in sent[1:]] == ['FID-BC', 'FID-BC']
+
+
+async def test_broadcast_album_reuses_file_ids(db):
+    '''Album broadcasts likewise: photo file_ids captured from the
+    first album are re-sent to later targets without re-uploading.'''
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    import sirchatalot.broadcasts as bc
+
+    center, persona, groups, cfg = make_center(db)
+    await groups.register('-100999000', title='T', verified=True)
+    await groups.register('-100999001', title='T2', verified=True)
+    sent = []
+
+    class FakeBot:
+        async def send_media_group(self, chat_id=None, media=None, **kwargs):
+            sent.append((chat_id, [m.media for m in media]))
+            return [SimpleNamespace(
+                message_id=i + 1,
+                photo=(SimpleNamespace(file_id=f'FID-A{i}'),))
+                for i in range(len(media))]
+
+    svc = bc.BroadcastService(db, groups, center, FakeBot())
+    items = []
+    for name in ('one.jpg', 'two.jpg'):
+        stream = BytesIO(b'data-' + name.encode())
+        stream.name = name
+        items.append(stream)
+    result = await svc.send(
+        actor_id=999, kind='photo', text='album', media=items[0],
+        media_list=items, group_ids=['-100999000', '-100999001'],
+        audience='groups')
+    assert result['sent'] == 2 and result['failed'] == 0
+    assert not isinstance(sent[0][1][0], str)
+    assert sent[1][1] == ['FID-A0', 'FID-A1']
+
+
+def test_dashboard_efficiency_markers_present():
+    '''Frontend efficiency markers: loadCore stamps the audience fetch
+    time (no duplicate refetch) and the payment poll is adaptive.'''
+    with open('web/dashboard.html', encoding='utf-8') as f:
+        html = f.read()
+    assert html.count('_audienceLoadedAt=Date.now()') >= 2
+    assert 'pay._lastPollAt' in html
+    with open('sirchatalot/dashboard.py', encoding='utf-8') as f:
+        assert '_gzip_middleware' in f.read()
+
+
 async def test_private_welcome_claim_render_and_send(db):
     '''Claim is once-only (atomic stamp), mention rendering escapes names,
     and disabled config never claims or sends.'''

@@ -259,20 +259,49 @@ class BroadcastService:
         stream.name = 'payment-screenshot.jpg'
         return stream
 
-    async def _deliver_photo_batch(self, chat_id, items, caption, markup):
+    @staticmethod
+    def _message_file_id(message, kind: str) -> str:
+        '''Telegram file_id from a sent media message ('' when unknown).
+
+        Telegram caches uploads server-side: after the first target
+        uploads a file, every later target can be sent the file_id —
+        no re-upload bytes (the dominant NAT cost of media broadcasts
+        to many recipients).'''
+        try:
+            if message is None:
+                return ''
+            if kind == 'photo':
+                photos = getattr(message, 'photo', None) or ()
+                return str(getattr(photos[-1], 'file_id', '') or '') \
+                    if photos else ''
+            obj = getattr(message, kind, None)
+            return str(getattr(obj, 'file_id', '') or '')
+        except Exception:
+            return ''
+
+    async def _deliver_photo_batch(self, chat_id, items, caption, markup,
+                                   file_ids=None):
         '''Send one or more photos to a single chat as grouped albums of at
         most 10 (Telegram's limit), caption on the first photo of each
         album. Album failure falls back to individual photos so the
-        receipts still arrive. Returns (message_ids, error).'''
+        receipts still arrive. Returns (message_ids, error).
+
+        `file_ids` (shared across targets of one broadcast) accumulates
+        Telegram file_ids per photo index: later targets re-send by
+        file_id instead of re-uploading the same bytes.'''
         from telegram import InputMediaPhoto
         ids, error = [], ''
         caption = (caption or '')[:1024] or None
+        if file_ids is not None:
+            while len(file_ids) < len(items):
+                file_ids.append('')
         for start in range(0, len(items), 10):
             chunk = items[start:start + 10]
             if len(chunk) == 1:
                 try:
+                    cached = file_ids[start] if file_ids else ''
                     kwargs = {'chat_id': int(chat_id),
-                              'photo': self._fresh_photo(chunk[0])}
+                              'photo': cached or self._fresh_photo(chunk[0])}
                     if caption:
                         kwargs['caption'] = caption
                     if markup is not None:
@@ -282,6 +311,9 @@ class BroadcastService:
                     mid = getattr(message, 'message_id', None)
                     if mid:
                         ids.append(mid)
+                    if file_ids is not None and not file_ids[start]:
+                        file_ids[start] = self._message_file_id(
+                            message, 'photo')
                 except ChatMigrated:
                     raise
                 except Exception as exc:
@@ -289,26 +321,38 @@ class BroadcastService:
                 continue
             media = []
             for index, data in enumerate(chunk):
-                media.append(InputMediaPhoto(
-                    media=self._fresh_photo(data),
-                    filename='payment-screenshot.jpg',
-                    caption=caption if index == 0 else None))
+                cached = file_ids[start + index] if file_ids else ''
+                if cached:
+                    media.append(InputMediaPhoto(
+                        media=cached,
+                        caption=caption if index == 0 else None))
+                else:
+                    media.append(InputMediaPhoto(
+                        media=self._fresh_photo(data),
+                        filename='payment-screenshot.jpg',
+                        caption=caption if index == 0 else None))
             try:
                 sent = await self._send_with_retry(
                     self.bot.send_media_group,
                     {'chat_id': int(chat_id), 'media': media})
-                for message in (sent or []):
+                for offset, message in enumerate(sent or []):
                     mid = getattr(message, 'message_id', None)
                     if mid:
                         ids.append(mid)
+                    if file_ids is not None and offset < len(chunk) \
+                            and not file_ids[start + offset]:
+                        file_ids[start + offset] = self._message_file_id(
+                            message, 'photo')
             except ChatMigrated:
                 raise
             except Exception:
                 fallback_error = ''
-                for data in chunk:
+                for index, data in enumerate(chunk):
                     try:
+                        cached = file_ids[start + index] if file_ids else ''
                         kwargs = {'chat_id': int(chat_id),
-                                  'photo': self._fresh_photo(data)}
+                                  'photo': cached
+                                  or self._fresh_photo(data)}
                         if caption:
                             kwargs['caption'] = caption
                         if markup is not None:
@@ -318,6 +362,10 @@ class BroadcastService:
                         mid = getattr(message, 'message_id', None)
                         if mid:
                             ids.append(mid)
+                        if file_ids is not None \
+                                and not file_ids[start + index]:
+                            file_ids[start + index] = \
+                                self._message_file_id(message, 'photo')
                     except ChatMigrated:
                         if not ids:
                             raise
@@ -386,6 +434,11 @@ class BroadcastService:
                 recipients = await self._all_user_ids()
         total_targets = len(targets) + len(recipients)
         progress_state = {'done': 0, 'sent': 0, 'failed': 0}
+        # Telegram file_id reuse: the first successful upload's file_id
+        # is re-sent to every later target instead of re-uploading the
+        # same media bytes per recipient (dominant broadcast NAT cost).
+        sent_file_id = {'value': ''}
+        album_file_ids: list[str] = []
 
         async def _progress(item):
             progress_state['done'] += 1
@@ -413,7 +466,8 @@ class BroadcastService:
                 if kind == 'photo' and batch_items:
                     try:
                         msg_ids, batch_error = await self._deliver_photo_batch(
-                            current, batch_items, text, markup)
+                            current, batch_items, text, markup,
+                            file_ids=album_file_ids)
                     except ChatMigrated as exc:
                         new_id = getattr(exc, 'new_chat_id', None)
                         if not migrated and new_id \
@@ -443,12 +497,16 @@ class BroadcastService:
                     if kind == 'text':
                         kwargs['text'] = text
                     else:
-                        kwargs[kind] = self._media_for_target(media)
+                        kwargs[kind] = sent_file_id['value'] \
+                            or self._media_for_target(media)
                         if text:
                             kwargs['caption'] = text[:1024]
                     if markup is not None:
                         kwargs['reply_markup'] = markup
                     message = await self._send_with_retry(method, kwargs)
+                    if kind != 'text' and not sent_file_id['value']:
+                        sent_file_id['value'] = self._message_file_id(
+                            message, kind)
                     item['ok'] = True
                     item['message_id'] = getattr(message, 'message_id', None)
                     if delete_after_seconds and item['message_id']:

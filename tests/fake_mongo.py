@@ -213,11 +213,17 @@ class FakeCollection:
 
     @staticmethod
     def _set_path(doc, key, value):
-        if '.' in key:
-            head, tail = key.split('.', 1)
-            doc.setdefault(head, {})[tail] = value
-        else:
-            doc[key] = value
+        # Mongo dotted paths nest arbitrarily deep (value.media.file_id);
+        # walk/create every level instead of only splitting once.
+        parts = key.split('.')
+        target = doc
+        for part in parts[:-1]:
+            nxt = target.get(part)
+            if not isinstance(nxt, dict):
+                nxt = {}
+                target[part] = nxt
+            target = nxt
+        target[parts[-1]] = value
 
     async def delete_one(self, query):
         for index, doc in enumerate(self.docs):

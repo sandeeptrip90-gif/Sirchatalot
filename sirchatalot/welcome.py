@@ -174,29 +174,125 @@ def _media_bytes(media: dict) -> tuple[bytes, str, str] | None:
     return raw, filename, ctype
 
 
+def _sent_file_id(message, ctype: str) -> str:
+    '''Telegram file_id of a just-sent media message ('' when unknown).
+
+    Telegram caches uploaded files server-side: re-sending by file_id
+    transfers no bytes, so welcome/broadcast media is uploaded only
+    once instead of on every join/send.'''
+    try:
+        if message is None:
+            return ''
+        if ctype == 'image/gif':
+            return str(getattr(getattr(message, 'animation', None),
+                               'file_id', '') or '')
+        if ctype.startswith('video/'):
+            return str(getattr(getattr(message, 'video', None),
+                               'file_id', '') or '')
+        if ctype.startswith('image/'):
+            photos = getattr(message, 'photo', None) or ()
+            if photos:
+                return str(getattr(photos[-1], 'file_id', '') or '')
+            return ''
+        return str(getattr(getattr(message, 'document', None),
+                           'file_id', '') or '')
+    except Exception:
+        return ''
+
+
+async def remember_private_media_file_id(db, file_id: str) -> None:
+    '''Persist a Telegram file_id on the private-welcome media (cheap
+    dotted update — the multi-MB data field is not rewritten).'''
+    if not file_id:
+        return
+    try:
+        await db.collection('settings').update_one(
+            {'_id': f'cfg:{PRIVATE_WELCOME_KEY}'},
+            {'$set': {'value.media.file_id': str(file_id)}})
+        invalidate = getattr(db, '_invalidate_setting_caches', None)
+        if callable(invalidate):
+            invalidate(PRIVATE_WELCOME_KEY)
+    except Exception:
+        logger.debug('Could not store private welcome file_id',
+                     exc_info=True)
+
+
+async def remember_group_media_file_id(db, chat_id, file_id: str) -> None:
+    '''Persist a Telegram file_id on a group-welcome media document.'''
+    if not file_id:
+        return
+    try:
+        await db.collection(GROUP_WELCOMES).update_one(
+            {'_id': str(chat_id)},
+            {'$set': {'media.file_id': str(file_id)}})
+    except Exception:
+        logger.debug('Could not store group welcome file_id',
+                     exc_info=True)
+
+
+async def get_group_welcome_for_send(db, chat_id) -> dict | None:
+    '''Group welcome ready to SEND: light read (no media bytes) when a
+    cached Telegram file_id can be re-sent, full read only for the
+    first-ever upload of that media.'''
+    doc = await get_group_welcome_light(db, chat_id)
+    if doc is None:
+        return None
+    media = doc.get('media') if isinstance(doc.get('media'), dict) else None
+    if media and not media.get('file_id') and not media.get('data'):
+        full = await get_group_welcome(db, chat_id)
+        if full is not None:
+            return full
+    return doc
+
+
 async def send_media(bot, chat_id, media: dict, *, caption: str = '',
-                     parse_mode: str | None = None, reply_markup=None) -> bool:
-    decoded = _media_bytes(media or {})
+                     parse_mode: str | None = None, reply_markup=None):
+    '''Send welcome media; returns the Telegram file_id on a fresh
+    upload (so callers can cache it), True on a file_id re-send or when
+    the bot double exposes no file_id, False on failure.
+
+    With a cached file_id the media bytes never leave the server —
+    Telegram serves its cached copy — which removes a multi-MB upload
+    (and its NAT egress) from every subsequent welcome.'''
+    media = media or {}
+    file_id = str(media.get('file_id') or '')
+    kwargs = {'caption': caption or None, 'parse_mode': parse_mode,
+              'reply_markup': reply_markup}
+    if file_id:
+        ctype = str(media.get('content_type') or '')
+        try:
+            if ctype == 'image/gif':
+                await bot.send_animation(chat_id, file_id, **kwargs)
+            elif ctype.startswith('video/'):
+                await bot.send_video(chat_id, file_id, **kwargs)
+            elif ctype.startswith('image/'):
+                await bot.send_photo(chat_id, file_id, **kwargs)
+            else:
+                await bot.send_document(chat_id, file_id, **kwargs)
+        except Exception:
+            logger.warning('Could not send welcome media by file_id',
+                           exc_info=True)
+            return False
+        return True
+    decoded = _media_bytes(media)
     if decoded is None:
         return False
     raw, filename, ctype = decoded
     from telegram import InputFile
     payload = InputFile(BytesIO(raw), filename=filename)
-    kwargs = {'caption': caption or None, 'parse_mode': parse_mode,
-              'reply_markup': reply_markup}
     try:
         if ctype == 'image/gif':
-            await bot.send_animation(chat_id, payload, **kwargs)
+            message = await bot.send_animation(chat_id, payload, **kwargs)
         elif ctype.startswith('video/'):
-            await bot.send_video(chat_id, payload, **kwargs)
+            message = await bot.send_video(chat_id, payload, **kwargs)
         elif ctype.startswith('image/'):
-            await bot.send_photo(chat_id, payload, **kwargs)
+            message = await bot.send_photo(chat_id, payload, **kwargs)
         else:
-            await bot.send_document(chat_id, payload, **kwargs)
+            message = await bot.send_document(chat_id, payload, **kwargs)
     except Exception:
         logger.warning('Could not send welcome media', exc_info=True)
         return False
-    return True
+    return _sent_file_id(message, ctype) or True
 
 
 async def send_welcome(bot, chat_id, cfg: dict, *, user=None,
@@ -254,10 +350,21 @@ async def maybe_send_private_welcome(db, bot, user) -> bool:
         return False
     if not await claim_private_welcome(db, user.id):
         return False
-    cfg = await get_private_welcome(db)
+    # With a cached Telegram file_id the light config is enough to send
+    # (no media bytes at all); only a first-ever upload needs the full
+    # config fetched from Mongo.
+    light_media = light.get('media') if isinstance(
+        light.get('media'), dict) else None
+    if light_media and light_media.get('file_id'):
+        cfg = light
+    else:
+        cfg = await get_private_welcome(db)
     if not cfg['enabled'] or not (cfg['text'] or cfg['media']):
         return False
-    return await send_welcome(bot, user.id, cfg, user=user)
+    result = await send_welcome(bot, user.id, cfg, user=user)
+    if isinstance(result, str) and result:
+        await remember_private_media_file_id(db, result)
+    return bool(result)
 
 
 def group_join_seen(chat_id, user_id, now: float | None = None) -> bool:

@@ -368,8 +368,12 @@ class Database:
                 if 'zlib' in compressors:
                     # NB: pymongo's camelCase option name — the snake_case
                     # form raises ConfigurationError at connect time.
+                    # Level 1 (not 6): on Render's shared free CPU the
+                    # level-6 pass over every operation cost more latency
+                    # than the extra few % of ratio saved; level 1 keeps
+                    # most of the wire saving at a fraction of the CPU.
                     client_kwargs['zlibCompressionLevel'] = int(
-                        _env_float('MONGODB_ZLIB_LEVEL', 6))
+                        _env_float('MONGODB_ZLIB_LEVEL', 1))
             self._client = AsyncMongoClient(self.uri, **client_kwargs)
         await self._client.admin.command('ping')
         self._mongo_db = self._client[self.db_name]

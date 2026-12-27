@@ -71,6 +71,44 @@ DEFAULT_DASHBOARD_PATH = Path(__file__).resolve().parent.parent / 'web' / 'dashb
 LOG_PATH = './logs/sirchatalot.log'
 
 
+@web.middleware
+async def _gzip_middleware(request, handler):
+    '''Gzip text/JSON dashboard responses (HTML page, /api payloads).
+
+    The dashboard page (~480 KB) and hot JSON endpoints (/api/users
+    ~126 KB, /api/persona ~112 KB) were served uncompressed on every
+    load, costing seconds of transfer time and steady egress bandwidth
+    on the India<->Render link. Already-prepared streaming responses
+    (the NDJSON broadcast stream) and media/binary downloads are left
+    untouched.'''
+    response = await handler(request)
+    try:
+        if getattr(response, 'prepared', False):
+            return response
+        if 'gzip' not in (request.headers.get('Accept-Encoding')
+                          or '').lower():
+            return response
+        if response.status in (204, 304) \
+                or response.headers.get('Content-Encoding'):
+            return response
+        ctype = (response.content_type or '').lower()
+        compressible = (
+            ctype.startswith('text/')
+            or ctype in ('application/json', 'application/javascript',
+                         'application/xml', 'image/svg+xml')
+            or ctype.endswith('+json') or ctype.endswith('+xml'))
+        if not compressible:
+            return response
+        length = response.content_length
+        if length is not None and length < 1024:
+            return response
+        from aiohttp.web_response import ContentCoding
+        response.enable_compression(ContentCoding.gzip)
+    except Exception:
+        logger.debug('Could not gzip dashboard response', exc_info=True)
+    return response
+
+
 def _redact_url(url: str | None) -> str | None:
     if not url:
         return url
@@ -8961,7 +8999,8 @@ class DashboardServer:
         # raw file size; aiohttp's 1 MB default would reject real photos.
         max_file_mb = self.cfg.files.max_file_size_mb if self.cfg.files else 20
         client_max_size = max(32, int(max_file_mb * 4 / 3) + 8) * 1024 * 1024
-        app = web.Application(client_max_size=client_max_size)
+        app = web.Application(client_max_size=client_max_size,
+                              middlewares=[_gzip_middleware])
         app.router.add_get('/', self.index)
         app.router.add_get('/dashboard.html', self.index)
         app.router.add_get('/telegram.html', self.telegram_page)

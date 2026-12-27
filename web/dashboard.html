@@ -1457,6 +1457,10 @@ async function loadCore(){
   state.apiDown=results[0].status!=='fulfilled';
   state.users=val(1,'users',[]);
   state._audienceLoaded=results[1].status==='fulfilled'&&results[2].status==='fulfilled';
+  // loadCore just fetched users+groups, so the Audience tab's own light
+  // refresh must not immediately re-fetch the same lists (its throttle
+  // keys off _audienceLoadedAt, which only loadAudienceData used to set).
+  if(state._audienceLoaded)state._audienceLoadedAt=Date.now();
   state.groups=val(2,'groups',[]);
   state.groupsSyncing=results[2].status==='fulfilled'?!!results[2].value.syncing:false;
   state.defaults=val(2,'defaults',{});
@@ -5380,6 +5384,12 @@ async function renderPayment(){
   state.pay.timer=setInterval(async()=>{
     if(state.section!=='payment'||!document.querySelector('#payLivePill')){clearInterval(state.pay.timer);return;}
     if(document.visibilityState!=='visible')return;
+    // Adaptive cadence: poll every 10s only while a batch run is active;
+    // otherwise the status barely changes, so refresh at most every 30s.
+    const running=!!state.pay.data?.status?.running;
+    const nowMs=Date.now();
+    if(!running&&nowMs-(state.pay._lastPollAt||0)<30000)return;
+    state.pay._lastPollAt=nowMs;
     try{const d2=await api('/api/payment-screenshot');state.pay.data=d2;syncPaymentStatus(d2);}catch(e){}
   },10000);
   const ovFile=$('#payOverlayFile');

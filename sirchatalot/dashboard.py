@@ -586,6 +586,44 @@ class DashboardServer:
         await ingest_common_files(services)
         return services
 
+    async def _propagate_models_to_all_bots(self) -> int:
+        '''Multi-bot model sync: a model link/default updated under ANY
+        bot account (primary or secondary) is shared (single source of
+        truth in the primary overrides — see save_overrides), so push
+        the active bot's model list/default into every other RUNNING
+        bot's live config + registry immediately. Without this the other
+        bots kept serving their stale in-memory registry until restart
+        even though the persisted link was already shared. Bots that
+        are stopped pick the shared link up on their next start via
+        apply_overrides. Returns how many other bots were synced.'''
+        manager = self.__dict__.get('_bot_manager')
+        if manager is None:
+            return 0
+        source_cfg = self.cfg
+        synced = 0
+        for runtime in list(getattr(manager, 'runtimes', {}).values()):
+            other_cfg = getattr(runtime, 'cfg', None)
+            if other_cfg is None or other_cfg is source_cfg:
+                continue
+            try:
+                other_cfg.models = [m.model_copy(deep=True)
+                                    for m in source_cfg.models]
+                other_cfg.default_model = source_cfg.default_model
+                other_cfg.fallback_chain = list(source_cfg.fallback_chain or [])
+                if other_cfg.files is not None and source_cfg.files is not None:
+                    other_cfg.files.embeddings.api_key = \
+                        source_cfg.files.embeddings.api_key
+                application = getattr(runtime, 'application', None)
+                if application is not None:
+                    from sirchatalot.app import build_services
+                    application.bot_data['services'] = build_services(
+                        other_cfg, runtime.db)
+                synced += 1
+            except Exception:
+                logger.warning('Could not propagate model update to bot %s',
+                               getattr(runtime, 'bot_id', '?'), exc_info=True)
+        return synced
+
     async def _ingest(self, owner, filename: str, data: bytes,
                       content_type: str | None = None) -> dict:
         from sirchatalot.tg.handlers import sanitize_filename
@@ -831,6 +869,19 @@ class DashboardServer:
                     or iid in histories),
                 'lead': leads_mod.snapshot(
                     (profile or {}).get('lead'), lead_cfg),
+                # Telegram-style unread ("user has a query, please check"):
+                # bumped on every incoming private message, cleared when
+                # the admin opens/replies to that user in Audience.
+                'unread_count': int((profile or {}).get(
+                    'admin_unread_count') or 0),
+                'has_query': bool(int((profile or {}).get(
+                    'admin_unread_count') or 0)),
+                'last_query_preview': (profile or {}).get(
+                    'last_query_preview') or '',
+                'last_user_message_at': _json_safe(
+                    (profile or {}).get('last_user_message_at')),
+                'admin_seen_at': _json_safe(
+                    (profile or {}).get('admin_seen_at')),
             })
         return self._ok(users=result)
 
@@ -839,6 +890,9 @@ class DashboardServer:
         if not uid.isdigit() or int(uid) <= 0:
             return self._fail('Invalid user id')
         profile = await self.db.collection('users').find_one({'_id': int(uid)})
+        # Opening this user's chat in Audience = the admin has SEEN their
+        # query (Telegram semantics): clear the red dot/unread counter.
+        cleared = await self.db.mark_user_admin_seen(int(uid))
         history = await self._full_history(int(uid))
         return self._ok(
             user={
@@ -847,6 +901,13 @@ class DashboardServer:
                 'username': (profile or {}).get('username'),
                 'model': (profile or {}).get('selected_model'),
                 'style': (profile or {}).get('style_name'),
+                'unread_count': 0,
+                'unread_cleared': cleared,
+                'has_query': False,
+                'last_query_preview': (profile or {}).get(
+                    'last_query_preview') or '',
+                'last_user_message_at': _json_safe(
+                    (profile or {}).get('last_user_message_at')),
                 'stats': await self.db.get_stats(int(uid)),
                 'memories': await self.db.list_memories(int(uid)),
                 'files': await self.db.list_files(uid),
@@ -856,6 +917,32 @@ class DashboardServer:
                        'reply_to': _message_reply(m),
                        'tool_calls': bool(m.get('tool_calls'))} for m in history],
         )
+
+    async def audience_attention(self, request):
+        '''Cheap poller endpoint: how many users are waiting with an
+        unread query (sidebar Audience badge + red dots + sound).'''
+        docs = await self.db.list_users_needing_attention()
+        users = [{
+            'id': str(doc.get('_id')),
+            'name': doc.get('full_name') or f"User {doc.get('_id')}",
+            'username': doc.get('username'),
+            'unread_count': int(doc.get('admin_unread_count') or 0),
+            'preview': doc.get('last_query_preview') or '',
+            'last_user_message_at': _json_safe(
+                doc.get('last_user_message_at')),
+        } for doc in docs]
+        return self._ok(
+            waiting_users=len(users),
+            unread_messages=sum(u['unread_count'] for u in users),
+            users=users)
+
+    async def user_seen(self, request):
+        '''Mark one user's queries seen without opening the full chat.'''
+        uid = request.match_info['uid']
+        if not uid.isdigit() or int(uid) <= 0:
+            return self._fail('Invalid user id')
+        cleared = await self.db.mark_user_admin_seen(int(uid))
+        return self._ok(seen=True, cleared=cleared)
 
     @staticmethod
     def _toggles_from_disabled(disabled) -> dict:
@@ -963,6 +1050,9 @@ class DashboardServer:
                         'ts': datetime.now(timezone.utc).isoformat()})
         await self.db.save_history(int(uid), history)
         await self.db.add_stats(int(uid), messages_sent=1)
+        # Admin replied to this user from the dashboard: their query is
+        # handled, so the Audience red dot clears.
+        await self.db.mark_user_admin_seen(int(uid))
         return self._ok(sent=True, filename=filename if isinstance(attachment, dict) else None)
 
     async def user_delete(self, request):
@@ -991,6 +1081,7 @@ class DashboardServer:
         if not uid.isdigit() or int(uid) <= 0:
             return self._fail('Invalid user id')
         deleted = await self.db.delete_history(int(uid))
+        await self.db.mark_user_admin_seen(int(uid))
         return self._ok(deleted=deleted)
 
     async def user_memories(self, request):
@@ -4643,11 +4734,14 @@ class DashboardServer:
         services = self._services()
         if services is None or not await services.registry.select(uid, name):
             return self._fail('Unknown model')
+        synced = 0
         if body.get('set_default'):
             self.cfg.default_model = name
             services.registry.default = name
             await self._overrides_update(default_model=name)
-        return self._ok(model=name, user_id=uid)
+            # New default is global: every other bot account picks it up live.
+            synced = await self._propagate_models_to_all_bots()
+        return self._ok(model=name, user_id=uid, bots_synced=synced + 1)
 
     async def model_credentials(self, request):
         '''Set the model/embeddings API key from the control center. The value is
@@ -4701,8 +4795,10 @@ class DashboardServer:
         if changed:
             await save_overrides(self.db, overrides)
         await self._rebuild_services()
+        synced = await self._propagate_models_to_all_bots()
         return self._ok(model=name, configured=bool(key),
-                        shared_with=[m.name for m in affected])
+                        shared_with=[m.name for m in affected],
+                        bots_synced=synced + 1)
 
     async def model_connect(self, request):
         '''Add/update an OpenAI-compatible model purely from the dashboard.'''
@@ -4799,7 +4895,10 @@ class DashboardServer:
             overrides['default_model'] = name
         await save_overrides(self.db, overrides)
         await self._rebuild_services()
-        return self._ok(model=name, endpoint=base_url, default=self.cfg.default_model)
+        # Shared link: every other bot account reflects this update live.
+        synced = await self._propagate_models_to_all_bots()
+        return self._ok(model=name, endpoint=base_url,
+                        default=self.cfg.default_model, bots_synced=synced + 1)
 
     async def model_test(self, request):
         '''Verify an OpenAI-compatible endpoint/model without saving it.'''
@@ -8850,6 +8949,8 @@ class DashboardServer:
             ('GET', '/api/status', self.status),
             ('GET', '/api/config', self.config),
             ('GET', '/api/users', self.users),
+            ('GET', '/api/audience/attention', self.audience_attention),
+            ('POST', '/api/users/{uid}/seen', self.user_seen),
             ('GET', '/api/users/{uid}', self.user_detail),
             ('GET', '/api/users/{uid}/tool-toggles', self.user_tool_toggles),
             ('POST', '/api/users/{uid}/tool-toggles', self.user_tool_toggles),

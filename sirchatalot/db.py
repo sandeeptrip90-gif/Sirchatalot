@@ -571,6 +571,95 @@ class Database:
         await self.collection('users').update_one(
             {'_id': user_id}, {'$set': {'selected_model': model_name}}, upsert=True)
 
+    # ---- admin attention (Audience unread / "user has a query") ----
+    # Every incoming private Telegram message from a real user increments
+    # ``admin_unread_count`` so the dashboard Audience section can show a
+    # red dot + count (Telegram-style unread), and the admin gets one
+    # throttled Telegram ping per burst. Opening that user's chat (or
+    # replying to them from the dashboard) marks them seen.
+
+    ADMIN_NOTIFY_THROTTLE_SECONDS = 90
+
+    @guard(None, write=True)
+    async def record_user_query(self, user_id: int, preview: str = '') -> dict | None:
+        '''Record one incoming private message as needing admin attention.
+
+        Returns ``{unread_count, should_notify, notified_at, last_user_message_at}``
+        or None for non-real users. ``should_notify`` is True when this is a
+        fresh burst (no admin ping in the throttle window); the caller
+        sends the Telegram ping and then calls :meth:`mark_admin_notified`.
+        '''
+        if not user_id or int(user_id) <= 0:
+            return None
+        preview = ' '.join(str(preview or '').split()).strip()[:160]
+        now = self._now()
+        coll = self.collection('users')
+        before = await coll.find_one(
+            {'_id': int(user_id)},
+            {'admin_notified_at': 1, 'admin_unread_count': 1})
+        fields = {'last_user_message_at': now}
+        if preview:
+            fields['last_query_preview'] = preview
+        await coll.update_one(
+            {'_id': int(user_id)},
+            {'$inc': {'admin_unread_count': 1}, '$set': fields},
+            upsert=True)
+        doc = await coll.find_one(
+            {'_id': int(user_id)},
+            {'admin_unread_count': 1, 'admin_notified_at': 1,
+             'last_user_message_at': 1, 'last_query_preview': 1})
+        notified_at = (before or {}).get('admin_notified_at')
+        should_notify = True
+        if isinstance(notified_at, datetime):
+            should_notify = (
+                (now - notified_at).total_seconds()
+                >= self.ADMIN_NOTIFY_THROTTLE_SECONDS)
+        return {
+            'unread_count': int((doc or {}).get('admin_unread_count') or 0),
+            'should_notify': should_notify,
+            'notified_at': notified_at,
+            'last_user_message_at': (doc or {}).get('last_user_message_at'),
+            'last_query_preview': (doc or {}).get('last_query_preview') or preview,
+        }
+
+    @guard(None, write=True)
+    async def mark_admin_notified(self, user_id: int) -> None:
+        '''Stamp the last successful admin Telegram ping for this user.'''
+        if not user_id or int(user_id) <= 0:
+            return None
+        await self.collection('users').update_one(
+            {'_id': int(user_id)},
+            {'$set': {'admin_notified_at': self._now()}}, upsert=True)
+
+    @guard(0, write=True)
+    async def mark_user_admin_seen(self, user_id: int) -> int:
+        '''Clear a user's unread-query counters (admin opened/replied).
+
+        Returns how many unread messages were cleared.'''
+        if not user_id or int(user_id) <= 0:
+            return 0
+        coll = self.collection('users')
+        doc = await coll.find_one(
+            {'_id': int(user_id)}, {'admin_unread_count': 1})
+        cleared = int((doc or {}).get('admin_unread_count') or 0)
+        if cleared:
+            await coll.update_one(
+                {'_id': int(user_id)},
+                {'$set': {'admin_unread_count': 0,
+                          'admin_seen_at': self._now()}}, upsert=True)
+        return cleared
+
+    @guard(list)
+    async def list_users_needing_attention(self) -> list[dict]:
+        '''Users with unread queries, newest query first (for the
+        Audience attention endpoint/poller).'''
+        cursor = self.collection('users').find(
+            {'admin_unread_count': {'$gt': 0}},
+            {'_id': 1, 'full_name': 1, 'username': 1, 'admin_unread_count': 1,
+             'last_query_preview': 1, 'last_user_message_at': 1,
+             'admin_seen_at': 1}).sort('last_user_message_at', DESCENDING)
+        return [doc async for doc in cursor]
+
     @guard(None)
     async def get_style(self, user_id: int) -> str | None:
         doc = await self.collection('users').find_one({'_id': user_id})

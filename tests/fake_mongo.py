@@ -38,6 +38,10 @@ def matches(doc: dict, query: dict) -> bool:
                     return False
                 if op == '$gte' and not (actual is not None and actual >= value):
                     return False
+                if op == '$gt' and not (actual is not None and actual > value):
+                    return False
+                if op == '$lt' and not (actual is not None and actual < value):
+                    return False
                 if op == '$ne' and actual == value:
                     return False
                 if op == '$eq' and actual != value:

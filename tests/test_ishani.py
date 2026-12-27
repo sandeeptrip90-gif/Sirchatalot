@@ -5232,6 +5232,102 @@ async def test_model_same_link_shares_key_and_per_user_selection(api, db,
     assert data['default'] == 'other'  # last connected became default
 
 
+async def test_audience_attention_unread_lifecycle(api, db):
+    '''Incoming private queries bump unread (red dot/badge), the
+    attention endpoint reports them, and opening the user clears them.'''
+    await db.set_user_identity(777, 'Rohan', 'rohan', private=True)
+    rec = await db.record_user_query(777, 'minimum deposit kitna hai?')
+    assert rec['unread_count'] == 1 and rec['should_notify'] is True
+    rec = await db.record_user_query(777, 'join link do')
+    assert rec['unread_count'] == 2
+    assert rec['last_query_preview'] == 'join link do'
+
+    data = await (await api.get('/api/users')).json()
+    me = next(u for u in data['users'] if u['id'] == '777')
+    assert me['unread_count'] == 2 and me['has_query'] is True
+    assert me['last_query_preview'] == 'join link do'
+
+    att = await (await api.get('/api/audience/attention')).json()
+    assert att['waiting_users'] == 1 and att['unread_messages'] == 2
+    assert att['users'][0]['id'] == '777'
+
+    detail = await (await api.get('/api/users/777')).json()
+    assert detail['user']['unread_count'] == 0
+    assert detail['user']['unread_cleared'] == 2
+    att = await (await api.get('/api/audience/attention')).json()
+    assert att['waiting_users'] == 0 and att['unread_messages'] == 0
+
+
+async def test_user_query_pings_admin_once_per_burst(db):
+    '''First private message from a user pings admins on Telegram
+    ("please check"); a second message inside the throttle does not.'''
+    from types import SimpleNamespace
+
+    from sirchatalot.tg.auth import _record_query_and_notify
+
+    cfg = make_config(telegram={'token': 't', 'admin_id': 999})
+    services = SimpleNamespace(cfg=cfg, db=db)
+    sent = []
+
+    class Bot:
+        async def send_message(self, chat_id, text):
+            sent.append((chat_id, text))
+
+    context = SimpleNamespace(bot=Bot())
+    user = SimpleNamespace(id=777, full_name='Rohan', username='rohan',
+                           is_bot=False)
+    update = SimpleNamespace(
+        message=SimpleNamespace(text='scam hai kya?', caption=None),
+        effective_message=SimpleNamespace(text='scam hai kya?', caption=None),
+        effective_user=user,
+        effective_chat=SimpleNamespace(type='private'))
+    await _record_query_and_notify(update, context, services)
+    assert len(sent) == 1 and sent[0][0] == 999
+    assert 'Rohan' in sent[0][1] and 'please check' in sent[0][1]
+    assert 'scam hai kya?' in sent[0][1]
+    # Burst continues: counter still bumps, but no second admin ping.
+    await _record_query_and_notify(update, context, services)
+    assert len(sent) == 1
+    assert int((await db.collection('users').find_one(
+        {'_id': 777}))['admin_unread_count']) == 2
+    # Admins themselves never raise an alert.
+    admin_update = SimpleNamespace(
+        message=SimpleNamespace(text='hi', caption=None),
+        effective_message=SimpleNamespace(text='hi', caption=None),
+        effective_user=SimpleNamespace(id=999, full_name='Boss',
+                                       username='boss', is_bot=False),
+        effective_chat=SimpleNamespace(type='private'))
+    await _record_query_and_notify(admin_update, context, services)
+    assert len(sent) == 1
+
+
+async def test_model_update_propagates_live_to_other_bot_runtimes(db):
+    '''Multi-bot: updating the model link/default on one bot account
+    immediately reflects in every other running bot (cfg + registry),
+    not only after a restart.'''
+    from sirchatalot.config import ModelSpec
+    from sirchatalot.multi_bot import BotRuntime
+
+    cfg = make_config(telegram={'token': 't', 'admin_id': 999})
+    other_cfg = cfg.model_copy(deep=True)
+    server = DashboardServer(db, cfg, FakeApplication())
+    runtime = BotRuntime('other1', {}, cfg=other_cfg, db=db,
+                         application=FakeApplication(), status='active')
+    server._bot_manager.runtimes['other1'] = runtime
+
+    cfg.models = [m for m in cfg.models if m.name != 'shared-x'] + [
+        ModelSpec(name='shared-x', model='m-x', api_key='k2',
+                  base_url='http://127.0.0.1:9/v1', tools=True)]
+    cfg.default_model = 'shared-x'
+    synced = await server._propagate_models_to_all_bots()
+    assert synced == 1
+    assert other_cfg.default_model == 'shared-x'
+    assert other_cfg.model_spec('shared-x').base_url == 'http://127.0.0.1:9/v1'
+    services = runtime.application.bot_data['services']
+    assert services.registry.default == 'shared-x'
+    assert 'shared-x' in services.registry.engines
+
+
 async def test_private_welcome_claim_render_and_send(db):
     '''Claim is once-only (atomic stamp), mention rendering escapes names,
     and disabled config never claims or sends.'''

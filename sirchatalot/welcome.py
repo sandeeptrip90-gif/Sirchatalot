@@ -108,11 +108,38 @@ async def get_private_welcome(db) -> dict:
             'media': cfg.get('media') if isinstance(cfg.get('media'), dict) else None}
 
 
+async def get_private_welcome_light(db) -> dict:
+    '''Metadata-only private welcome (no media bytes pulled from Mongo).
+
+    The stored setting embeds the welcome media as multi-MB base64, and
+    maybe_send_private_welcome runs on every private message. The light
+    read excludes ``value.media.data`` via a Mongo projection, so the
+    hot path transfers a few hundred bytes instead of megabytes. Media
+    metadata (filename/content_type) stays; ``data`` is absent.'''
+    getter = getattr(db, 'get_setting_light', None)
+    if getter is not None:
+        cfg = await getter(PRIVATE_WELCOME_KEY,
+                           exclude=('value.media.data',)) or {}
+    else:
+        cfg = await db.get_setting(PRIVATE_WELCOME_KEY) or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    return {'enabled': bool(cfg.get('enabled')),
+            'text': str(cfg.get('text') or ''),
+            'media': cfg.get('media') if isinstance(cfg.get('media'), dict) else None}
+
+
 async def get_group_welcome(db, chat_id) -> dict | None:
     '''Per-group welcome document, or None when never configured (the
     legacy group-settings welcome then applies).'''
     return await db.collection(GROUP_WELCOMES).find_one(
         {'_id': str(chat_id)})
+
+
+async def get_group_welcome_light(db, chat_id) -> dict | None:
+    '''Group welcome without media bytes (metadata for dashboard views).'''
+    return await db.collection(GROUP_WELCOMES).find_one(
+        {'_id': str(chat_id)}, {'media.data': 0})
 
 
 async def claim_private_welcome(db, user_id) -> bool:
@@ -214,13 +241,21 @@ async def send_welcome(bot, chat_id, cfg: dict, *, user=None,
 
 async def maybe_send_private_welcome(db, bot, user) -> bool:
     '''First-private-message welcome: sends the configured message once
-    per user (atomic claim), then the caller continues normal chat.'''
+    per user (atomic claim), then the caller continues normal chat.
+
+    Hot path (every private message): check the LIGHT config first —
+    no media bytes cross the wire. Only when this user actually wins
+    the first-message claim do we fetch the full config (with media)
+    to send it, once per new user.'''
     if user is None or getattr(user, 'is_bot', False):
+        return False
+    light = await get_private_welcome_light(db)
+    if not light['enabled'] or not (light['text'] or light['media']):
+        return False
+    if not await claim_private_welcome(db, user.id):
         return False
     cfg = await get_private_welcome(db)
     if not cfg['enabled'] or not (cfg['text'] or cfg['media']):
-        return False
-    if not await claim_private_welcome(db, user.id):
         return False
     return await send_welcome(bot, user.id, cfg, user=user)
 

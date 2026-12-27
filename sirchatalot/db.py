@@ -274,6 +274,14 @@ def guard(default, *, write: bool = False):
     return decorator
 
 
+def _env_float(name: str, default: float) -> float:
+    '''Float env override with a safe fallback (bandwidth/TTL knobs).'''
+    try:
+        return float(os.environ.get(name, '') or default)
+    except (TypeError, ValueError):
+        return default
+
+
 class Database:
     '''
     One reusable async MongoDB client per application instance.
@@ -315,6 +323,23 @@ class Database:
         # TTL backstops any writer outside this process.
         self._meta_cache: dict = {}
         self._setting_cache: dict = {}
+        self._setting_light_cache: dict = {}
+        # Settings are operator-managed through this same process, and
+        # set_setting() refreshes the cache immediately, so a long TTL
+        # only bounds cross-process staleness (single-instance deploys
+        # update instantly either way). The old 15s TTL re-fetched
+        # multi-MB settings documents (welcome/payment media) from Atlas
+        # constantly — that was a top bandwidth sink. Env-configurable.
+        self._setting_ttl = _env_float(
+            'SIRCHATALOT_SETTING_CACHE_SECONDS', 120.0)
+        self._meta_ttl = _env_float('SIRCHATALOT_META_CACHE_SECONDS', 30.0)
+        # Last identity write per user: (full_name, username, private,
+        # monotonic_ts). set_user_identity is called on EVERY Telegram
+        # message; skipping unchanged writes removes a Mongo write (and
+        # a fresh private_seen_at stamp) from nearly every message.
+        self._identity_writes: dict = {}
+        self._identity_ttl = _env_float(
+            'SIRCHATALOT_IDENTITY_WRITE_TTL_SECONDS', 43200.0)
         self._scheduled_cache: list[dict] | None = None
         self._scheduled_cached_at = 0.0
 
@@ -327,17 +352,31 @@ class Database:
                 raise MongoConfigurationError(
                     'MONGODB_URI is not set. Create .env from .env.example and '
                     'set a MongoDB Atlas connection string.')
-            self._client = AsyncMongoClient(
-                self.uri,
-                serverSelectionTimeoutMS=self.server_selection_timeout_ms,
-                appname=os.environ.get('MONGODB_APP_NAME', 'SirChatalot'),
-            )
+            # Wire compression: JSON documents (chat history, persona,
+            # settings) compress 50-80% on the wire, directly cutting
+            # the service-initiated (NAT) bandwidth billed for every
+            # Mongo read/write. Atlas servers support OP_MSG compression;
+            # set MONGODB_COMPRESSORS='' to disable (e.g. local mongod).
+            client_kwargs: dict = {
+                'serverSelectionTimeoutMS': self.server_selection_timeout_ms,
+                'appname': os.environ.get('MONGODB_APP_NAME', 'SirChatalot'),
+            }
+            compressors = [c.strip() for c in os.environ.get(
+                'MONGODB_COMPRESSORS', 'zlib').split(',') if c.strip()]
+            if compressors:
+                client_kwargs['compressors'] = compressors
+                if 'zlib' in compressors:
+                    client_kwargs['zlib_compression_level'] = int(
+                        _env_float('MONGODB_ZLIB_LEVEL', 6))
+            self._client = AsyncMongoClient(self.uri, **client_kwargs)
         await self._client.admin.command('ping')
         self._mongo_db = self._client[self.db_name]
         self._bucket = self._bucket_factory(
             self._mongo_db, f'{self.prefix}files')
         self._meta_cache.clear()
         self._setting_cache.clear()
+        self._setting_light_cache.clear()
+        self._identity_writes.clear()
         self._scheduled_cache = None
         await self._ensure_indexes()
         await self._load_persistent_encryption_key()
@@ -404,6 +443,8 @@ class Database:
         self._bucket = None
         self._meta_cache.clear()
         self._setting_cache.clear()
+        self._setting_light_cache.clear()
+        self._identity_writes.clear()
         self._scheduled_cache = None
         logger.info('MongoDB connection closed')
 
@@ -499,10 +540,10 @@ class Database:
             return cached[0]
         if self._meta_inherits(key):
             value = await self._inherited_meta(key)
-            self._meta_cache[key] = (value, time.monotonic() + 30.0)
+            self._meta_cache[key] = (value, time.monotonic() + self._meta_ttl)
             return value
         value = await self._read_raw_meta(key)
-        self._meta_cache[key] = (value, time.monotonic() + 30.0)
+        self._meta_cache[key] = (value, time.monotonic() + self._meta_ttl)
         return value
 
     @guard(None, write=True)
@@ -514,7 +555,7 @@ class Database:
             # the cached merged value so the next read recomputes it.
             self._meta_cache.pop(key, None)
         else:
-            self._meta_cache[key] = (value, time.monotonic() + 30.0)
+            self._meta_cache[key] = (value, time.monotonic() + self._meta_ttl)
 
     # ---- JSON settings documents (persona, behaviour, groups, commands) ----
 
@@ -522,11 +563,14 @@ class Database:
     async def get_setting(self, name: str) -> dict | None:
         '''Read a namespaced JSON document from the shared settings collection.
 
-        Short process-local cache (15s): settings are operator-managed
-        (dashboard/persisted config only), never bot-written per message,
-        so this kills the per-message settings round-trip without any
-        visible staleness. Callers get a deep copy so in-place mutation
-        of the result cannot poison the cache.'''
+        Process-local cache (default 120s, SIRCHATALOT_SETTING_CACHE_SECONDS):
+        settings are operator-managed (dashboard/persisted config only),
+        never bot-written per message, and set_setting() refreshes the
+        cache immediately, so the TTL only bounds cross-process
+        staleness. The previous 15s TTL re-fetched multi-MB documents
+        (welcome/payment media stored inside settings) from Atlas many
+        times a minute — a major bandwidth sink. Callers get a deep copy
+        so in-place mutation of the result cannot poison the cache.'''
         cached = self._setting_cache.get(name)
         if cached is not None and cached[1] > time.monotonic():
             return deepcopy(cached[0]) if cached[0] is not None else None
@@ -540,23 +584,55 @@ class Database:
         # ...) NEVER fall back to the primary bot's database. A missing
         # document means "not configured for this bot" (safe defaults
         # upstream), never "copy the other bot's prompt/behaviour".
-        self._setting_cache[name] = (value, time.monotonic() + 15.0)
+        self._setting_cache[name] = (value, time.monotonic() + self._setting_ttl)
         return deepcopy(value) if value is not None else None
+
+    @guard(None)
+    async def get_setting_light(self, name: str, exclude: tuple = ()) -> dict | None:
+        '''Read a setting WITHOUT heavy subfields (Mongo exclusion projection).
+
+        Some settings embed multi-MB base64 media (private welcome,
+        payment overlay). Hot/polling paths only need the metadata
+        (enabled, text, filename, size...), so fetch those with
+        ``exclude=('value.media.data',)`` style paths and never pull the
+        megabytes over the wire. Results are cached like get_setting
+        (keyed by name + exclusions) and invalidated by set/delete.'''
+        exclude = tuple(exclude or ())
+        cache_key = (name, exclude)
+        cached = self._setting_light_cache.get(cache_key)
+        if cached is not None and cached[1] > time.monotonic():
+            return deepcopy(cached[0]) if cached[0] is not None else None
+        projection = {path: 0 for path in exclude} if exclude else None
+        doc = await self.collection('settings').find_one(
+            {'_id': f'{SETTING_PREFIX}{name}'}, projection)
+        value = None
+        if doc:
+            stored = doc.get('value')
+            value = stored if isinstance(stored, dict) else None
+        self._setting_light_cache[cache_key] = (
+            value, time.monotonic() + self._setting_ttl)
+        return deepcopy(value) if value is not None else None
+
+    def _invalidate_setting_caches(self, name: str) -> None:
+        self._setting_cache.pop(name, None)
+        for key in [k for k in self._setting_light_cache if k[0] == name]:
+            self._setting_light_cache.pop(key, None)
 
     @guard(None, write=True)
     async def set_setting(self, name: str, value: dict) -> None:
         await self.collection('settings').update_one(
             {'_id': f'{SETTING_PREFIX}{name}'},
             {'$set': {'value': value, 'updated_at': self._now()}}, upsert=True)
+        self._invalidate_setting_caches(name)
         self._setting_cache[name] = (
             deepcopy(value) if isinstance(value, dict) else None,
-            time.monotonic() + 15.0)
+            time.monotonic() + self._setting_ttl)
 
     @guard(False, write=True)
     async def delete_setting(self, name: str) -> bool:
         result = await self.collection('settings').delete_one(
             {'_id': f'{SETTING_PREFIX}{name}'})
-        self._setting_cache.pop(name, None)
+        self._invalidate_setting_caches(name)
         return result.deleted_count > 0
 
     # ---- users ----
@@ -680,6 +756,19 @@ class Database:
         # `private=True` (the update came from a private chat) also stamps
         # private_seen_at — proof the user has opened a DM with the bot
         # and can therefore receive broadcast DMs.
+        #
+        # Bandwidth: this runs on EVERY Telegram message. When the
+        # identity is unchanged and the private_seen_at stamp is fresh
+        # (< identity TTL, default 12h), skip the Mongo write entirely —
+        # the stamp's exact value is display-only beyond "seen recently".
+        cached = self._identity_writes.get(int(user_id))
+        if cached is not None:
+            prev_name, prev_username, prev_private, prev_ts = cached
+            if prev_name == full_name and prev_username == username \
+                    and (not private or (prev_private
+                                         and time.monotonic() - prev_ts
+                                         < self._identity_ttl)):
+                return None
         disabled = sorted(await self.new_user_disabled_tools())
         fields = {'full_name': full_name, 'username': username}
         if private:
@@ -688,6 +777,8 @@ class Database:
             {'_id': user_id},
             {'$set': fields,
              '$setOnInsert': {'disabled_tools': disabled}}, upsert=True)
+        self._identity_writes[int(user_id)] = (
+            full_name, username, bool(private), time.monotonic())
 
     @guard((None, None))
     async def get_user_identity(self, user_id: int) -> tuple[str | None, str | None]:

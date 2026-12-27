@@ -1276,27 +1276,40 @@ class PaymentScreenshotService:
         return cfg
 
     async def overlay_state(self) -> dict[str, Any]:
-        '''Public overlay metadata (no bytes) for the dashboard and polls.'''
-        stored = await self.db.get_setting(OVERLAY_SETTING_KEY)
+        '''Public overlay metadata (no bytes) for the dashboard and polls.
+
+        The dashboard polls this every few seconds while the payment
+        section is open. The stored overlay is a multi-MB base64 blob,
+        so read it LIGHT (exclude ``value.data``) — metadata + the
+        stored byte ``size`` are enough here; never pull megabytes from
+        Mongo just to report status.'''
+        getter = getattr(self.db, 'get_setting_light', None)
+        if getter is not None:
+            stored = await getter(OVERLAY_SETTING_KEY,
+                                  exclude=('value.data',))
+        else:
+            stored = await self.db.get_setting(OVERLAY_SETTING_KEY)
         if isinstance(stored, dict):
             if stored.get('removed'):
                 return {'mode': 'removed', 'enabled': False, 'filename': '',
                         'content_type': '', 'size': 0, 'version': ''}
+            size = int(stored.get('size') or 0)
             encoded = stored.get('data')
-            if encoded:
+            if not size and encoded:
+                # Legacy docs saved before the size field existed.
                 try:
                     size = len(base64.b64decode(str(encoded), validate=True))
                 except (ValueError, TypeError):
                     size = 0
-                if size:
-                    return {
-                        'mode': 'custom',
-                        'enabled': True,
-                        'filename': str(stored.get('filename') or 'overlay'),
-                        'content_type': str(stored.get('content_type') or 'image/png'),
-                        'size': size,
-                        'version': str(stored.get('updated') or size),
-                    }
+            if size or stored.get('filename'):
+                return {
+                    'mode': 'custom',
+                    'enabled': True,
+                    'filename': str(stored.get('filename') or 'overlay'),
+                    'content_type': str(stored.get('content_type') or 'image/png'),
+                    'size': size,
+                    'version': str(stored.get('updated') or size),
+                }
         return default_overlay_state()
 
     async def overlay_public(self) -> dict[str, Any]:
@@ -1328,6 +1341,7 @@ class PaymentScreenshotService:
             'filename': name,
             'content_type': content_type,
             'data': base64.b64encode(raw).decode('ascii'),
+            'size': len(raw),
             'updated': str(int(time.time() * 1000)),
         })
         return await self.overlay_public()

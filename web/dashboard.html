@@ -5323,7 +5323,7 @@ async function renderPayment(){
     if(state.section!=='payment'||!document.querySelector('#payLivePill')){clearInterval(state.pay.timer);return;}
     if(document.visibilityState!=='visible')return;
     try{const d2=await api('/api/payment-screenshot');state.pay.data=d2;syncPaymentStatus(d2);}catch(e){}
-  },4000);
+  },10000);
   const ovFile=$('#payOverlayFile');
   if(ovFile)ovFile.addEventListener('change',()=>{const f=ovFile.files?.[0]||null;if(f)payOverlayUpload(f);});
   $$('#payGroupPicks input[data-pay-group]').forEach(cb=>cb.addEventListener('change',()=>{

@@ -4458,7 +4458,11 @@ class DashboardServer:
                 'text': cfg.get('text') or '',
                 'button_label': cfg.get('button_label')
                 or welcome_mod.DEFAULT_GROUP_BUTTON,
-                'has_media': bool(media and media.get('data')),
+                # Light reads exclude media.data; filename/content_type
+                # metadata still proves media is configured.
+                'has_media': bool(media and (media.get('data')
+                                             or media.get('filename')
+                                             or media.get('content_type'))),
                 'media_filename': (media or {}).get('filename') or '',
                 'media_content_type': (media or {}).get('content_type') or ''}
 
@@ -4495,7 +4499,7 @@ class DashboardServer:
     async def welcome_private(self, request):
         if request.method == 'GET':
             return self._ok(**self._welcome_view(
-                await welcome_mod.get_private_welcome(self.db)))
+                await welcome_mod.get_private_welcome_light(self.db)))
         body = await self._json(request)
         current = await welcome_mod.get_private_welcome(self.db)
         try:
@@ -4526,7 +4530,8 @@ class DashboardServer:
             chat_id = str(request.query.get('chat_id') or '').strip()
             if not chat_id:
                 return self._fail('chat_id is required')
-            doc = await welcome_mod.get_group_welcome(self.db, chat_id) or {}
+            doc = await welcome_mod.get_group_welcome_light(
+                self.db, chat_id) or {}
             return self._ok(chat_id=chat_id, **self._welcome_view(doc))
         body = await self._json(request)
         chat_id = str(body.get('chat_id') or '').strip()

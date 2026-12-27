@@ -5328,6 +5328,67 @@ async def test_model_update_propagates_live_to_other_bot_runtimes(db):
     assert 'shared-x' in services.registry.engines
 
 
+async def test_get_setting_light_excludes_heavy_fields(db):
+    '''Light setting reads never pull heavy subfields (media bytes) over
+    the wire, and writes invalidate the light cache.'''
+    await db.set_setting('bigdoc', {
+        'enabled': True, 'size': 1000,
+        'media': {'data': 'x' * 5000, 'filename': 'a.png',
+                  'content_type': 'image/png'}})
+    light = await db.get_setting_light(
+        'bigdoc', exclude=('value.media.data',))
+    assert light['enabled'] is True and light['size'] == 1000
+    assert light['media']['filename'] == 'a.png'
+    assert 'data' not in light['media']
+    full = await db.get_setting('bigdoc')
+    assert full['media']['data'] == 'x' * 5000
+    await db.set_setting('bigdoc', {
+        'enabled': False,
+        'media': {'data': 'y', 'filename': 'b.png'}})
+    light = await db.get_setting_light(
+        'bigdoc', exclude=('value.media.data',))
+    assert light['enabled'] is False
+    assert light['media']['filename'] == 'b.png'
+
+
+async def test_set_user_identity_skips_unchanged_writes(db):
+    '''Repeated identity stamps (every Telegram message) skip the Mongo
+    write when nothing changed; a real change still writes.'''
+    await db.set_user_identity(4242, 'Asha', 'asha', private=True)
+    first = (await db.collection('users').find_one(
+        {'_id': 4242}))['private_seen_at']
+    await db.set_user_identity(4242, 'Asha', 'asha', private=True)
+    second = (await db.collection('users').find_one(
+        {'_id': 4242}))['private_seen_at']
+    assert second == first
+    await db.set_user_identity(4242, 'Asha Sharma', 'asha', private=True)
+    doc = await db.collection('users').find_one({'_id': 4242})
+    assert doc['full_name'] == 'Asha Sharma'
+    # Changing back writes again (cache holds the latest identity).
+    await db.set_user_identity(4242, 'Asha', 'asha', private=True)
+    doc = await db.collection('users').find_one({'_id': 4242})
+    assert doc['full_name'] == 'Asha'
+
+
+async def test_payment_overlay_state_light_and_size(db):
+    '''overlay_state (polled by the dashboard) reports metadata + byte
+    size from the light read, without needing the image bytes.'''
+    import base64
+
+    from sirchatalot.payment_screenshot import PaymentScreenshotService
+
+    svc = PaymentScreenshotService(db)
+    png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 40
+    upload = 'data:image/png;base64,' + base64.b64encode(png).decode()
+    await svc.save_overlay(upload, 'stamp.png')
+    stored = await db.get_setting('payment_screenshot_overlay')
+    assert stored['size'] == len(png)
+    state = await svc.overlay_state()
+    assert state['mode'] == 'custom' and state['size'] == len(png)
+    assert state['filename'] == 'stamp.png'
+    assert 'raw' not in state
+
+
 async def test_private_welcome_claim_render_and_send(db):
     '''Claim is once-only (atomic stamp), mention rendering escapes names,
     and disabled config never claims or sends.'''

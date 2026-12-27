@@ -20,6 +20,18 @@ def _get_path(doc: dict, key: str):
     return value
 
 
+def _pop_path(doc: dict, key: str) -> None:
+    """Remove a (possibly dotted) key, mirroring Mongo exclusion projections."""
+    parts = key.split('.')
+    target = doc
+    for part in parts[:-1]:
+        if not isinstance(target, dict) or part not in target:
+            return
+        target = target[part]
+    if isinstance(target, dict):
+        target.pop(parts[-1], None)
+
+
 def matches(doc: dict, query: dict) -> bool:
     for key, expected in query.items():
         if key == '$and':
@@ -108,7 +120,7 @@ class FakeCursor:
                 if include:
                     doc = {k: v for k, v in doc.items() if k in include}
                 for k in exclude:
-                    doc.pop(k, None)
+                    _pop_path(doc, k)
                 prepared.append(doc)
             docs = prepared
         return docs
@@ -147,7 +159,7 @@ class FakeCollection:
             if include:
                 doc = {k: v for k, v in doc.items() if k in include}
             for k in exclude:
-                doc.pop(k, None)
+                _pop_path(doc, k)
         return AttrDict(doc)
 
     def find(self, query=None, projection=None):

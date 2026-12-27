@@ -32,7 +32,7 @@ logger = get_logger('payment_screenshot')
 
 CONFIG_KEY = 'payment_screenshot_config'
 OVERLAY_SETTING_KEY = 'payment_screenshot_overlay'
-MAX_OVERLAY_BYTES = 4 * 1024 * 1024
+MAX_OVERLAY_BYTES = 2 * 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent.parent
 ASSET_DIR = BASE_DIR / 'web' / 'payment_screenshot'
 TEMPLATES_DIR = ASSET_DIR / 'templates'
@@ -147,16 +147,42 @@ REGIONAL_NAMES = {
 }
 
 MOBILE_SCREENSHOT_VIEWPORT = {'width': 412, 'height': 915}
+# Realism: every capture picks a random phone screen from this pool
+# (Playwright device presets when available, else these viewports), so
+# receipts come from many different phone sizes instead of one shape.
+# Only the stamp size scales with the screen — the receipt capture
+# itself keeps its per-device dimensions (capped 1080x1920 on output).
 MOBILE_VIEWPORTS = (
+    {'width': 360, 'height': 780},
+    {'width': 360, 'height': 800},
+    {'width': 375, 'height': 812},
     {'width': 390, 'height': 844},
     {'width': 393, 'height': 873},
-    {'width': 412, 'height': 915},
     {'width': 412, 'height': 892},
-    {'width': 360, 'height': 800},
+    {'width': 412, 'height': 915},
+    {'width': 414, 'height': 896},
+    {'width': 428, 'height': 926},
+    {'width': 430, 'height': 932},
 )
 MOBILE_PLAYWRIGHT_DEVICES = (
-    'iPhone 14', 'iPhone 13', 'Pixel 7', 'Galaxy S24', 'Galaxy S9+', 'Moto G4',
+    'iPhone 15', 'iPhone 15 Pro', 'iPhone 14', 'iPhone 13', 'iPhone 12',
+    'Pixel 8', 'Pixel 7', 'Pixel 6', 'Galaxy S24', 'Galaxy A54',
+    'Galaxy S9+', 'Moto G4', 'Moto G Power',
 )
+
+# Receipt stamp (overlay) size as a fraction of the phone screen width.
+# 2x the original stamp (82-100px on a 412px screen = 0.20-0.24 of
+# width), applied per-device so the stamp stays proportional on every
+# phone size instead of a fixed pixel size.
+STAMP_MIN_FRACTION = 0.40
+STAMP_MAX_FRACTION = 0.485
+
+
+def stamp_size_for_viewport(width: int) -> int:
+    '''Stamp pixel width for a phone screen width (2x, screen-relative).'''
+    width = max(240, int(width or 0) or MOBILE_SCREENSHOT_VIEWPORT['width'])
+    return max(64, round(width * random.uniform(
+        STAMP_MIN_FRACTION, STAMP_MAX_FRACTION)))
 
 _LIGHT_BANK_LOGOS = (
     {'name': 'Axis Bank', 'hints': ('axis',), 'clip': (50, 36, 1.85)},
@@ -1126,8 +1152,14 @@ class SnapshotEngine:
         if not self._page or not src:
             return
         rot = random.uniform(-22, 22)
-        # Stamp at 2x the original 82-100px size.
-        size = random.randint(164, 200)
+        # Stamp at 2x size, scaled to THIS phone's screen width so every
+        # template/device gets the same proportional stamp (the receipt
+        # capture size itself is unchanged).
+        try:
+            viewport = self._page.viewport_size or {}
+        except Exception:
+            viewport = {}
+        size = stamp_size_for_viewport(int(viewport.get('width') or 0))
         jitter_x, jitter_y = random.randint(-6, 6), random.randint(-4, 4)
         await self._page.evaluate(
             '''(opts) => {
@@ -1145,6 +1177,13 @@ class SnapshotEngine:
                   anchorLeft = r.left + r.width / 2 + jitterX;
                 }
               }
+              // Keep the whole (rotated) stamp inside the phone screen:
+              // clamp its center so no corner spills off any edge.
+              const halfDiag = size * 0.62 + 4;
+              anchorLeft = Math.min(Math.max(anchorLeft, halfDiag),
+                Math.max(halfDiag, window.innerWidth - halfDiag));
+              anchorTop = Math.min(Math.max(anchorTop, halfDiag),
+                Math.max(halfDiag, window.innerHeight - halfDiag));
               const wrap = document.createElement('div');
               wrap.id = 'receipt-stamp-overlay';
               wrap.style.cssText = [

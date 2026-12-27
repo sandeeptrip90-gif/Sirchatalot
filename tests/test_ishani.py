@@ -1655,16 +1655,35 @@ async def test_broadcast_multiple_photos_album_and_overlay_2x(api, db):
     assert 'handleBcFiles' in html
     assert 'payload.media_tokens' in html
 
-    # Overlay: upload limit doubled to 4 MB; stamp renders at 2x size.
+    # Overlay: ONLY the stamp is 2x (screen-relative); the upload limit
+    # stays 2 MB and receipt capture sizes are unchanged per device.
     from sirchatalot.payment_screenshot import (
-        MAX_OVERLAY_BYTES, decode_overlay_upload)
-    assert MAX_OVERLAY_BYTES == 4 * 1024 * 1024
-    big = b'\x89PNG\r\n\x1a\n' + b'\x00' * (3 * 1024 * 1024)
-    raw, ctype, _name = decode_overlay_upload(
-        'data:image/png;base64,' + base64.b64encode(big).decode(), 'big.png')
-    assert raw == big and ctype == 'image/png'
+        MAX_OVERLAY_BYTES, MOBILE_PLAYWRIGHT_DEVICES, MOBILE_VIEWPORTS,
+        decode_overlay_upload, stamp_size_for_viewport)
+    assert MAX_OVERLAY_BYTES == 2 * 1024 * 1024
+    try:
+        decode_overlay_upload(
+            'data:image/png;base64,' + base64.b64encode(
+                b'\x89PNG\r\n\x1a\n' + b'\x00' * (3 * 1024 * 1024)).decode(),
+            'big.png')
+        raise AssertionError('3 MB overlay should exceed the 2 MB limit')
+    except ValueError as exc:
+        assert 'too large' in str(exc)
+    # Stamp scales with screen width at 2x the original proportion:
+    # ~165-200px on a 412px screen, smaller on 360px, bigger on 430px.
+    for _ in range(50):
+        assert 160 <= stamp_size_for_viewport(412) <= 205
+    small = [stamp_size_for_viewport(360) for _ in range(50)]
+    large = [stamp_size_for_viewport(430) for _ in range(50)]
+    assert max(small) < min(large) + 40
+    assert sum(small) / len(small) < sum(large) / len(large)
+    # Multi phone screen sizes for realism.
+    assert len(MOBILE_VIEWPORTS) >= 10
+    assert len({v['width'] for v in MOBILE_VIEWPORTS}) >= 6
+    assert len(MOBILE_PLAYWRIGHT_DEVICES) >= 12
     with open('sirchatalot/payment_screenshot.py', encoding='utf-8') as f:
-        assert 'randint(164, 200)' in f.read()
+        src = f.read()
+    assert 'halfDiag' in src  # stamp clamped inside every screen
 
 
 async def test_broadcast_all_users_union_and_audience(api, db):

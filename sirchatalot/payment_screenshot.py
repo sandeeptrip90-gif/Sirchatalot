@@ -1301,6 +1301,19 @@ class PaymentScreenshotService:
                     size = len(base64.b64decode(str(encoded), validate=True))
                 except (ValueError, TypeError):
                     size = 0
+            if not size and not encoded and stored.get('filename'):
+                # Legacy doc read LIGHT (no data): one-time backfill of
+                # the byte size so polls stay light forever after.
+                try:
+                    full = await self.db.get_setting(OVERLAY_SETTING_KEY)
+                    if isinstance(full, dict) and full.get('data'):
+                        size = len(base64.b64decode(
+                            str(full['data']), validate=True))
+                        if size:
+                            await self.db.set_setting(
+                                OVERLAY_SETTING_KEY, {**full, 'size': size})
+                except Exception:
+                    pass
             if size or stored.get('filename'):
                 return {
                     'mode': 'custom',

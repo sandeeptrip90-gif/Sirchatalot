@@ -5387,6 +5387,13 @@ async def test_payment_overlay_state_light_and_size(db):
     assert state['mode'] == 'custom' and state['size'] == len(png)
     assert state['filename'] == 'stamp.png'
     assert 'raw' not in state
+    # Legacy doc without the size field: state backfills it once.
+    legacy = {k: v for k, v in stored.items() if k != 'size'}
+    await db.set_setting('payment_screenshot_overlay', legacy)
+    state = await svc.overlay_state()
+    assert state['size'] == len(png)
+    stored = await db.get_setting('payment_screenshot_overlay')
+    assert stored['size'] == len(png)
 
 
 async def test_private_welcome_claim_render_and_send(db):

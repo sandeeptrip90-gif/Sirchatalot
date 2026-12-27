@@ -32,7 +32,7 @@ logger = get_logger('payment_screenshot')
 
 CONFIG_KEY = 'payment_screenshot_config'
 OVERLAY_SETTING_KEY = 'payment_screenshot_overlay'
-MAX_OVERLAY_BYTES = 2 * 1024 * 1024
+MAX_OVERLAY_BYTES = 4 * 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent.parent
 ASSET_DIR = BASE_DIR / 'web' / 'payment_screenshot'
 TEMPLATES_DIR = ASSET_DIR / 'templates'
@@ -1126,7 +1126,8 @@ class SnapshotEngine:
         if not self._page or not src:
             return
         rot = random.uniform(-22, 22)
-        size = random.randint(82, 100)
+        # Stamp at 2x the original 82-100px size.
+        size = random.randint(164, 200)
         jitter_x, jitter_y = random.randint(-6, 6), random.randint(-4, 4)
         await self._page.evaluate(
             '''(opts) => {

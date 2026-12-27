@@ -1604,6 +1604,69 @@ async def test_broadcast_upload_stages_media_for_send(api, db):
     assert sent['ok'] is True and sent['sent'] == 1
 
 
+async def test_broadcast_multiple_photos_album_and_overlay_2x(api, db):
+    '''Composer multi-select: several staged photos send as one album
+    (media_tokens), tokens are consumed on success, and a non-photo in
+    the batch is rejected. Overlay limits/render size are 2x.'''
+    import base64
+
+    png = 'data:image/png;base64,' + base64.b64encode(
+        b'\x89PNG\r\n\x1a\n' + b'0' * 48).decode()
+
+    async def upload(name, ctype, data):
+        return await (await api.post('/api/broadcasts/upload', json={
+            'filename': name, 'content_type': ctype, 'data': data})).json()
+
+    up1 = await upload('a.png', 'image/png', png)
+    up2 = await upload('b.png', 'image/png', png)
+    assert up1['kind'] == 'photo' and up2['kind'] == 'photo'
+    await api.post('/api/groups', json={'chat_id': '-701', 'title': 'Album'})
+    sent = await (await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'kind': 'photo', 'text': 'Album promo',
+        'media_token': up1['media_token'],
+        'media_tokens': [up1['media_token'], up2['media_token']],
+        'group_ids': ['-701']})).json()
+    assert sent['ok'] is True and sent['sent'] == 1 and sent['failed'] == 0
+    # All album tokens consumed on success: retry fails loudly.
+    again = await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'kind': 'photo', 'text': 'Album promo',
+        'media_token': up1['media_token'],
+        'media_tokens': [up1['media_token'], up2['media_token']],
+        'group_ids': ['-701']})
+    assert again.status == 400
+
+    # A document mixed into a multi-file batch is rejected.
+    doc = await upload('doc.pdf', 'application/pdf',
+                       'data:application/pdf;base64,' + base64.b64encode(
+                           b'%PDF-1.4 fake').decode())
+    up3 = await upload('c.png', 'image/png', png)
+    mixed = await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'kind': 'photo', 'text': 'Mixed',
+        'media_token': up3['media_token'],
+        'media_tokens': [up3['media_token'], doc['media_token']],
+        'group_ids': ['-701']})
+    assert mixed.status == 400
+    assert 'photos only' in (await mixed.json())['error']
+
+    # Frontend: file input allows multiple selection and sends tokens.
+    with open('web/dashboard.html', encoding='utf-8') as f:
+        html = f.read()
+    assert 'id="bcFile" multiple' in html
+    assert 'handleBcFiles' in html
+    assert 'payload.media_tokens' in html
+
+    # Overlay: upload limit doubled to 4 MB; stamp renders at 2x size.
+    from sirchatalot.payment_screenshot import (
+        MAX_OVERLAY_BYTES, decode_overlay_upload)
+    assert MAX_OVERLAY_BYTES == 4 * 1024 * 1024
+    big = b'\x89PNG\r\n\x1a\n' + b'\x00' * (3 * 1024 * 1024)
+    raw, ctype, _name = decode_overlay_upload(
+        'data:image/png;base64,' + base64.b64encode(big).decode(), 'big.png')
+    assert raw == big and ctype == 'image/png'
+    with open('sirchatalot/payment_screenshot.py', encoding='utf-8') as f:
+        assert 'randint(164, 200)' in f.read()
+
+
 async def test_broadcast_all_users_union_and_audience(api, db):
     # Only DM-able users are broadcast targets: a private history or a
     # private-seen stamp counts; stats-only / group-only traces do not

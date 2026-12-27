@@ -1224,7 +1224,7 @@ const state={
   chatSessionId:'main',chatSessions:[],sessionsOpen:false,userPanelOpen:false,
   toolsOpen:false,toolToggles:null,userToolsOpen:false,userToolToggles:null,
   bcHubTab:'broadcast',
-  bc:{tab:'groups',groups:new Set(),users:new Set(),allUsers:false,media:null,aiToken:'',buttons:[],schedule:false,time:'09:00',date:'',busy:false,lastAttempt:null,lastFailed:[]},
+  bc:{tab:'groups',groups:new Set(),users:new Set(),allUsers:false,media:null,mediaList:[],aiToken:'',buttons:[],schedule:false,time:'09:00',date:'',busy:false,lastAttempt:null,lastFailed:[]},
   aiPlan:null,schGroups:new Set(),promptDraft:'',
   imgGenerating:false,imgJobId:null,imgPollTimer:null,imgPollFails:0,imgRetryMode:'',imgJobStarted:0,imgLastPrompt:'',invStatusTimer:null,settingsLiveTimer:null,
   campTab:'create',camp:{id:null,data:null,refFile:null,logoFile:null,companyLogo:'',logoSavePick:false,pollTimer:null,pollFails:0,busy:false},campOpen:{},campList:[],campPreviewKey:'',
@@ -1939,6 +1939,7 @@ async function useBroadcastTemplate(id){
       const r=await post('/api/broadcasts/upload',{filename:t.media_name||'template-media',content_type:t.media_type||blob.type||'',kind:t.kind==='video'?'video':'',data:await fileData(blob)});
       if(state.bc.media?.url)URL.revokeObjectURL(state.bc.media.url);
       state.bc.media={...r,token:r.media_token,url:blob.type.startsWith('image/')?URL.createObjectURL(blob):''};
+      state.bc.mediaList=[];
       state.bc.aiToken='';
     }catch(e){toast(e.message,true)}
   }else{
@@ -2393,6 +2394,7 @@ async function useGeneratedImage(rid){
   try{
     const d=await post('/api/images/'+encodeURIComponent(rid)+'/stage',{});
     state.bc.media={...d,token:d.media_token,url:'/api/images/file/'+encodeURIComponent(rid)};
+    state.bc.mediaList=[];
     state.bc.aiToken='';renderMedia();closeImageGallery();openBroadcast();
     toast('Image added to broadcast');
   }catch(e){toast(e.message,true);}
@@ -2918,6 +2920,7 @@ async function useCampaignInBroadcast(cid){
     const s=await post('/api/campaigns/'+encodeURIComponent(cid)+'/image/stage',{});
     if(state.bc.media?.url&&String(state.bc.media.url).startsWith('blob:'))URL.revokeObjectURL(state.bc.media.url);
     state.bc.media={...s,token:s.media_token,url};
+    state.bc.mediaList=[];
     state.bc.aiToken='';
     const text=campBroadcastText(shown);
     try{localStorage.setItem(BC_DRAFT_KEY,text);}catch(e){}
@@ -3212,10 +3215,11 @@ function saveBcForm(){
   try{
     const m=state.bc.media;
     const media=m?{token:m.token||m.media_token||'',filename:m.filename||'',kind:m.kind||'',content_type:m.content_type||'',size:m.size||0,url:(m.url&&!String(m.url).startsWith('blob:'))?m.url:''}:null;
+    const mediaList=(state.bc.mediaList||[]).map(x=>({token:x.token||x.media_token||'',filename:x.filename||'',kind:x.kind||'',content_type:x.content_type||'',size:x.size||0,url:(x.url&&!String(x.url).startsWith('blob:'))?x.url:''})).filter(x=>x.token||x.filename);
     localStorage.setItem(BC_FORM_KEY,JSON.stringify({
       groups:[...state.bc.groups],users:[...state.bc.users],allUsers:!!state.bc.allUsers,tab:state.bc.tab,
       schedule:!!state.bc.schedule,time:state.bc.time||$('#bcTime')?.value||'09:00',date:state.bc.date||$('#bcDate')?.value||'',
-      media,aiToken:state.bc.aiToken||'',buttons:bcCleanButtons(state.bc.buttons||[])
+      media,mediaList,aiToken:state.bc.aiToken||'',buttons:bcCleanButtons(state.bc.buttons||[])
     }));
   }catch(e){}
 }
@@ -3233,6 +3237,10 @@ function loadBcForm(){
     state.bc.aiToken=d.aiToken||'';
     state.bc.buttons=bcCleanButtons(d.buttons||[]);
     if(d.media&&(d.media.token||d.media.filename))state.bc.media={...d.media,token:d.media.token||d.media.media_token||'',url:d.media.url||''};
+    if(Array.isArray(d.mediaList)&&d.mediaList.length>1){
+      state.bc.mediaList=d.mediaList.map(x=>({...x,token:x.token||x.media_token||'',url:x.url||''}));
+      state.bc.media=state.bc.mediaList[0];
+    }
     // Drop restored selections that no longer exist (left groups / gone users).
     if(state.groups?.length){const live=new Set(activeGroups().map(g=>String(g.chat_id)));state.bc.groups=new Set([...state.bc.groups].filter(id=>live.has(id)));}
     if(state.users?.length){const known=new Set(state.users.map(u=>String(u.id)));state.bc.users=new Set([...state.bc.users].filter(id=>known.has(id)));}
@@ -3279,7 +3287,7 @@ function updateWho(){
       g?`<span class="sum-chip">${icon('i-group','i')}${g} group${g===1?'':'s'}</span>`:'',
       u?`<span class="sum-chip cyan">${icon('i-user','i')}${u} user${u===1?'':'s'}</span>`:'',
       all?'<span class="sum-chip cyan">Every known user</span>':'',
-      media?`<span class="sum-chip">${icon('i-image','i')}${state.bc.media?esc(state.bc.media.kind):'AI image'}</span>`:''
+      media?`<span class="sum-chip">${icon('i-image','i')}${(state.bc.mediaList&&state.bc.mediaList.length>1)?`${state.bc.mediaList.length} photos`:state.bc.media?esc(state.bc.media.kind):'AI image'}</span>`:''
     ].filter(Boolean).join('');
     who.innerHTML=(chips||'<span class="hint">Pick at least one recipient</span>')+((!hasText&&!media)?'<span class="hint">No message yet — write it here, or use "Use in broadcast" on a chat reply</span>':'');
   }
@@ -3291,19 +3299,29 @@ function updateWho(){
   }
   saveBcForm();
 }
+function bcMediaRow(m,i,total){
+  return `<div class="media-preview">${m.kind==='photo'&&m.url?`<img src="${esc(m.url)}" alt="">`:`<div class="mi">${icon(m.kind==='video'?'i-image':'i-paperclip')}</div>`}<div class="grow"><b>${esc(m.filename)}</b><small>${esc(m.kind)} · ${((m.size||0)/1024/1024).toFixed(2)} MB · staged${total>1?` · photo ${i+1}/${total}`:''}</small></div>${total>1?`<button class="mini danger" data-act="bc-media-remove-one" data-i="${i}" title="Remove this photo">✕</button>`:''}</div>`;
+}
 function renderMedia(){
   const box=$('#bcMediaBox');if(!box)return;
   const clear=$('#bcMediaClear');
-  if(state.bc.media){
+  const album=state.bc.mediaList&&state.bc.mediaList.length?state.bc.mediaList:[];
+  if(album.length>1){
+    if(clear)clear.style.display='';
+    box.innerHTML=`<div class="stack" style="gap:6px">${album.map((m,i)=>bcMediaRow(m,i,album.length)).join('')}</div>
+      <label class="btn sm ghost" style="margin-top:8px;cursor:pointer"><input type="file" id="bcFile" multiple accept="image/*" style="display:none">+ Add more photos (album)</label>
+      <div class="hint" style="margin-top:6px">Saari photos ek album me jayengi — album 10 photos ke groups me auto-split hota hai.</div>`;
+  }else if(state.bc.media){
     const m=state.bc.media;
     if(clear)clear.style.display='';
-    box.innerHTML=`<div class="media-preview">${m.kind==='photo'&&m.url?`<img src="${esc(m.url)}" alt="">`:`<div class="mi">${icon(m.kind==='video'?'i-image':'i-paperclip')}</div>`}<div class="grow"><b>${esc(m.filename)}</b><small>${esc(m.kind)} · ${(m.size/1024/1024).toFixed(2)} MB · staged</small></div></div>`;
+    box.innerHTML=bcMediaRow(m,0,1)+(m.kind==='photo'
+      ?`<label class="btn sm ghost" style="margin-top:8px;cursor:pointer"><input type="file" id="bcFile" multiple accept="image/*" style="display:none">+ Add more photos (album banao)</label>`:'');
   }else if(state.bc.aiToken){
     if(clear)clear.style.display='';
     box.innerHTML=`<div class="ai-image-note">${icon('i-spark')} AI image generated — will be attached as the photo.</div>`;
   }else{
     if(clear)clear.style.display='none';
-    box.innerHTML=`<label class="media-drop"><input type="file" id="bcFile" accept="image/*,video/*,.pdf,.docx,.pptx,.txt,.csv"><div class="md-ico">${icon('i-image')}</div><b>Add photo, video or file</b><small>Uploaded securely · sent with the message</small></label>`;
+    box.innerHTML=`<label class="media-drop"><input type="file" id="bcFile" multiple accept="image/*,video/*,.pdf,.docx,.pptx,.txt,.csv"><div class="md-ico">${icon('i-image')}</div><b>Add photo, video or file</b><small>Uploaded securely · multiple photos ek saath select karo to album banega</small></label>`;
   }
   const sch=$('#bcSchedule');
   if(sch){
@@ -3315,23 +3333,61 @@ function renderMedia(){
   }
   updateWho();
 }
-async function handleBcFile(file){
-  if(!file)return;
-  if(file.size>20*1024*1024){toast('File is larger than 20 MB',true);return}
+async function handleBcFile(file){return handleBcFiles(file?[file]:[])}
+async function handleBcFiles(fileList){
+  const files=[...(fileList||[])];
+  if(!files.length)return;
+  const isImg=f=>String(f.type||'').startsWith('image/');
+  const multiMsg='Multiple files sirf photos ke liye hain (album). Video/file ek-ek karke bhejo.';
+  // Appending to an existing single photo / album is photo-only too.
+  const existing=(state.bc.mediaList&&state.bc.mediaList.length)
+    ?[...state.bc.mediaList]
+    :(state.bc.media&&state.bc.media.kind==='photo'&&!state.bc.aiToken?[state.bc.media]:[]);
+  if(files.length>1&&!files.every(isImg)){toast(multiMsg,true);return}
+  if(existing.length&&!files.every(isImg)){toast(multiMsg,true);return}
+  if(existing.length+files.length>20){toast('Ek broadcast me zyada se zyada 20 photos attach kar sakte ho',true);return}
+  for(const f of files){
+    if(f.size>20*1024*1024){toast(`${f.name} 20 MB se bada hai — skip kar diya`,true);return}
+  }
   const box=$('#bcMediaBox');if(box)box.innerHTML='<div class="loading" style="padding:14px">Uploading…</div>';
+  const staged=existing.length?[...existing]:[];
   try{
-    const data=await fileData(file);
-    const r=await post('/api/broadcasts/upload',{filename:file.name,data,content_type:file.type||'',kind:file.type.startsWith('video/')?'video':''});
-    if(state.bc.media?.url)URL.revokeObjectURL(state.bc.media.url);
-    state.bc.media={...r,token:r.media_token,url:file.type.startsWith('image/')?URL.createObjectURL(file):''};
+    for(const file of files){
+      const data=await fileData(file);
+      const r=await post('/api/broadcasts/upload',{filename:file.name,data,content_type:file.type||'',kind:file.type.startsWith('video/')?'video':''});
+      staged.push({...r,token:r.media_token,url:file.type.startsWith('image/')?URL.createObjectURL(file):''});
+    }
+  }catch(e){
+    toast(e.message,true);
+    if(staged.length===1){state.bc.media=staged[0];state.bc.mediaList=[];}
+    else if(staged.length>1){state.bc.mediaList=staged;state.bc.media=staged[0];}
     state.bc.aiToken='';
-    renderMedia();toast('Media attached');
-  }catch(e){toast(e.message,true);renderMedia()}
+    renderMedia();return;
+  }
+  // Detach previews of anything replaced.
+  if(!existing.length&&state.bc.media?.url)URL.revokeObjectURL(state.bc.media.url);
+  if(staged.length===1){state.bc.media=staged[0];state.bc.mediaList=[];}
+  else{state.bc.mediaList=staged;state.bc.media=staged[0];}
+  state.bc.aiToken='';
+  renderMedia();
+  toast(staged.length>1?`${staged.length} photos attached (album)`:'Media attached');
+}
+function revokeBcMediaUrls(){
+  if(state.bc.media?.url)URL.revokeObjectURL(state.bc.media.url);
+  (state.bc.mediaList||[]).forEach(m=>{if(m.url&&m.url!==state.bc.media?.url)URL.revokeObjectURL(m.url)});
 }
 function clearBcMedia(){
-  if(state.bc.media?.url)URL.revokeObjectURL(state.bc.media.url);
-  state.bc.media=null;state.bc.aiToken='';
+  revokeBcMediaUrls();
+  state.bc.media=null;state.bc.mediaList=[];state.bc.aiToken='';
   renderMedia();toast('Media removed');
+}
+function removeBcMediaOne(i){
+  const list=[...(state.bc.mediaList||[])];
+  const [gone]=list.splice(i,1);
+  if(gone?.url)URL.revokeObjectURL(gone.url);
+  if(list.length<=1){state.bc.media=list[0]||null;state.bc.mediaList=[];}
+  else{state.bc.mediaList=list;state.bc.media=list[0];}
+  renderMedia();
 }
 function onScheduleToggle(on){state.bc.schedule=on;const f=$('#bcScheduleFields');if(f)f.style.display=on?'':'none';updateWho()}
 function onAllUsers(on){state.bc.allUsers=on;if(on)state.bc.users.clear();renderBcPicks();updateWho()}
@@ -3393,8 +3449,8 @@ async function performBroadcast(payload){
     // without retyping (the staged token also survives server-side
     // until the send fully succeeds).
     if(!num(r.failed)){
-      if(state.bc.media?.url)URL.revokeObjectURL(state.bc.media.url);
-      state.bc.media=null;state.bc.aiToken='';state.bc.buttons=[];
+      revokeBcMediaUrls();
+      state.bc.media=null;state.bc.mediaList=[];state.bc.aiToken='';state.bc.buttons=[];
       if($('#bcText'))$('#bcText').value='';onBcText();renderMedia();renderBcButtons();
     }
     const d=await api('/api/broadcasts');state.broadcasts=d.history||[];
@@ -3428,7 +3484,9 @@ async function broadcastSend(){
     return;
   }
   const audience=groups.length&&(users.length||state.bc.allUsers)?'all':(groups.length?'groups':'users');
-  const payload={kind:media?media.kind:(aiToken?'photo':'text'),text,buttons,media_token:media?.token||'',image_token:aiToken||'',group_ids:groups,user_ids:users,all_users:state.bc.allUsers,audience};
+  const album=(state.bc.mediaList&&state.bc.mediaList.length>1)?state.bc.mediaList:null;
+  const payload={kind:album?'photo':(media?media.kind:(aiToken?'photo':'text')),text,buttons,media_token:media?.token||'',image_token:aiToken||'',group_ids:groups,user_ids:users,all_users:state.bc.allUsers,audience};
+  if(album)payload.media_tokens=album.map(m=>m.token||m.media_token||'').filter(Boolean);
   state.bc.lastAttempt=payload;
   await performBroadcast(payload);
 }
@@ -5265,7 +5323,7 @@ async function renderPayment(){
             <input type="file" id="payOverlayFile" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
           </div>
         </div>
-        <div class="hint" style="margin-top:8px">PNG, JPEG, WEBP or GIF up to 2 MB. Remove hides the stamp from future receipts; Restore default uses receipt_overlay.webp again.</div>
+        <div class="hint" style="margin-top:8px">PNG, JPEG, WEBP or GIF up to 4 MB. Stamp receipt par 2x size me lagta hai. Remove hides the stamp from future receipts; Restore default uses receipt_overlay.webp again.</div>
       </section>
       <section class="card">
         <div class="card-h"><div class="ci" style="background:rgba(251,191,36,.12);color:#fcd34d;border-color:rgba(251,191,36,.18)">${icon('i-settings')}</div><div><h2>Configuration</h2><p>Receiver, amount, UTR, date/time and delivery</p></div></div>
@@ -5758,6 +5816,7 @@ async function payUseInBroadcast(btn){
     const stage=()=>{
       if(state.bc.media?.url&&String(state.bc.media.url).startsWith('blob:'))URL.revokeObjectURL(state.bc.media.url);
       state.bc.media={...up,token:up.media_token,url:''};
+      state.bc.mediaList=[];
       state.bc.aiToken='';
       if(rec.groups.length||rec.users.length||rec.allUsers){
         state.bc.groups=new Set(rec.groups);
@@ -6005,6 +6064,7 @@ async function handleAction(act,el){
       renderBcPicks();const cb=$('#bcAllUsers');if(cb)cb.checked=false;return;
     }
     case 'bc-media-clear':return clearBcMedia();
+    case 'bc-media-remove-one':return removeBcMediaOne(Number(el.dataset.i||0));
     case 'bc-btn-add':return addBcButton();
     case 'bc-btn-del':return removeBcButton(Number(el.dataset.i||0));
     case 'bc-send':return broadcastSend();
@@ -6249,7 +6309,7 @@ document.addEventListener('change',async e=>{
   if(t.matches('[data-feature]')){
     try{await post('/api/features',{[t.dataset.feature]:t.checked});toast('Feature updated')}catch(err){toast(err.message,true);t.checked=!t.checked}return;
   }
-  if(t.id==='bcFile'&&t.files?.[0]){await handleBcFile(t.files[0]);return}
+  if(t.id==='bcFile'&&t.files?.length){await handleBcFiles(t.files);t.value='';return}
   if(t.id==='ragFile'&&t.files?.[0]){await handleRagFile(t.files[0]);return}
   if(t.id==='chatFile'&&t.files?.[0]){
     const f=t.files[0];

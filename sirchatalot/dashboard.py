@@ -7287,13 +7287,13 @@ class DashboardServer:
         try:
             actor = int(actor)
         except (TypeError, ValueError):
-            return None, '', '', self._fail('actor_id must be numeric')
+            return None, [], '', self._fail('actor_id must be numeric')
         try:
             delete_after = float(body.get('delete_after_seconds') or 0)
         except (TypeError, ValueError):
-            return None, '', '', self._fail('delete_after_seconds must be a number')
+            return None, [], '', self._fail('delete_after_seconds must be a number')
         if not 0 <= delete_after <= 86400:
-            return None, '', '', self._fail(
+            return None, [], '', self._fail(
                 'delete_after_seconds must be between 0 and 86400')
         payment_payload = (bool(body.get('payment_screenshot'))
                            or str(body.get('kind') or '').casefold()
@@ -7308,7 +7308,7 @@ class DashboardServer:
             if payment_template:
                 known = {str(m.get('id')) for m in svc.templates()}
                 if payment_template not in known:
-                    return None, '', '', self._fail(
+                    return None, [], '', self._fail(
                         'Payment screenshot template not found', 404)
             try:
                 if batch:
@@ -7320,10 +7320,10 @@ class DashboardServer:
             except Exception as exc:
                 logger.warning('Payment screenshot broadcast generation failed '
                                '(%s)', type(exc).__name__)
-                return None, '', '', self._fail(
+                return None, [], '', self._fail(
                     str(exc) or 'Could not generate payment screenshot')
             if not results:
-                return None, '', '', self._fail(
+                return None, [], '', self._fail(
                     'Could not generate payment screenshots')
             streams = []
             for result in results:
@@ -7342,7 +7342,7 @@ class DashboardServer:
                 'delete_after_seconds': delete_after,
                 'audience': str(body.get('audience') or 'all'),
                 'allow_user_targets': True,
-            }, '', '', None
+            }, [], '', None
         media = body.get('media')
         image_token = str(body.get('image_token') or '')
         if image_token:
@@ -7350,6 +7350,39 @@ class DashboardServer:
             if resolved_image:
                 media = resolved_image
         media_token = str(body.get('media_token') or '')
+        # Multiple files: the composer can stage several photos and send
+        # them as one Telegram album (media_list, chunked by the service
+        # into groups of 10). media_tokens carries every staged token in
+        # order (media_token above stays the first one for compatibility).
+        media_tokens: list[str] = []
+        raw_tokens = body.get('media_tokens')
+        if isinstance(raw_tokens, (list, tuple)):
+            for tok in raw_tokens:
+                tok = str(tok or '').strip()
+                if tok and tok not in media_tokens:
+                    media_tokens.append(tok)
+        media_tokens = media_tokens[:20]
+        multi_streams = None
+        if len(media_tokens) > 1:
+            resolved_multi = []
+            for tok in media_tokens:
+                item = await self._resolve_staged_media(tok)
+                if item is None:
+                    return None, media_tokens, image_token, self._fail(
+                        'Staged media not found (it may already have been '
+                        'used or cleaned up). Please attach the files again.')
+                resolved_multi.append(item)
+            if any(str(i.get('kind') or '') != 'photo'
+                   for i in resolved_multi):
+                return None, media_tokens, image_token, self._fail(
+                    'Multiple files are supported for photos only (one '
+                    'album). Send documents/videos one file at a time.')
+            multi_streams = []
+            for item in resolved_multi:
+                stream = BytesIO(item['data'])
+                stream.name = item['filename']
+                multi_streams.append(stream)
+            media = multi_streams[0]
         # Peek, don't pop: the staged token is only consumed after a
         # successful send, so a failed broadcast can be retried as-is.
         # Resolution checks RAM first, then persisted Filebase/GridFS
@@ -7357,6 +7390,8 @@ class DashboardServer:
         uploaded = await self._resolve_staged_media(media_token) \
             if media_token else None
         kind = str(body.get('kind') or 'text')
+        if multi_streams:
+            kind = 'photo'
         if uploaded is not None:
             stream = BytesIO(uploaded['data'])
             stream.name = uploaded['filename']
@@ -7386,16 +7421,23 @@ class DashboardServer:
             'media': media, 'delete_after_seconds': delete_after,
             'audience': str(body.get('audience') or 'all'),
         }
-        return send_kwargs, media_token, image_token, None
+        if multi_streams:
+            send_kwargs['media_list'] = multi_streams
+        consumed_tokens = media_tokens or ([media_token] if media_token else [])
+        return send_kwargs, consumed_tokens, image_token, None
 
-    async def _consume_broadcast_tokens(self, media_token, image_token, result):
+    async def _consume_broadcast_tokens(self, media_tokens, image_token, result):
         # Consume staged media only on a fully successful send. On any
-        # failure (including partial delivery) the token stays valid so
+        # failure (including partial delivery) the tokens stay valid so
         # the failed recipients can be resent with the same attachment.
         if result.get('sent') and not result.get('failed'):
-            if media_token:
-                self._broadcast_media.pop(media_token, None)
-                await self._delete_staged_media('broadcast-staged', media_token)
+            tokens = ([media_tokens] if isinstance(media_tokens, str)
+                      else list(media_tokens or []))
+            for media_token in tokens:
+                if media_token:
+                    self._broadcast_media.pop(media_token, None)
+                    await self._delete_staged_media(
+                        'broadcast-staged', media_token)
             if image_token:
                 self._ai_images.pop(image_token, None)
                 await self._delete_staged_media('ai-images', image_token)

@@ -93,6 +93,10 @@ async def test_async_client_is_created_once_and_reused(monkeypatch):
     assert db._client is first_client is client
     assert created[0][0] == ('mongodb://example.invalid/',)
     assert created[0][1]['serverSelectionTimeoutMS'] == 4321
+    # Wire compression on by default (bandwidth), with pymongo's
+    # camelCase level option (snake_case raises ConfigurationError).
+    assert created[0][1]['compressors'] == ['zlib']
+    assert created[0][1]['zlibCompressionLevel'] == 6
     assert db._mongo_db.name == 'sirchatalot_connection_test'
     await db.close()
 

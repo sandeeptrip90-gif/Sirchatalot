@@ -366,7 +366,9 @@ class Database:
             if compressors:
                 client_kwargs['compressors'] = compressors
                 if 'zlib' in compressors:
-                    client_kwargs['zlib_compression_level'] = int(
+                    # NB: pymongo's camelCase option name — the snake_case
+                    # form raises ConfigurationError at connect time.
+                    client_kwargs['zlibCompressionLevel'] = int(
                         _env_float('MONGODB_ZLIB_LEVEL', 6))
             self._client = AsyncMongoClient(self.uri, **client_kwargs)
         await self._client.admin.command('ping')

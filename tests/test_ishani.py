@@ -6094,8 +6094,9 @@ async def test_send_with_retry_network_backoff(monkeypatch):
 
 
 async def test_broadcast_jitter_between_targets(db, monkeypatch):
-    '''Consecutive broadcast sends are paced by a random jitter delay
-    (not before the first send), keeping delivery smooth.'''
+    '''Broadcast pacing is fast now: group sends keep only a tiny jitter
+    (fractions of a second, not seconds) and user sends run concurrently
+    instead of sleeping one-by-one between every target.'''
     from types import SimpleNamespace
 
     import sirchatalot.broadcasts as bc
@@ -6107,6 +6108,7 @@ async def test_broadcast_jitter_between_targets(db, monkeypatch):
     monkeypatch.setattr(bc.asyncio, 'sleep', fake_sleep)
     center, persona, groups, cfg = make_center(db)
     await groups.register('-100999000', title='T', verified=True)
+    await groups.register('-100999001', title='T2', verified=True)
     sent = []
 
     class FakeBot:
@@ -6117,12 +6119,49 @@ async def test_broadcast_jitter_between_targets(db, monkeypatch):
     svc = bc.BroadcastService(db, groups, center, FakeBot())
     result = await svc.send(
         actor_id=999, kind='text', text='hi',
-        group_ids=['-100999000'], user_ids=[777001, 777002], audience='all')
-    assert result['sent'] == 3 and result['failed'] == 0
-    assert sent == [-100999000, 777001, 777002]
-    assert len(delays) == 2
+        group_ids=['-100999000', '-100999001'],
+        user_ids=[777001, 777002], audience='all')
+    assert result['sent'] == 4 and result['failed'] == 0
+    assert sent == [-100999000, -100999001, 777001, 777002]
+    # Only the two sequential group sends are paced, briefly.
+    assert len(delays) == 1
     assert all(bc.BROADCAST_JITTER_MIN_SECONDS <= d
                <= bc.BROADCAST_JITTER_MAX_SECONDS for d in delays)
+    assert bc.BROADCAST_JITTER_MAX_SECONDS <= 0.25
+    assert bc.BROADCAST_CONCURRENCY >= 4
+
+
+async def test_broadcast_users_send_concurrently(db):
+    '''User recipients overlap in flight (bounded by the semaphore)
+    instead of waiting for each send + jitter to finish in sequence.'''
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+
+    import sirchatalot.broadcasts as bc
+
+    center, persona, groups, cfg = make_center(db)
+    active = 0
+    peak = 0
+    sent = []
+
+    class FakeBot:
+        async def send_message(self, chat_id=None, text=None, **kwargs):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await _asyncio.sleep(0.02)
+            active -= 1
+            sent.append(chat_id)
+            return SimpleNamespace(message_id=1)
+
+    svc = bc.BroadcastService(db, groups, center, FakeBot())
+    user_ids = [880000 + i for i in range(12)]
+    result = await svc.send(
+        actor_id=999, kind='text', text='hi',
+        user_ids=user_ids, audience='users')
+    assert result['sent'] == 12 and result['failed'] == 0
+    assert sorted(sent) == sorted(user_ids)
+    assert 1 < peak <= bc.BROADCAST_CONCURRENCY
 
 
 async def test_broadcast_progress_callback(db, monkeypatch):

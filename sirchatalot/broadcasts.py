@@ -56,10 +56,20 @@ SEND_TIMEOUTS = {
     'pool_timeout': 10.0,
 }
 
-# Random pause between consecutive broadcast sends so delivery rolls
-# out smoothly (human-like pacing, avoids Telegram flood limits).
-BROADCAST_JITTER_MIN_SECONDS = 0.6
-BROADCAST_JITTER_MAX_SECONDS = 1.8
+# Small random pause between consecutive GROUP sends so delivery rolls
+# out smoothly (human-like pacing, avoids Telegram flood limits). User
+# recipients are delivered concurrently instead (see
+# BROADCAST_CONCURRENCY): sequential sends to hundreds of users made a
+# broadcast take many minutes — each send's latency plus a 0.6-1.8s
+# jitter stacked up one target at a time.
+BROADCAST_JITTER_MIN_SECONDS = 0.05
+BROADCAST_JITTER_MAX_SECONDS = 0.2
+
+# How many user sends run at once. Telegram allows ~30 messages/sec to
+# distinct chats for bots and 1/sec per chat; five in-flight sends stay
+# well under that (each API call takes a few hundred ms), and the 429
+# RetryAfter path in _send_with_retry absorbs any flood answers.
+BROADCAST_CONCURRENCY = 5
 
 
 async def _broadcast_jitter_sleep() -> None:
@@ -480,13 +490,21 @@ class BroadcastService:
 
         user_results = []
         if recipients:
-            for uid in recipients:
-                if paced:
-                    await _broadcast_jitter_sleep()
-                paced = True
-                item = await deliver(uid, 'user')
-                user_results.append(item)
+            # Users are the bulk targets (hundreds): deliver them
+            # concurrently under a semaphore instead of one-by-one.
+            # Groups above stay sequential so migration dedup (a group
+            # that upgrades mid-broadcast) still resolves correctly.
+            # gather preserves recipient order in the results list.
+            semaphore = asyncio.Semaphore(BROADCAST_CONCURRENCY)
+
+            async def deliver_user(uid):
+                async with semaphore:
+                    item = await deliver(uid, 'user')
                 await _progress(item)
+                return item
+
+            user_results = list(await asyncio.gather(
+                *(deliver_user(uid) for uid in recipients)))
 
         all_results = results + user_results
         sent = sum(1 for r in all_results if r['ok'])

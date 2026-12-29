@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 import random
 import secrets
 import shutil
 import string
+import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -1332,6 +1335,68 @@ class SnapshotEngine:
             await page.wait_for_timeout(150)
 
     async def capture(self, rendered_html: str, template_path: Path,
+                      overlay: dict[str, Any] | None = None) -> bytes:
+        '''Capture one receipt. On low-memory hosts (concurrency 1) the
+        capture runs in a short-lived subprocess (capture_worker) so
+        Chromium/driver memory spikes — and any OOM kill — hit only the
+        subprocess, never the parent bot process; each image starts
+        with a clean slate. Slow, but bounded and reliable.'''
+        if default_capture_concurrency() <= 1 \
+                and os.environ.get('SIRCHATALOT_CAPTURE_SUBPROCESS',
+                                   '1') != '0':
+            async with self._capture_semaphore():
+                return await self._capture_subprocess(
+                    rendered_html, template_path, overlay)
+        return await self._capture_inprocess(
+            rendered_html, template_path, overlay)
+
+    async def _capture_subprocess(self, rendered_html: str,
+                                  template_path: Path,
+                                  overlay: dict[str, Any] | None) -> bytes:
+        workdir = Path(tempfile.mkdtemp(prefix='capture-',
+                                        dir=self._tmpdir))
+        try:
+            html_file = workdir / 'render.html'
+            html_file.write_text(rendered_html, encoding='utf-8')
+            out_file = workdir / 'out.jpg'
+            cmd = [sys.executable, '-m', 'sirchatalot.capture_worker',
+                   '--html-file', str(html_file),
+                   '--template', str(template_path),
+                   '--out', str(out_file)]
+            if overlay and overlay.get('raw'):
+                raw_file = workdir / 'overlay.bin'
+                raw_file.write_bytes(overlay['raw'])
+                meta = {k: overlay.get(k) for k in
+                        ('mode', 'content_type', 'filename', 'size',
+                         'version', 'enabled')
+                        if overlay.get(k) is not None}
+                meta_file = workdir / 'overlay.json'
+                meta_file.write_text(json.dumps(meta), encoding='utf-8')
+                cmd += ['--overlay-raw', str(raw_file),
+                        '--overlay-meta', str(meta_file)]
+            kwargs: dict[str, Any] = {}
+            if os.name == 'nt':
+                kwargs['creationflags'] = getattr(
+                    subprocess, 'CREATE_NO_WINDOW', 0)
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, **kwargs)
+            try:
+                _stdout, stderr = await asyncio.wait_for(
+                    proc.communicate(), timeout=240)
+            except asyncio.TimeoutError:
+                proc.kill()
+                raise RuntimeError('capture subprocess timed out')
+            if proc.returncode != 0:
+                detail = (stderr or b'').decode('utf-8', 'replace')
+                raise RuntimeError(
+                    f'capture subprocess failed ({proc.returncode}): '
+                    f'{detail[-600:]}')
+            return out_file.read_bytes()
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    async def _capture_inprocess(self, rendered_html: str, template_path: Path,
                       overlay: dict[str, Any] | None = None) -> bytes:
         '''Render HTML next to its template (so relative assets resolve) and return JPEG bytes.
 

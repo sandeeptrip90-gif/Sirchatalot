@@ -5639,6 +5639,33 @@ def test_capture_concurrency_adapts_to_ram(monkeypatch):
     assert ps.default_capture_concurrency() == 3   # 8 GB
 
 
+async def test_capture_routes_to_subprocess_on_low_ram(monkeypatch):
+    '''Low-RAM hosts route captures to the isolated subprocess worker;
+    the disable env flag routes back in-process.'''
+    from pathlib import Path
+
+    from sirchatalot.payment_screenshot import SnapshotEngine
+
+    engine = SnapshotEngine()
+
+    async def fake_subprocess(html, template, overlay=None):
+        return b'via-subprocess'
+
+    async def fake_inprocess(html, template, overlay=None):
+        return b'in-process'
+
+    monkeypatch.setattr(engine, '_capture_subprocess', fake_subprocess)
+    monkeypatch.setattr(engine, '_capture_inprocess', fake_inprocess)
+    monkeypatch.setenv('SIRCHATALOT_CAPTURE_CONCURRENCY', '1')
+    monkeypatch.delenv('SIRCHATALOT_CAPTURE_SUBPROCESS', raising=False)
+    out = await engine.capture('<html/>', Path('tpl.html'))
+    assert out == b'via-subprocess'
+    monkeypatch.setenv('SIRCHATALOT_CAPTURE_SUBPROCESS', '0')
+    out = await engine.capture('<html/>', Path('tpl.html'))
+    assert out == b'in-process'
+    await engine.close()
+
+
 async def test_overlay_record_cached_and_invalidated(db):
     '''overlay_record decodes once and serves the cached copy within
     the TTL (batch memory), and save/remove invalidate it.'''

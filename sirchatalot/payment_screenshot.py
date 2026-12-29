@@ -1100,16 +1100,30 @@ def _overlay_public(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Captures run in parallel up to this many pages at once (batch
+# generation was fully sequential before: ~1.6s per receipt, mostly
+# page-load wait that overlaps perfectly across images).
+CAPTURE_CONCURRENCY = 3
+
+
 class SnapshotEngine:
-    '''Headless Chromium capture of rendered receipt HTML as phone screenshots.'''
+    '''Headless Chromium capture of rendered receipt HTML as phone screenshots.
+
+    Each capture gets its own browser context/page (closed afterwards),
+    bounded by a semaphore, so batch generation can overlap captures
+    instead of queueing behind one shared page.'''
 
     def __init__(self):
-        self._lock = asyncio.Lock()
+        self._semaphore = None
+        self._launch_lock = None
         self._playwright = None
         self._browser = None
-        self._context = None
-        self._page = None
         self._tmpdir = Path(tempfile.mkdtemp(prefix='sirchatalot-payment-'))
+
+    def _capture_semaphore(self) -> asyncio.Semaphore:
+        if self._semaphore is None:
+            self._semaphore = asyncio.Semaphore(CAPTURE_CONCURRENCY)
+        return self._semaphore
 
     def _device_options(self, template_path=None) -> dict[str, Any]:
         # Locked-size templates (Navi/PhonePe) always capture at their
@@ -1138,6 +1152,14 @@ class SnapshotEngine:
     async def _ensure_browser(self) -> None:
         if self._browser is not None:
             return
+        if self._launch_lock is None:
+            self._launch_lock = asyncio.Lock()
+        async with self._launch_lock:
+            if self._browser is not None:
+                return
+            await self._launch_browser()
+
+    async def _launch_browser(self) -> None:
         try:
             from playwright.async_api import async_playwright
         except ImportError as exc:
@@ -1164,35 +1186,34 @@ class SnapshotEngine:
                 'Could not launch Chromium for payment screenshots. Run: '
                 'python -m playwright install chromium') from exc
 
-    async def _new_mobile_context(self, template_path=None) -> None:
-        if self._context is not None:
-            await self._context.close()
-            self._context = self._page = None
+    async def _new_mobile_context(self, template_path=None):
+        '''Fresh context+page for ONE capture (caller closes both).'''
         opts = self._device_options(template_path)
         viewport = opts.get('viewport') or MOBILE_SCREENSHOT_VIEWPORT
-        self._context = await self._browser.new_context(
+        context = await self._browser.new_context(
             viewport=viewport,
             device_scale_factor=opts.get('device_scale_factor', 2),
             is_mobile=opts.get('is_mobile', True),
             has_touch=opts.get('has_touch', True),
             user_agent=opts.get('user_agent'),
         )
-        self._page = await self._context.new_page()
+        page = await context.new_page()
+        return context, page
 
-    async def _inject_receipt_stamp(self, src: str | None) -> None:
-        if not self._page or not src:
+    async def _inject_receipt_stamp(self, page, src: str | None) -> None:
+        if page is None or not src:
             return
         rot = random.uniform(-22, 22)
         # Stamp at 2x size, scaled to THIS phone's screen width so every
         # template/device gets the same proportional stamp (the receipt
         # capture size itself is unchanged).
         try:
-            viewport = self._page.viewport_size or {}
+            viewport = page.viewport_size or {}
         except Exception:
             viewport = {}
         size = stamp_size_for_viewport(int(viewport.get('width') or 0))
         jitter_x, jitter_y = random.randint(-6, 6), random.randint(-4, 4)
-        await self._page.evaluate(
+        await page.evaluate(
             '''(opts) => {
               const { src, rot, size, jitterX, jitterY } = opts;
               // Anchor to the whole UPI transaction line (label + number)
@@ -1243,34 +1264,37 @@ class SnapshotEngine:
              'jitterX': jitter_x, 'jitterY': jitter_y},
         )
         try:
-            await self._page.wait_for_function(
+            await page.wait_for_function(
                 "() => { const img = document.querySelector('#receipt-stamp-overlay img');"
                 ' return img && img.complete && img.naturalWidth > 0; }',
                 timeout=3000,
             )
         except Exception:
-            await self._page.wait_for_timeout(150)
+            await page.wait_for_timeout(150)
 
     async def capture(self, rendered_html: str, template_path: Path,
                       overlay: dict[str, Any] | None = None) -> bytes:
-        '''Render HTML next to its template (so relative assets resolve) and return JPEG bytes.'''
-        async with self._lock:
+        '''Render HTML next to its template (so relative assets resolve) and return JPEG bytes.
+
+        Speed notes (profiled): the old `networkidle` wait cost a flat
+        ~0.5s per receipt on top of load (the fonts/images wait below
+        already covers readiness), the PNG screenshot+decode+re-encode
+        round-trip cost ~0.3s, and one shared page serialized every
+        capture. Now: no networkidle, direct JPEG screenshot (PIL only
+        when the device frame exceeds the 1080x1920 cap), and up to
+        CAPTURE_CONCURRENCY captures in parallel on separate pages.'''
+        async with self._capture_semaphore():
             await self._ensure_browser()
-            await self._new_mobile_context(template_path)
+            context, page = await self._new_mobile_context(template_path)
             temp_html = template_path.parent / f'._render_{uuid.uuid4().hex}.html'
-            png_path = self._tmpdir / f'{uuid.uuid4().hex}.png'
             try:
                 temp_html.write_text(rendered_html, encoding='utf-8')
-                await self._page.goto(temp_html.resolve().as_uri(), wait_until='load')
-                try:
-                    await self._page.wait_for_load_state('networkidle', timeout=5000)
-                except Exception:
-                    await self._page.wait_for_timeout(250)
+                await page.goto(temp_html.resolve().as_uri(), wait_until='load')
                 # Wait until every image is decoded and web fonts are ready so
                 # the snapshot is taken only once the receipt is fully loaded
                 # (no half-painted logo/coin/seal).
                 try:
-                    await self._page.evaluate(
+                    await page.evaluate(
                         '''async () => {
                           if (document.fonts && document.fonts.ready) {
                             await document.fonts.ready;
@@ -1290,7 +1314,7 @@ class SnapshotEngine:
                         timeout=6000,
                     )
                 except Exception:
-                    await self._page.wait_for_timeout(150)
+                    await page.wait_for_timeout(150)
                 overlay_src = None
                 if overlay and overlay.get('raw'):
                     if overlay.get('mode') == 'default' \
@@ -1300,31 +1324,39 @@ class SnapshotEngine:
                         encoded = base64.b64encode(overlay['raw']).decode('ascii')
                         overlay_src = (
                             f"data:{overlay.get('content_type') or 'image/png'};base64,{encoded}")
-                await self._inject_receipt_stamp(overlay_src)
-                await self._page.screenshot(path=str(png_path), full_page=False, type='png')
-                with Image.open(png_path) as img:
+                await self._inject_receipt_stamp(page, overlay_src)
+                data = await page.screenshot(
+                    full_page=False, type='jpeg', quality=85)
+                with Image.open(BytesIO(data)) as img:
+                    if img.width <= 1080 and img.height <= 1920:
+                        return data
                     if img.mode in ('RGBA', 'P'):
                         img = img.convert('RGB')
                     img.thumbnail((1080, 1920), Image.Resampling.LANCZOS)
                     buffer = BytesIO()
-                    img.save(buffer, 'JPEG', quality=85, optimize=True, progressive=True)
+                    img.save(buffer, 'JPEG', quality=85, progressive=True)
                     return buffer.getvalue()
             finally:
                 temp_html.unlink(missing_ok=True)
-                png_path.unlink(missing_ok=True)
+                try:
+                    await page.close()
+                except Exception:
+                    pass
+                try:
+                    await context.close()
+                except Exception:
+                    pass
 
     async def close(self) -> None:
         try:
-            if self._page is not None:
-                await self._page.close()
-            if self._context is not None:
-                await self._context.close()
             if self._browser is not None:
                 await self._browser.close()
         finally:
             if self._playwright is not None:
                 await self._playwright.stop()
-            self._page = self._context = self._browser = self._playwright = None
+            self._browser = self._playwright = None
+            self._semaphore = None
+            self._launch_lock = None
             shutil.rmtree(self._tmpdir, ignore_errors=True)
 
 
@@ -1499,30 +1531,38 @@ class PaymentScreenshotService:
             except (TypeError, ValueError):
                 limit = 0
         wanted = str(template_id or '').strip()
+        # Batch captures run in parallel (capture-level semaphore caps
+        # concurrent pages); results keep template order regardless.
         if wanted and wanted.casefold() not in ('all', 'random'):
             meta = resolve_template(wanted)
             count = limit if limit and limit > 0 else 1
+            outcomes = await asyncio.gather(
+                *(self.generate(meta['id'], config=cfg)
+                  for _ in range(count)),
+                return_exceptions=True)
             results = []
-            for _ in range(count):
-                try:
-                    results.append(await self.generate(meta['id'],
-                                                       config=cfg))
-                except Exception as exc:
+            for outcome in outcomes:
+                if isinstance(outcome, Exception):
                     if on_error is not None:
-                        on_error(meta, exc)
+                        on_error(meta, outcome)
                     else:
-                        raise
+                        raise outcome
+                else:
+                    results.append(outcome)
             return results
         order = batch_template_order(self.templates(), limit)
+        outcomes = await asyncio.gather(
+            *(self.generate(meta['id'], config=cfg) for meta in order),
+            return_exceptions=True)
         results = []
-        for meta in order:
-            try:
-                results.append(await self.generate(meta['id'], config=cfg))
-            except Exception as exc:
+        for meta, outcome in zip(order, outcomes):
+            if isinstance(outcome, Exception):
                 logger.warning('Could not generate payment screenshot %s (%s)',
-                               meta.get('id'), type(exc).__name__)
+                               meta.get('id'), type(outcome).__name__)
                 if on_error is not None:
-                    on_error(meta, exc)
+                    on_error(meta, outcome)
+            else:
+                results.append(outcome)
         return results
 
     async def close(self) -> None:

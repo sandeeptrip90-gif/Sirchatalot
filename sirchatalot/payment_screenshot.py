@@ -1152,7 +1152,8 @@ class SnapshotEngine:
     # failure) to bound any slow renderer leak.
     BROWSER_RECYCLE_AFTER_CAPTURES = 25
 
-    def __init__(self):
+    def __init__(self, db=None):
+        self.db = db
         self._semaphore = None
         self._launch_lock = None
         self._playwright = None
@@ -1353,6 +1354,29 @@ class SnapshotEngine:
     async def _capture_subprocess(self, rendered_html: str,
                                   template_path: Path,
                                   overlay: dict[str, Any] | None) -> bytes:
+        # Diagnostic: persist RSS trend to Mongo meta so it survives an
+        # OOM restart (in-memory logs do not). Key: debug_capture_rss.
+        async def _record_rss(tag: str, extra: str = '') -> None:
+            if self.db is None:
+                return
+            try:
+                import time as _time
+                rss = -1
+                for line in Path('/proc/self/status').read_text(
+                        encoding='utf-8').splitlines():
+                    if line.startswith('VmRSS:'):
+                        rss = int(line.split()[1]) // 1024
+                raw = await self.db.get_meta('debug_capture_rss')
+                records = json.loads(raw) if raw else []
+                records.append({'ts': _time.time(), 'tag': tag,
+                                'parent_rss_mb': rss, 'extra': extra})
+                await self.db.set_meta(
+                    'debug_capture_rss',
+                    json.dumps(records[-30:]))
+            except Exception:
+                pass
+
+        await _record_rss('spawn')
         workdir = Path(tempfile.mkdtemp(prefix='capture-',
                                         dir=self._tmpdir))
         try:
@@ -1405,9 +1429,13 @@ class SnapshotEngine:
                 raise RuntimeError('capture subprocess timed out')
             if proc.returncode != 0:
                 detail = (stderr or b'').decode('utf-8', 'replace')
+                await _record_rss('failed',
+                                  f'rc={proc.returncode} {detail[-200:]}')
                 raise RuntimeError(
                     f'capture subprocess failed ({proc.returncode}): '
                     f'{detail[-600:]}')
+            await _record_rss(
+                'done', (stderr or b'').decode('utf-8', 'replace').strip())
             return out_file.read_bytes()
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -1555,7 +1583,7 @@ class PaymentScreenshotService:
 
     def _snapshot(self) -> SnapshotEngine:
         if self._engine is None:
-            self._engine = SnapshotEngine()
+            self._engine = SnapshotEngine(db=self.db)
         return self._engine
 
     async def get_config(self) -> dict[str, Any]:

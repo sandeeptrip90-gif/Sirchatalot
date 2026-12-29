@@ -5639,6 +5639,20 @@ def test_capture_concurrency_adapts_to_ram(monkeypatch):
     assert ps.default_capture_concurrency() == 3   # 8 GB
 
 
+def test_capture_concurrency_uses_cgroup_limit(monkeypatch):
+    '''sysconf reports HOST ram inside containers; the cgroup limit
+    (Render free = 512MB) must win so low-RAM protections engage.'''
+    import sirchatalot.payment_screenshot as ps
+
+    monkeypatch.delenv('SIRCHATALOT_CAPTURE_CONCURRENCY', raising=False)
+    monkeypatch.setattr(ps, '_cgroup_memory_limit_bytes',
+                        lambda: 512 * 1024 * 1024)
+    assert ps.default_capture_concurrency() == 1
+    monkeypatch.setattr(ps, '_cgroup_memory_limit_bytes',
+                        lambda: 8 * 1024 ** 3)
+    assert ps.default_capture_concurrency() == 3
+
+
 async def test_capture_routes_to_subprocess_on_low_ram(monkeypatch):
     '''Low-RAM hosts route captures to the isolated subprocess worker;
     the disable env flag routes back in-process.'''

@@ -1110,6 +1110,24 @@ def _overlay_public(state: dict[str, Any]) -> dict[str, Any]:
 CAPTURE_CONCURRENCY = 3
 
 
+def _cgroup_memory_limit_bytes() -> int | None:
+    '''Container memory limit from cgroup v2/v1 files (None if absent).'''
+    for candidate in ('/sys/fs/cgroup/memory.max',
+                      '/sys/fs/cgroup/memory/memory.limit_in_bytes'):
+        try:
+            raw = Path(candidate).read_text(encoding='utf-8').strip()
+        except Exception:
+            continue
+        if raw and raw != 'max':
+            try:
+                value = int(raw)
+            except ValueError:
+                continue
+            if 0 < value < (1 << 62):
+                return value
+    return None
+
+
 def default_capture_concurrency() -> int:
     '''Parallel capture pages, adapted to available RAM.
 
@@ -1124,11 +1142,16 @@ def default_capture_concurrency() -> int:
             return max(1, min(6, int(raw)))
         except (TypeError, ValueError):
             pass
-    try:
-        total_bytes = (os.sysconf('SC_PAGE_SIZE')
-                       * os.sysconf('SC_PHYS_PAGES'))
-    except (ValueError, OSError, AttributeError):
-        return CAPTURE_CONCURRENCY
+    # Prefer the cgroup memory limit: sysconf reports the HOST's RAM
+    # inside containers (e.g. Render free reports the host, not the
+    # 512MB cgroup cap), which silently disabled the low-RAM path.
+    total_bytes = _cgroup_memory_limit_bytes()
+    if not total_bytes:
+        try:
+            total_bytes = (os.sysconf('SC_PAGE_SIZE')
+                           * os.sysconf('SC_PHYS_PAGES'))
+        except (ValueError, OSError, AttributeError):
+            return CAPTURE_CONCURRENCY
     gib = total_bytes / (1024 ** 3)
     if gib < 1.5:
         return 1
@@ -1362,10 +1385,13 @@ class SnapshotEngine:
             try:
                 import time as _time
                 rss = -1
-                for line in Path('/proc/self/status').read_text(
-                        encoding='utf-8').splitlines():
-                    if line.startswith('VmRSS:'):
-                        rss = int(line.split()[1]) // 1024
+                try:
+                    for line in Path('/proc/self/status').read_text(
+                            encoding='utf-8').splitlines():
+                        if line.startswith('VmRSS:'):
+                            rss = int(line.split()[1]) // 1024
+                except Exception:
+                    pass
                 raw = await self.db.get_meta('debug_capture_rss')
                 records = json.loads(raw) if raw else []
                 records.append({'ts': _time.time(), 'tag': tag,

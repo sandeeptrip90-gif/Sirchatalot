@@ -1378,12 +1378,28 @@ class SnapshotEngine:
             if os.name == 'nt':
                 kwargs['creationflags'] = getattr(
                     subprocess, 'CREATE_NO_WINDOW', 0)
+            def _parent_rss_mb() -> int:
+                try:
+                    for line in Path('/proc/self/status').read_text(
+                            encoding='utf-8').splitlines():
+                        if line.startswith('VmRSS:'):
+                            return int(line.split()[1]) // 1024
+                except Exception:
+                    pass
+                return -1
+
+            logger.info('capture subprocess spawn: parent RSS %s MB',
+                        _parent_rss_mb())
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, **kwargs)
             try:
                 _stdout, stderr = await asyncio.wait_for(
                     proc.communicate(), timeout=240)
+                logger.info(
+                    'capture subprocess done (rc=%s): parent RSS %s MB; %s',
+                    proc.returncode, _parent_rss_mb(),
+                    (stderr or b'').decode('utf-8', 'replace').strip()[-200:])
             except asyncio.TimeoutError:
                 proc.kill()
                 raise RuntimeError('capture subprocess timed out')

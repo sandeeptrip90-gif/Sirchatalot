@@ -41,6 +41,12 @@ async def _run(args) -> int:
     finally:
         await engine.close()
     Path(args.out).write_bytes(data)
+    try:
+        import resource
+        peak_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        print(f'worker peak RSS MB: {peak_kb // 1024}', file=sys.stderr)
+    except Exception:
+        pass
     return 0
 
 

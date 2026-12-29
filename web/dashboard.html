@@ -5243,19 +5243,7 @@ async function renderPayment(){
     </div>
 
     <div class="divider"></div>
-    <div class="comp-title">Details</div>
-    <div class="f2">
-      <div class="field"><label>Receiver mode</label><select id="payReceiverMode">${opt('random',cfg.receiver_mode)}${opt('custom',cfg.receiver_mode)}</select></div>
-      <div class="field"><label>Receiver name</label><input id="payReceiverName" value="${esc(cfg.custom_receiver_name||'')}" placeholder="Custom receiver name"></div>
-    </div>
-    <div class="f2">
-      <div class="field"><label>Receiver UPI mode</label><select id="payReceiverUpiMode">${opt('random',cfg.receiver_upi_mode)}${opt('custom',cfg.receiver_upi_mode)}</select></div>
-      <div class="field"><label>Receiver UPI</label><input id="payReceiverUpi" value="${esc(cfg.custom_receiver_upi||'')}" placeholder="name@bank"></div>
-    </div>
-    <div class="f2">
-      <div class="field"><label>Payer mode</label><select id="payPayerMode">${opt('random',cfg.payer_mode)}${opt('custom',cfg.payer_mode)}</select></div>
-      <div class="field"><label>Payer name</label><input id="payPayerName" value="${esc(cfg.custom_payer_name||'')}" placeholder="Custom payer name"></div>
-    </div>
+    <div class="comp-title">Amount</div>
     <div class="f2">
       <div class="field"><label>Fixed amount (₹, blank = range)</label><input id="payFixedAmount" type="number" min="1" value="${fixedVal}" placeholder="e.g. 1050"></div>
       <div class="field"><label>Rounding</label><select id="payRounding">${opt('thousands',cfg.amount_rounding)}${opt('hundreds',cfg.amount_rounding)}</select></div>
@@ -5265,22 +5253,47 @@ async function renderPayment(){
       <div class="field"><label>Max amount (₹)</label><input id="payAmountMax" type="number" min="1" value="${esc(cfg.amount_max)}"></div>
     </div>
     <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">${(d.presets||[]).map(x=>`<button class="btn sm ghost" data-act="pay-preset" data-min="${x.min}" data-max="${x.max}">${esc(x.label)}</button>`).join('')}</div>
-    <div class="f2">
-      <div class="field"><label>UTR mode</label><select id="payUtrMode">${opt('random',cfg.utr_mode)}${opt('custom',cfg.utr_mode)}</select></div>
-      <div class="field"><label>Custom UTR (12 digits)</label><input id="payCustomUtr" maxlength="12" value="${esc(cfg.custom_utr||'')}" placeholder="12-digit UTR"></div>
+    <div class="f2" style="align-items:end">
+      <div class="hint" id="payDetailsSummary">Receiver: ${cfg.receiver_mode==='custom'?esc(cfg.custom_receiver_name||'Custom receiver'):'Random'} · Payer: ${cfg.payer_mode==='custom'?esc(cfg.custom_payer_name||'Custom payer'):'Random'} · UTR: ${cfg.utr_mode==='custom'?'Custom':'Random'} · Realism ${esc(cfg.data_realism_level||3)}</div>
+      <button class="btn sm soft" data-act="pay-details-open">${icon('i-settings')}Details &amp; settings</button>
     </div>
-    <div class="f2">
-      <div class="field"><label>Date/time mode</label><select id="payDatetimeMode">${opt('random',cfg.datetime_mode)}${opt('custom',cfg.datetime_mode)}</select></div>
-      <div class="field"><label>Custom date/time</label><input id="payCustomDatetime" value="${dtVal}" placeholder="YYYY-MM-DD HH:MM"></div>
+    <div id="payDetailsOverlay" style="display:none;position:fixed;inset:0;z-index:120;background:rgba(2,5,12,.72);backdrop-filter:blur(6px);align-items:flex-start;justify-content:center;padding:16px;overflow-y:auto" data-act="pay-details-backdrop">
+      <div class="card" style="width:min(720px,100%);margin-top:24px">
+        <div class="card-h"><div class="ci" style="background:rgba(251,191,36,.12);color:#fcd34d;border-color:rgba(251,191,36,.18)">${icon('i-settings')}</div><div><h2>Details &amp; settings</h2><p>Receiver, payer, UTR, date/time aur delivery options</p></div><div class="right"><button class="icon-btn" data-act="pay-details-close" title="Close">${icon('i-x')}</button></div></div>
+        <div class="f2">
+          <div class="field"><label>Receiver mode</label><select id="payReceiverMode">${opt('random',cfg.receiver_mode)}${opt('custom',cfg.receiver_mode)}</select></div>
+          <div class="field"><label>Receiver name</label><input id="payReceiverName" value="${esc(cfg.custom_receiver_name||'')}" placeholder="Custom receiver name"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Receiver UPI mode</label><select id="payReceiverUpiMode">${opt('random',cfg.receiver_upi_mode)}${opt('custom',cfg.receiver_upi_mode)}</select></div>
+          <div class="field"><label>Receiver UPI</label><input id="payReceiverUpi" value="${esc(cfg.custom_receiver_upi||'')}" placeholder="name@bank"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Payer mode</label><select id="payPayerMode">${opt('random',cfg.payer_mode)}${opt('custom',cfg.payer_mode)}</select></div>
+          <div class="field"><label>Payer name</label><input id="payPayerName" value="${esc(cfg.custom_payer_name||'')}" placeholder="Custom payer name"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>UTR mode</label><select id="payUtrMode">${opt('random',cfg.utr_mode)}${opt('custom',cfg.utr_mode)}</select></div>
+          <div class="field"><label>Custom UTR (12 digits)</label><input id="payCustomUtr" maxlength="12" value="${esc(cfg.custom_utr||'')}" placeholder="12-digit UTR"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Date/time mode</label><select id="payDatetimeMode">${opt('random',cfg.datetime_mode)}${opt('custom',cfg.datetime_mode)}</select></div>
+          <div class="field"><label>Custom date/time</label><input id="payCustomDatetime" value="${dtVal}" placeholder="YYYY-MM-DD HH:MM"></div>
+        </div>
+        <div class="f2">
+          <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
+          <div class="field"><label>Delay between receipts (s)</label><input id="payDelay" type="number" min="0" max="3600" value="${esc(cfg.delay_between_receipts)}"></div>
+          <div class="field"><label>Images per batch (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"></div>
+          <div class="field"><label>Realism level</label><select id="payRealism">${[1,2,3,4,5].map(n=>opt(n,cfg.data_realism_level)).join('')}</select></div>
+        </div>
+        <div class="field"><label>Target chat ID (continuous mode)</label><input id="payTargetChat" value="${esc(cfg.target_chat_id||'')}" placeholder="${esc(d.default_target||'Admin chat ID')}"></div>
+        <div class="row" style="margin-top:10px;gap:8px;justify-content:flex-end">
+          <button class="btn sm ghost" data-act="pay-details-close">Close</button>
+          <button class="btn sm soft" data-act="pay-random">${icon('i-refresh')}Randomize fields</button>
+          <button class="btn primary sm" data-act="pay-save">${icon('i-check')}Save configuration</button>
+        </div>
+      </div>
     </div>
-    <div class="f2">
-      <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
-      <div class="field"><label>Delay between receipts (s)</label><input id="payDelay" type="number" min="0" max="3600" value="${esc(cfg.delay_between_receipts)}"></div>
-      <div class="field"><label>Images per batch (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"></div>
-      <div class="field"><label>Realism level</label><select id="payRealism">${[1,2,3,4,5].map(n=>opt(n,cfg.data_realism_level)).join('')}</select></div>
-    </div>
-    <div class="field"><label>Target chat ID (continuous mode)</label><input id="payTargetChat" value="${esc(cfg.target_chat_id||'')}" placeholder="${esc(d.default_target||'Admin chat ID')}"></div>
-    <div class="row" style="margin-top:4px"><button class="btn primary" data-act="pay-save">${icon('i-check')}Save configuration</button><button class="btn sm soft" data-act="pay-random">${icon('i-refresh')}Randomize fields</button></div>
 
     <div class="divider"></div>
     <div class="comp-title">Stamp (overlay)</div>
@@ -5683,6 +5696,15 @@ function payDispatchFields(){
   const auto=$('#payCaptionAuto')?.checked||false;
   const aiPrompt=auto?(($('#payCaptionPrompt')?.value||'').trim()||'Payment received — short friendly caption for a payment receipt screenshot'):'';
   return {rec,caption,auto,aiPrompt,notify:($('#paySchNotify')?.checked)!==false};
+}
+function openPayDetails(){
+  const ov=$('#payDetailsOverlay');if(!ov)return;
+  ov.style.display='flex';
+  ov.querySelector('select,input')?.focus();
+}
+function closePayDetails(){
+  const ov=$('#payDetailsOverlay');
+  if(ov)ov.style.display='none';
 }
 function payConfirmSummary(mode){
   const target=paySourceTarget();
@@ -6212,6 +6234,9 @@ async function handleAction(act,el){
     case 'pay-broadcast':return payBroadcastNow(el);
     case 'pay-schedule':return payAddSchedule(el);
     case 'pay-interval':return payAddInterval(el);
+    case 'pay-details-open':return openPayDetails();
+    case 'pay-details-close':return closePayDetails();
+    case 'pay-details-backdrop':if(e.target===el)return closePayDetails();return;
     case 'pay-confirm-open':return openPayConfirm(el.dataset.mode||'batch',el);
     case 'pay-confirm-ok':return payConfirmOk(el);
     case 'pay-confirm-cancel':return closePayConfirm();
@@ -6441,6 +6466,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&state.userToolsOpen){state.userToolsOpen=false;syncUserToolsPop();return;}
   if(e.key==='Escape'&&e.target.closest&&e.target.closest('input,textarea,select'))return;
   if(e.key==='Escape'&&document.querySelector('#bcOverlay.on')){closeBroadcast();return;}
+  if(e.key==='Escape'&&document.querySelector('#payDetailsOverlay')?.style.display==='flex'){closePayDetails();return;}
   if(e.key==='Escape'&&document.querySelector('#payConfirmOverlay')?.style.display==='flex'){closePayConfirm();return;}
   if(e.key==='Escape'&&document.querySelector('#imgGalleryOverlay.on')){closeImageGallery();return;}
   if(e.key==='Escape'&&document.querySelector('#userPanel.on')){closeUserPanel();return;}

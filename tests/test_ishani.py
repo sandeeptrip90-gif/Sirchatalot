@@ -5706,6 +5706,13 @@ def test_payment_single_section_and_confirm_overlay_markers():
     assert 'payConfirmSummary' in html
     assert 'data-act="pay-confirm-open"' in html
     assert 'Confirm payment broadcast' in html
+    # Details live in an overlay now; main section keeps Amount only.
+    assert 'id="payDetailsOverlay"' in html
+    assert 'data-act="pay-details-open"' in html
+    assert 'openPayDetails' in html
+    assert html.count('id="payReceiverMode"') == 1
+    assert html.count('id="payAmountMin"') == 1
+    assert '<div class="comp-title">Details</div>' not in html
 
 
 def test_dashboard_efficiency_markers_present():

@@ -1189,13 +1189,17 @@ class SnapshotEngine:
             await self._launch_browser()
 
     async def _launch_browser(self) -> None:
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError as exc:
-            raise RuntimeError(
-                'Playwright is not installed. Run: pip install playwright && '
-                'python -m playwright install chromium') from exc
-        self._playwright = await async_playwright().start()
+        # Playwright driver is started once and reused across browser
+        # recycles (low-RAM hosts close the browser after each capture
+        # to release Chromium memory, then relaunch here).
+        if self._playwright is None:
+            try:
+                from playwright.async_api import async_playwright
+            except ImportError as exc:
+                raise RuntimeError(
+                    'Playwright is not installed. Run: pip install playwright && '
+                    'python -m playwright install chromium') from exc
+            self._playwright = await async_playwright().start()
         try:
             self._browser = await self._playwright.chromium.launch(
                 headless=True,
@@ -1382,6 +1386,19 @@ class SnapshotEngine:
                     await context.close()
                 except Exception:
                     pass
+                # Low-RAM hosts (concurrency=1, e.g. Render free 512MB):
+                # Chromium's RSS grows across captures and eventually
+                # OOM-kills the whole instance mid-batch. Recycle the
+                # browser after every capture there (slower launch, but
+                # bounded memory and proper images); bigger hosts keep
+                # the browser warm and capture in parallel.
+                if default_capture_concurrency() <= 1 \
+                        and self._browser is not None:
+                    try:
+                        await self._browser.close()
+                    except Exception:
+                        pass
+                    self._browser = None
 
     async def close(self) -> None:
         try:

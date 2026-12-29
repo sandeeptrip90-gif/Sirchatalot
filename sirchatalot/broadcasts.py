@@ -221,13 +221,44 @@ class BroadcastService:
             return fresh
         return media
 
+    async def _eligible_user_ids(self, candidate_ids) -> list[str]:
+        '''Filter arbitrary candidate ids to REAL DM-able users: they have
+        a private chat history, a private_seen_at stamp (seen in a
+        private chat), or a private welcome stamp — and they have not
+        blocked the bot. Group-only members and never-started users can
+        never receive a bot-initiated DM (Telegram forbids it), so
+        broadcasting to them only produces Forbidden failures.'''
+        ids = set()
+        for value in candidate_ids or []:
+            try:
+                ivalue = int(value)
+            except (TypeError, ValueError):
+                continue
+            if ivalue > 0:
+                ids.add(ivalue)
+        if not ids:
+            return []
+        eligible = set()
+        blocked = set()
+        async for doc in self.db.collection('users').find(
+                {'_id': {'$in': sorted(ids)}},
+                {'_id': 1, 'private_seen_at': 1, 'private_welcome_at': 1,
+                 'bot_blocked_at': 1}):
+            if doc.get('bot_blocked_at'):
+                blocked.add(int(doc['_id']))
+                continue
+            if doc.get('private_seen_at') or doc.get('private_welcome_at'):
+                eligible.add(int(doc['_id']))
+        # Private histories also count, unless the profile says blocked.
+        async for doc in self.db.collection('chat_history').find(
+                {'_id': {'$in': sorted(ids)}}, {'_id': 1}):
+            eligible.add(int(doc['_id']))
+        return [str(value) for value in sorted(eligible - blocked)]
+
     async def _all_user_ids(self) -> list[str]:
         '''Everyone who ever started or chatted with the bot (any source),
-        restricted to users the bot can actually DM: those with a private
-        chat history, a private_seen_at stamp (seen in a private chat),
-        or a private welcome stamp. Group-only members can never receive
-        a DM (Telegram forbids bot-initiated chats), so broadcasting to
-        them only produces failures.'''
+        restricted to users the bot can actually DM (see
+        _eligible_user_ids).'''
         ids = set()
         for coll in ('users', 'chat_history', 'stats'):
             async for doc in self.db.collection(coll).find({}, {'_id': 1}):
@@ -237,18 +268,20 @@ class BroadcastService:
                     continue
                 if value > 0:
                     ids.add(value)
-        if not ids:
-            return []
-        eligible = set()
-        async for doc in self.db.collection('users').find(
-                {'_id': {'$in': sorted(ids)}},
-                {'_id': 1, 'private_seen_at': 1, 'private_welcome_at': 1}):
-            if doc.get('private_seen_at') or doc.get('private_welcome_at'):
-                eligible.add(int(doc['_id']))
-        async for doc in self.db.collection('chat_history').find(
-                {'_id': {'$in': sorted(ids)}}, {'_id': 1}):
-            eligible.add(int(doc['_id']))
-        return [str(value) for value in sorted(ids & eligible)]
+        return await self._eligible_user_ids(sorted(ids))
+
+    async def _mark_user_blocked(self, user_id) -> None:
+        '''Record a Forbidden delivery: this user blocked the bot (or
+        never had a DM channel), so future broadcasts skip them instead
+        of failing again every time. Best-effort.'''
+        try:
+            await self.db.collection('users').update_one(
+                {'_id': int(user_id)},
+                {'$set': {'bot_blocked_at': datetime.now(timezone.utc)}},
+                upsert=True)
+        except Exception:
+            logger.debug('Could not mark user %s blocked', user_id,
+                         exc_info=True)
 
     @staticmethod
     def _fresh_photo(data) -> BytesIO:
@@ -425,13 +458,20 @@ class BroadcastService:
         # known before sending starts (progress reporting), and so an
         # unauthorized user broadcast fails before anything is sent.
         recipients = []
+        skipped_users = 0
         if audience != 'groups' and (user_ids or all_users):
             if role != ROLE_MASTER and not allow_user_targets:
                 return {'ok': False,
                         'error': 'User broadcasts are Master Owner only.'}
-            recipients = [str(x) for x in (user_ids or []) if str(x).strip()]
-            if all_users and not recipients:
-                recipients = await self._all_user_ids()
+            candidates = [str(x) for x in (user_ids or []) if str(x).strip()]
+            if all_users and not candidates:
+                candidates = await self._all_user_ids()
+            # Real data only: never-started / group-only / blocked users
+            # are dropped up front (counted as skipped) instead of
+            # failing delivery one by one with Forbidden errors.
+            recipients = await self._eligible_user_ids(candidates) \
+                if candidates else []
+            skipped_users = len(candidates) - len(recipients)
         total_targets = len(targets) + len(recipients)
         progress_state = {'done': 0, 'sent': 0, 'failed': 0}
         # Telegram file_id reuse: the first successful upload's file_id
@@ -527,6 +567,9 @@ class BroadcastService:
                 except Exception as exc:
                     item['ok'] = False
                     item['error'] = type(exc).__name__
+                    if label == 'user' \
+                            and type(exc).__name__ == 'Forbidden':
+                        await self._mark_user_blocked(current)
                     return item
 
         results = []
@@ -578,14 +621,24 @@ class BroadcastService:
             'delete_after_seconds': float(delete_after_seconds or 0),
             'sent': sent,
             'failed': failed,
+            'skipped': skipped_users,
             'results': all_results,
         })
+        if all_results:
+            empty_error = ''
+        elif skipped_users:
+            empty_error = (f'No eligible recipients — {skipped_users} '
+                           'user(s) skipped (bot start nahi kiya ya '
+                           'blocked hai).')
+        else:
+            empty_error = 'No recipients were selected.'
         return {
             'ok': bool(all_results) and failed == 0,
             'sent': sent,
             'failed': failed,
+            'skipped': skipped_users,
             'results': all_results,
-            'error': '' if all_results else 'No recipients were selected.',
+            'error': empty_error,
         }
 
 

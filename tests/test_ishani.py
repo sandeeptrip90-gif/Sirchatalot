@@ -1757,6 +1757,10 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
                for h in history)
 
     # Broadcast now also supports user multiselect (DMs) for Master.
+    # (Recipients must be real started users now — never-started ids
+    # are skipped up front instead of failing delivery.)
+    await db.set_user_identity(777, 'DM User', 'dmuser', private=True)
+    await db.set_user_identity(778, 'DM Two', 'dmtwo', private=True)
     dm = await (await api.post('/api/broadcasts', json={
         'actor_id': 999, 'payment_screenshot': True,
         'payment_template': '', 'text': 'DM receipt caption',
@@ -1782,8 +1786,8 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
         'payment_template': '', 'text': 'All users DM',
         'group_ids': [], 'user_ids': [], 'all_users': True,
         'audience': 'users'})).json()
-    assert everyone['ok'] is True and everyone['sent'] == 1
-    assert photos[3]['chat_id'] == 889
+    assert everyone['ok'] is True and everyone['sent'] == 3
+    assert {p['chat_id'] for p in photos[3:]} == {777, 778, 889}
 
     # Broadcast batch now sends every template in one run (albums, with an
     # individual-photo fallback); unknown templates still fail cleanly.
@@ -5578,6 +5582,8 @@ async def test_broadcast_reuses_telegram_file_id(db):
                 message_id=1,
                 photo=(SimpleNamespace(file_id='FID-BC'),))
 
+    await db.set_user_identity(777001, 'One', 'one', private=True)
+    await db.set_user_identity(777002, 'Two', 'two', private=True)
     svc = bc.BroadcastService(db, groups, center, FakeBot())
     media = BytesIO(b'jpeg-bytes')
     media.name = 'p.jpg'
@@ -5623,6 +5629,83 @@ async def test_broadcast_album_reuses_file_ids(db):
     assert result['sent'] == 2 and result['failed'] == 0
     assert not isinstance(sent[0][1][0], str)
     assert sent[1][1] == ['FID-A0', 'FID-A1']
+
+
+async def test_broadcast_skips_never_started_and_marks_blocked(db):
+    '''Real-data broadcasts: never-started (group-only) and blocked
+    users are skipped up front with a skipped count, and a Forbidden
+    delivery marks the user blocked so later broadcasts skip them.'''
+    from telegram.error import Forbidden
+
+    import sirchatalot.broadcasts as bc
+
+    center, persona, groups, cfg = make_center(db)
+    await db.set_user_identity(777001, 'Started', 'started', private=True)
+    await db.set_user_identity(777002, 'GroupOnly', 'grouponly')
+    await db.set_user_identity(777003, 'Blocked', 'blocked', private=True)
+    await db.collection('users').update_one(
+        {'_id': 777003}, {'$set': {'bot_blocked_at': '2026-12-27'}})
+    await db.save_history(777004, [{'role': 'user', 'content': 'hi'}])
+    sent = []
+
+    class FakeBot:
+        async def send_message(self, chat_id=None, text=None, **kwargs):
+            sent.append(chat_id)
+            from types import SimpleNamespace
+            return SimpleNamespace(message_id=1)
+
+    svc = bc.BroadcastService(db, groups, center, FakeBot())
+    result = await svc.send(
+        actor_id=999, kind='text', text='hi', audience='users',
+        user_ids=[777001, 777002, 777003, 777004])
+    assert result['sent'] == 2 and result['failed'] == 0
+    assert result['skipped'] == 2
+    assert sent == [777001, 777004]
+
+    class BlockBot:
+        async def send_message(self, chat_id=None, text=None, **kwargs):
+            raise Forbidden('bot was blocked by the user')
+
+    svc2 = bc.BroadcastService(db, groups, center, BlockBot())
+    blocked_result = await svc2.send(
+        actor_id=999, kind='text', text='hi', audience='users',
+        user_ids=[777001])
+    assert blocked_result['sent'] == 0 and blocked_result['failed'] == 1
+    doc = await db.collection('users').find_one({'_id': 777001})
+    assert doc.get('bot_blocked_at')
+    # Next time the newly-blocked user is skipped before any send.
+    result3 = await svc2.send(
+        actor_id=999, kind='text', text='hi', audience='users',
+        user_ids=[777001])
+    assert result3['sent'] == 0 and result3['skipped'] == 1
+    assert 'skipped' in result3['error']
+
+
+async def test_users_payload_marks_blocked_not_dmable(api, db):
+    '''can_dm (the broadcast-picker gate) is False for blocked users.'''
+    await db.set_user_identity(777010, 'Blocky', 'blocky', private=True)
+    await db.collection('users').update_one(
+        {'_id': 777010}, {'$set': {'bot_blocked_at': '2026-12-27'}})
+    data = await (await api.get('/api/users')).json()
+    me = next(u for u in data['users'] if u['id'] == '777010')
+    assert me['can_dm'] is False
+
+
+def test_payment_single_section_and_confirm_overlay_markers():
+    '''Payment Screenshot is ONE section with one template selector,
+    no duplicate Templates card / single-send buttons, and the
+    broadcast confirm overlay carries the final details.'''
+    with open('web/dashboard.html', encoding='utf-8') as f:
+        html = f.read()
+    assert html.count('id="payDispatchCard"') == 1
+    assert html.count('id="payTemplate"') == 1
+    assert 'payTargetTemplate' not in html
+    assert 'data-act="pay-send"' not in html
+    assert 'payConfirmOverlay' in html
+    assert 'openPayConfirm' in html
+    assert 'payConfirmSummary' in html
+    assert 'data-act="pay-confirm-open"' in html
+    assert 'Confirm payment broadcast' in html
 
 
 def test_dashboard_efficiency_markers_present():
@@ -6417,6 +6500,8 @@ async def test_broadcast_jitter_between_targets(db, monkeypatch):
     center, persona, groups, cfg = make_center(db)
     await groups.register('-100999000', title='T', verified=True)
     await groups.register('-100999001', title='T2', verified=True)
+    await db.set_user_identity(777001, 'One', 'one', private=True)
+    await db.set_user_identity(777002, 'Two', 'two', private=True)
     sent = []
 
     class FakeBot:
@@ -6464,6 +6549,8 @@ async def test_broadcast_users_send_concurrently(db):
 
     svc = bc.BroadcastService(db, groups, center, FakeBot())
     user_ids = [880000 + i for i in range(12)]
+    for uid in user_ids:
+        await db.set_user_identity(uid, f'U{uid}', f'u{uid}', private=True)
     result = await svc.send(
         actor_id=999, kind='text', text='hi',
         user_ids=user_ids, audience='users')
@@ -6485,6 +6572,7 @@ async def test_broadcast_progress_callback(db, monkeypatch):
     monkeypatch.setattr(bc.asyncio, 'sleep', _sleep_noop)
     center, persona, groups, cfg = make_center(db)
     await groups.register('-100999000', title='T', verified=True)
+    await db.set_user_identity(777001, 'One', 'one', private=True)
 
     class FakeBot:
         async def send_message(self, chat_id=None, text=None, **kwargs):

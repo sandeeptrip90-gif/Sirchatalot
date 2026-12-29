@@ -584,22 +584,29 @@ class DashboardServer:
         # real Telegram identity, and a stats-only id (e.g. left behind
         # by a dashboard/API test call) would otherwise inflate every
         # audience number with a phantom user.
-        parts = await asyncio.gather(
-            self._ids_from('users'), self._ids_from('chat_history'),
-            self._ids_from('memories', 'user_id'))
-        ids = set().union(*parts)
+        async def _group_member_ids() -> set[str]:
+            found: set[str] = set()
+            try:
+                async for doc in self.db.collection('groups').find(
+                        {}, {'member_ids': 1, 'owner_ids': 1,
+                             'whitelist_ids': 1}):
+                    for field in ('member_ids', 'owner_ids',
+                                  'whitelist_ids'):
+                        for mid in doc.get(field) or []:
+                            found.add(str(mid))
+            except Exception:
+                logger.debug('Could not collect group member ids',
+                             exc_info=True)
+            return found
+
         # Everyone the bot has ever seen in a group (member_ids, plus the
         # owner/whitelist ids recorded on group docs) also belongs in
         # the Audience list, even if they never opened a private chat.
-        try:
-            async for doc in self.db.collection('groups').find(
-                    {}, {'member_ids': 1, 'owner_ids': 1,
-                         'whitelist_ids': 1}):
-                for field in ('member_ids', 'owner_ids', 'whitelist_ids'):
-                    for mid in doc.get(field) or []:
-                        ids.add(str(mid))
-        except Exception:
-            logger.debug('Could not collect group member ids', exc_info=True)
+        # All four sources run in parallel (was sequential after gather).
+        parts = await asyncio.gather(
+            self._ids_from('users'), self._ids_from('chat_history'),
+            self._ids_from('memories', 'user_id'), _group_member_ids())
+        ids = set().union(*parts)
         # Filter to positive numeric IDs only (real Telegram users)
         result = {i for i in ids if i.isdigit() and int(i) > 0}
         self._user_ids_cache[scope] = (time.monotonic(), set(result))
@@ -901,10 +908,14 @@ class DashboardServer:
                 # stamp) — group-only users cannot receive DMs. The
                 # dashboard badges them "Group only" so the distinction
                 # is visible instead of surprising at broadcast time.
+                # Blocked users (Forbidden on a past broadcast) are not
+                # real recipients any more: can_dm=false keeps them out
+                # of the broadcast pickers entirely.
                 'can_dm': bool(
-                    (profile or {}).get('private_seen_at')
-                    or (profile or {}).get('private_welcome_at')
-                    or iid in histories),
+                    ((profile or {}).get('private_seen_at')
+                     or (profile or {}).get('private_welcome_at')
+                     or iid in histories)
+                    and not (profile or {}).get('bot_blocked_at')),
                 'lead': leads_mod.snapshot(
                     (profile or {}).get('lead'), lead_cfg),
                 # Telegram-style unread ("user has a query, please check"):

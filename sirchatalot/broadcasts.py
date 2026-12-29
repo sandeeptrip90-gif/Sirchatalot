@@ -179,34 +179,40 @@ class BroadcastService:
                          message_id, chat_id, exc_info=True)
 
     async def _send_with_retry(self, method, kwargs):
-        '''Send once, honouring Telegram's 429 retry_after with one retry,
-        and transient network/DNS failures with a short backoff retry.
-        Timeouts are NOT retried: the message may already have been
-        delivered, so re-sending could duplicate it.'''
+        '''Send with retries for transient failures:
+        - 429 RetryAfter: wait retry_after (capped 30s), retry once.
+        - TimedOut: retry ONCE after 2s. Group photo broadcasts were
+          intermittently lost here (history shows group TimedOuts on
+          otherwise-healthy sends): a request that hangs past the 60s
+          read/write timeouts was almost certainly never processed by
+          Telegram, so one retry is safe and materially more reliable
+          than silently dropping the target.
+        - NetworkError (DNS/connect): backoff retries at 2s, 5s.'''
         kwargs = {**SEND_TIMEOUTS, **kwargs}
-        try:
-            return await method(**kwargs)
-        except RetryAfter as exc:
-            await asyncio.sleep(min(float(getattr(exc, 'retry_after', 1) or 1), 30))
-            return await method(**kwargs)
-        except TimedOut:
-            raise
-        except NetworkError as first_exc:
-            last_exc = first_exc
-            for delay in (2, 5):
-                await asyncio.sleep(delay)
-                try:
-                    return await method(**kwargs)
-                except RetryAfter as exc:
-                    await asyncio.sleep(
-                        min(float(getattr(exc, 'retry_after', 1) or 1), 30))
-                    return await method(**kwargs)
-                except TimedOut:
+        timeout_retried = False
+        backoff_index = 0
+        backoffs = (2, 5)
+        last_exc = None
+        while True:
+            try:
+                return await method(**kwargs)
+            except RetryAfter as exc:
+                await asyncio.sleep(
+                    min(float(getattr(exc, 'retry_after', 1) or 1), 30))
+                return await method(**kwargs)
+            except TimedOut:
+                if timeout_retried:
                     raise
-                except NetworkError as exc:
-                    last_exc = exc
-                    continue
-            raise last_exc
+                timeout_retried = True
+                await asyncio.sleep(2)
+                continue
+            except NetworkError as exc:
+                last_exc = exc
+                if backoff_index >= len(backoffs):
+                    raise last_exc
+                await asyncio.sleep(backoffs[backoff_index])
+                backoff_index += 1
+                continue
 
     @staticmethod
     def _media_for_target(media):

@@ -5821,6 +5821,11 @@ def test_payment_single_section_and_confirm_overlay_markers():
     assert 'payConfirmSummary' in html
     assert 'data-act="pay-confirm-open"' in html
     assert 'Confirm payment broadcast' in html
+    # Review & broadcast button shows real per-target glowing progress
+    # via the streaming endpoint (not a fake timer fill).
+    assert 'paySetBtnProgress' in html
+    assert 'postBroadcastStream({' in html
+    assert 'confirmBtn' in html
     # Details live in an overlay now; main section keeps Amount only.
     assert 'id="payDetailsOverlay"' in html
     assert 'data-act="pay-details-open"' in html
@@ -6591,8 +6596,9 @@ async def test_broadcast_media_token_survives_failed_send(db):
 
 
 async def test_send_with_retry_network_backoff(monkeypatch):
-    '''Transient NetworkError retries with backoff; timeouts never retry
-    (the message may already have been delivered).'''
+    '''Transient NetworkError retries with backoff; TimedOut retries
+    exactly once (group photo sends were intermittently lost), then
+    propagates.'''
     import sirchatalot.broadcasts as bc
     from telegram.error import NetworkError, TimedOut
     delays = []
@@ -6624,7 +6630,22 @@ async def test_send_with_retry_network_backoff(monkeypatch):
         raise AssertionError('TimedOut must propagate')
     except TimedOut:
         pass
-    assert attempts['n'] == 1
+    assert attempts['n'] == 2  # initial attempt + one timeout retry
+    assert delays == [2, 5, 2]
+
+    # A timeout that clears on the retry delivers normally.
+    attempts['n'] = 0
+    delays.clear()
+
+    async def slow_then_ok(**kwargs):
+        attempts['n'] += 1
+        if attempts['n'] == 1:
+            raise TimedOut('too slow once')
+        return 'sent-after-retry'
+
+    assert await center_svc._send_with_retry(slow_then_ok, {}) == \
+        'sent-after-retry'
+    assert attempts['n'] == 2 and delays == [2]
 
 
 async def test_broadcast_jitter_between_targets(db, monkeypatch):

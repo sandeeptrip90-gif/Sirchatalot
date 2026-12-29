@@ -5331,11 +5331,10 @@ async function renderPayment(){
         <button type="button" class="btn sm ghost" data-act="pay-select-none">Clear</button>
       </div>
     </div>
-    <div class="field"><label>Template</label><select id="payTemplate">${payTemplateOptions}</select>
-      <div class="hint">Koi bhi template choose karke usi ki multiple images bhej sakte ho — count neeche "Images in one broadcast" se control hoga. Random template bhi utni hi images dega (har image random design).</div></div>
-    <div class="f2">
-      <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
-      <div class="field"><label>Images in one broadcast (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"><div class="hint">Yahi count is broadcast par turant apply hoga — save alag se nahi karna.</div></div>
+    <div class="row" style="gap:12px;align-items:end;flex-wrap:wrap">
+      <div class="field" style="flex:2 1 220px;margin:0"><label>Template</label><select id="payTemplate">${payTemplateOptions}</select></div>
+      <div class="field" style="flex:1 1 150px;margin:0"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
+      <div class="field" style="flex:1 1 150px;margin:0"><label>Images in one broadcast (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"></div>
     </div>
     <div class="field"><label>Caption (optional — edit or let AI write it)</label>
       <textarea id="payCaption" rows="2" placeholder="Leave blank to use each receipt's default caption">${esc(p.captionOverride||'')}</textarea>

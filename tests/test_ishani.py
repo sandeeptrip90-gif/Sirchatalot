@@ -5562,6 +5562,41 @@ async def test_navi_phonepe_fixed_actual_size_despite_overlay(db):
     assert "'height:auto'" not in src
 
 
+async def test_indian_data_pools_fresh_every_generation():
+    '''1000+ realistic Indian profiles in backend pools: names almost
+    never repeat across generations, UPIs use real-world styles, and
+    account numbers match each bank's realistic digit length.'''
+    import re
+
+    from sirchatalot.indian_data import (
+        BANK_ACCOUNT_LENGTHS, name_combination_count)
+    from sirchatalot.payment_screenshot import IndianDataGenerator
+
+    assert name_combination_count() >= 9000
+    gen = IndianDataGenerator()
+    names = [gen.generate_indian_name() for _ in range(400)]
+    assert len(set(names)) >= 350
+    upis = [gen.generate_upi_id(n) for n in names]
+    assert len(set(upis)) >= 350
+    assert all(re.fullmatch(r'[a-z0-9][a-z0-9._-]*@[a-z]+', u) for u in upis)
+    mobiles = [gen.generate_mobile_number() for _ in range(50)]
+    assert all(re.fullmatch(r'[6-9]\d{9}', m) for m in mobiles)
+    for bank, length in BANK_ACCOUNT_LENGTHS.items():
+        acct = gen.generate_account_number(bank)
+        assert acct.isdigit() and len(acct) == length and acct[0] != '0'
+    txn = gen.generate_complete_transaction({
+        'receiver_mode': 'random', 'payer_mode': 'random',
+        'receiver_upi_mode': 'random', 'amount_min': 300,
+        'amount_max': 1000, 'amount_rounding': 'hundreds'}, app='phonepe')
+    assert len(txn['receiver_account']) == \
+        BANK_ACCOUNT_LENGTHS[txn['receiver_bank']]
+    assert len(txn['payer_account']) == \
+        BANK_ACCOUNT_LENGTHS[txn['payer_bank']]
+    assert '@' in txn['receiver_upi'] and '@' in txn['payer_upi']
+    assert len(txn['receiver_ifsc']) == 11
+    assert txn['receiver_account'][-4:].isdigit()
+
+
 async def test_dashboard_responses_gzip_compressed(api):
     '''HTML/JSON dashboard responses are gzipped when the client
     accepts it (480 KB page / 126 KB users payload were uncompressed),

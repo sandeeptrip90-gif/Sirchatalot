@@ -26,6 +26,7 @@ from urllib.parse import quote
 from bs4 import BeautifulSoup
 from PIL import Image
 
+from sirchatalot.indian_data import BANK_ACCOUNT_LENGTHS, REGIONAL_NAMES
 from sirchatalot.logging_setup import get_logger
 
 logger = get_logger('payment_screenshot')
@@ -107,44 +108,6 @@ INDIAN_BANKS = {
                               'upi_handles': ['@centralbank', '@cbi'], 'ifsc_prefix': 'CBIN'},
 }
 
-REGIONAL_NAMES = {
-    'North': {
-        'states': ['Delhi', 'Punjab', 'Haryana', 'UP', 'Rajasthan'],
-        'surnames': ['Sharma', 'Singh', 'Verma', 'Gupta', 'Agarwal', 'Malhotra',
-                     'Kumar', 'Yadav', 'Chauhan', 'Rajput'],
-        'first_names_male': ['Rajesh', 'Amit', 'Vikram', 'Rahul', 'Suresh',
-                             'Manoj', 'Sanjay', 'Pawan', 'Deepak', 'Anil'],
-        'first_names_female': ['Priya', 'Anjali', 'Neha', 'Pooja', 'Sunita',
-                               'Meena', 'Kavita', 'Rekha', 'Geeta', 'Sonia'],
-    },
-    'South': {
-        'states': ['Tamil Nadu', 'Karnataka', 'Kerala', 'Andhra', 'Telangana'],
-        'surnames': ['Iyer', 'Iyengar', 'Reddy', 'Nair', 'Menon', 'Gowda',
-                     'Pillai', 'Rao', 'Krishnan', 'Subramaniam'],
-        'first_names_male': ['Karthik', 'Arun', 'Venkatesh', 'Ramesh', 'Suresh',
-                             'Mohan', 'Krishna', 'Prasad', 'Murugan', 'Ganesh'],
-        'first_names_female': ['Lakshmi', 'Parvathi', 'Saraswati', 'Meenakshi',
-                               'Kavya', 'Divya', 'Swathi', 'Anitha', 'Radha', 'Padma'],
-    },
-    'West': {
-        'states': ['Maharashtra', 'Gujarat', 'Goa', 'Rajasthan'],
-        'surnames': ['Patil', 'Deshmukh', 'Shah', 'Mehta', 'Joshi', 'Desai',
-                     'Kulkarni', 'Pawar', 'Jadhav', 'More'],
-        'first_names_male': ['Sachin', 'Rohit', 'Viraj', 'Nilesh', 'Prashant',
-                             'Sandeep', 'Ashish', 'Ganesh', 'Mahesh', 'Prakash'],
-        'first_names_female': ['Sneha', 'Swati', 'Archana', 'Nisha', 'Pallavi',
-                               'Vaishali', 'Jyoti', 'Madhuri', 'Urmila', 'Shweta'],
-    },
-    'East': {
-        'states': ['West Bengal', 'Odisha', 'Bihar', 'Jharkhand', 'Assam'],
-        'surnames': ['Banerjee', 'Chatterjee', 'Das', 'Ghosh', 'Mukherjee', 'Roy',
-                     'Bose', 'Sen', 'Dutta', 'Chakraborty'],
-        'first_names_male': ['Soumya', 'Debashish', 'Anirban', 'Rajat', 'Sourav',
-                             'Arijit', 'Subham', 'Rahul', 'Amit', 'Sanjay'],
-        'first_names_female': ['Srabani', 'Ananya', 'Sohini', 'Riya', 'Piya',
-                               'Moumita', 'Sudeshna', 'Kalyani', 'Mitali', 'Tumpa'],
-    },
-}
 
 MOBILE_SCREENSHOT_VIEWPORT = {'width': 412, 'height': 915}
 # Navi / PhonePe templates have a FIXED actual size (412x915, the size
@@ -245,6 +208,11 @@ class IndianDataGenerator:
         bank_name = preferred_bank if preferred_bank in INDIAN_BANKS else random.choice(self.banks)
         return bank_name, INDIAN_BANKS[bank_name]
 
+    def generate_mobile_number(self) -> str:
+        '''Indian mobile: 10 digits starting 6-9 (used as mobile-UPIs).'''
+        return str(random.randint(6, 9)) + ''.join(
+            random.choices(string.digits, k=9))
+
     def generate_upi_id(self, name: str, bank_name: str | None = None) -> str:
         if bank_name:
             bank_details = INDIAN_BANKS.get(bank_name)
@@ -252,9 +220,43 @@ class IndianDataGenerator:
             _, bank_details = self.generate_bank()
         if not bank_details:
             _, bank_details = self.generate_bank()
-        name_part = ''.join(name.lower().split()).replace('.', '')
-        name_part += str(random.randint(100, 9999))
-        return f"{name_part}{random.choice(bank_details['upi_handles'])}"
+        handle = random.choice(bank_details['upi_handles'])
+        # ~12% of real UPIs are the mobile number itself.
+        if random.random() < 0.12:
+            return f'{self.generate_mobile_number()}{handle}'
+        words = [''.join(ch for ch in w if ch.isalnum()).lower()
+                 for w in str(name or '').split()]
+        words = [w for w in words if w]
+        first = words[0] if words else 'user'
+        last = words[-1] if len(words) > 1 else ''
+        # Real-world UPI local-part styles, weighted toward plain forms;
+        # digits only sometimes (the old generator always appended them).
+        styles = ['first.last', 'firstlast', 'initial_last', 'last.first',
+                  'first'] if last else ['first']
+        style = random.choice(styles)
+        if style == 'first.last':
+            local = f'{first}.{last}'
+        elif style == 'last.first':
+            local = f'{last}.{first}'
+        elif style == 'initial_last':
+            local = f'{first[0]}{last}'
+        elif style == 'first':
+            local = first
+        else:
+            local = f'{first}{last}'
+        if random.random() < 0.45:
+            local += str(random.randint(2, 9999))
+        return f'{local.strip(".")}{handle}'
+
+    def generate_account_number(self, bank_name: str | None = None) -> str:
+        '''Full digit account number at the bank's realistic length
+        (display code masks it to the last 4 digits, as before).'''
+        details = INDIAN_BANKS.get(bank_name or '')
+        length = BANK_ACCOUNT_LENGTHS.get(bank_name or '', 14)
+        if length < 4:
+            length = 14
+        return str(random.randint(1, 9)) + ''.join(
+            random.choices(string.digits, k=length - 1))
 
     def generate_utr(self, bank_name: str, length: int = 12) -> str:
         bank_details = INDIAN_BANKS.get(bank_name)
@@ -362,8 +364,8 @@ class IndianDataGenerator:
 
         data['receiver_ifsc'] = self.generate_ifsc(receiver_bank)
         data['payer_ifsc'] = self.generate_ifsc(payer_bank)
-        data['receiver_account'] = 'XXXXXX' + str(random.randint(1000, 9999))
-        data['payer_account'] = 'XXXXXX' + str(random.randint(1000, 9999))
+        data['receiver_account'] = self.generate_account_number(receiver_bank)
+        data['payer_account'] = self.generate_account_number(payer_bank)
         return data
 
 

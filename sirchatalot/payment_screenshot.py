@@ -1141,11 +1141,20 @@ class SnapshotEngine:
     bounded by a semaphore, so batch generation can overlap captures
     instead of queueing behind one shared page.'''
 
+    # Reuse the browser across captures (the original, proven pattern:
+    # one browser, a fresh context per capture). Relaunching Chromium
+    # for EVERY image on a 0.15-CPU free instance was slower AND leaked
+    # child processes until the instance OOM-died mid-batch. The browser
+    # is recycled only after this many captures (or after a capture
+    # failure) to bound any slow renderer leak.
+    BROWSER_RECYCLE_AFTER_CAPTURES = 25
+
     def __init__(self):
         self._semaphore = None
         self._launch_lock = None
         self._playwright = None
         self._browser = None
+        self._captures_since_launch = 0
         self._tmpdir = Path(tempfile.mkdtemp(prefix='sirchatalot-payment-'))
 
     def _capture_semaphore(self) -> asyncio.Semaphore:
@@ -1203,6 +1212,7 @@ class SnapshotEngine:
         try:
             self._browser = await self._playwright.chromium.launch(
                 headless=True,
+                timeout=120_000,
                 args=[
                     '--no-sandbox',
                     '--disable-setuid-sandbox',
@@ -1327,6 +1337,7 @@ class SnapshotEngine:
             await self._ensure_browser()
             context, page = await self._new_mobile_context(template_path)
             temp_html = template_path.parent / f'._render_{uuid.uuid4().hex}.html'
+            broken = False
             try:
                 temp_html.write_text(rendered_html, encoding='utf-8')
                 await page.goto(temp_html.resolve().as_uri(), wait_until='load')
@@ -1376,6 +1387,12 @@ class SnapshotEngine:
                     buffer = BytesIO()
                     img.save(buffer, 'JPEG', quality=85, progressive=True)
                     return buffer.getvalue()
+            except Exception:
+                # A failed capture may mean a wedged renderer/browser:
+                # recycle it below so the next image relaunches fresh
+                # instead of every remaining image failing the same way.
+                broken = True
+                raise
             finally:
                 temp_html.unlink(missing_ok=True)
                 try:
@@ -1386,19 +1403,17 @@ class SnapshotEngine:
                     await context.close()
                 except Exception:
                     pass
-                # Low-RAM hosts (concurrency=1, e.g. Render free 512MB):
-                # Chromium's RSS grows across captures and eventually
-                # OOM-kills the whole instance mid-batch. Recycle the
-                # browser after every capture there (slower launch, but
-                # bounded memory and proper images); bigger hosts keep
-                # the browser warm and capture in parallel.
-                if default_capture_concurrency() <= 1 \
-                        and self._browser is not None:
+                self._captures_since_launch += 1
+                if self._browser is not None and (
+                        broken
+                        or self._captures_since_launch
+                        >= self.BROWSER_RECYCLE_AFTER_CAPTURES):
                     try:
                         await self._browser.close()
                     except Exception:
                         pass
                     self._browser = None
+                    self._captures_since_launch = 0
 
     async def close(self) -> None:
         try:
@@ -1617,7 +1632,15 @@ class PaymentScreenshotService:
 
         async def _gen_bounded(template_id):
             async with gate:
-                return await self.generate(template_id, config=cfg)
+                try:
+                    return await self.generate(template_id, config=cfg)
+                except Exception:
+                    # One retry on a fresh capture/browser (a wedged
+                    # renderer fails every later image otherwise).
+                    logger.warning(
+                        'Payment screenshot retry for %s after failure',
+                        template_id, exc_info=True)
+                    return await self.generate(template_id, config=cfg)
 
         if wanted and wanted.casefold() not in ('all', 'random'):
             meta = resolve_template(wanted)
@@ -1626,14 +1649,22 @@ class PaymentScreenshotService:
                 *(_gen_bounded(meta['id']) for _ in range(count)),
                 return_exceptions=True)
             results = []
+            first_error = None
             for outcome in outcomes:
                 if isinstance(outcome, Exception):
+                    if first_error is None:
+                        first_error = outcome
                     if on_error is not None:
                         on_error(meta, outcome)
                     else:
-                        raise outcome
+                        logger.warning(
+                            'Could not generate payment screenshot %s (%s)',
+                            meta.get('id'), type(outcome).__name__)
                 else:
                     results.append(outcome)
+            if not results and first_error is not None \
+                    and on_error is None:
+                raise first_error
             return results
         order = batch_template_order(self.templates(), limit)
         outcomes = await asyncio.gather(

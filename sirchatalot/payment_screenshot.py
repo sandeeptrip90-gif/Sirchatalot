@@ -1210,24 +1210,33 @@ class SnapshotEngine:
                     'python -m playwright install chromium') from exc
             self._playwright = await async_playwright().start()
         try:
+            launch_args = [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-accelerated-2d-canvas',
+                '--disable-gpu',
+                '--allow-file-access-from-files',
+                # Small-instance (512 MB) memory diet: no extensions/
+                # background networking/audio, capped renderer JS heap.
+                '--disable-extensions',
+                '--disable-background-networking',
+                '--mute-audio',
+                '--no-first-run',
+                '--js-flags=--max-old-space-size=128',
+            ]
+            if default_capture_concurrency() <= 1:
+                # Single-process Chromium on tiny instances: one process
+                # total instead of browser+renderer+GPU processes, which
+                # is the difference between fitting and OOM-dying there.
+                # Pages are simple local static HTML, so the stability
+                # trade-off is acceptable (and the browser is torn down
+                # after every capture on these hosts anyway).
+                launch_args += ['--single-process', '--no-zygote']
             self._browser = await self._playwright.chromium.launch(
                 headless=True,
                 timeout=120_000,
-                args=[
-                    '--no-sandbox',
-                    '--disable-setuid-sandbox',
-                    '--disable-dev-shm-usage',
-                    '--disable-accelerated-2d-canvas',
-                    '--disable-gpu',
-                    '--allow-file-access-from-files',
-                    # Small-instance (512 MB) memory diet: no extensions/
-                    # background networking/audio, capped renderer JS heap.
-                    '--disable-extensions',
-                    '--disable-background-networking',
-                    '--mute-audio',
-                    '--no-first-run',
-                    '--js-flags=--max-old-space-size=128',
-                ],
+                args=launch_args,
             )
         except Exception as exc:
             await self._playwright.stop()
@@ -1404,7 +1413,28 @@ class SnapshotEngine:
                 except Exception:
                     pass
                 self._captures_since_launch += 1
-                if self._browser is not None and (
+                low_ram = default_capture_concurrency() <= 1
+                if self._browser is not None and low_ram:
+                    # Full teardown after EVERY capture on tiny hosts:
+                    # browser close alone still leaked Chromium/driver
+                    # memory across launches and OOM-killed the instance
+                    # mid-batch (15-image broadcasts died ~4-6 captures
+                    # in). Closing the Playwright driver too returns the
+                    # memory to the OS; the next capture relaunches both
+                    # (slow, but bounded and reliable).
+                    try:
+                        await self._browser.close()
+                    except Exception:
+                        pass
+                    self._browser = None
+                    if self._playwright is not None:
+                        try:
+                            await self._playwright.stop()
+                        except Exception:
+                            pass
+                        self._playwright = None
+                    self._captures_since_launch = 0
+                elif self._browser is not None and (
                         broken
                         or self._captures_since_launch
                         >= self.BROWSER_RECYCLE_AFTER_CAPTURES):

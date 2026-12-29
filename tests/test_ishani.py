@@ -5639,6 +5639,28 @@ def test_capture_concurrency_adapts_to_ram(monkeypatch):
     assert ps.default_capture_concurrency() == 3   # 8 GB
 
 
+async def test_overlay_record_cached_and_invalidated(db):
+    '''overlay_record decodes once and serves the cached copy within
+    the TTL (batch memory), and save/remove invalidate it.'''
+    import base64
+
+    from sirchatalot.payment_screenshot import PaymentScreenshotService
+
+    svc = PaymentScreenshotService(db)
+    first = await svc.overlay_record()
+    assert first is not None and first.get('raw')
+    second = await svc.overlay_record()
+    assert second is first
+    png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+    await svc.save_overlay(
+        'data:image/png;base64,' + base64.b64encode(png).decode(),
+        'stamp.png')
+    third = await svc.overlay_record()
+    assert third is not first and third['raw'] == png
+    await svc.remove_overlay()
+    assert await svc.overlay_record() is None
+
+
 async def test_indian_data_pools_fresh_every_generation():
     '''1000+ realistic Indian profiles in backend pools: names almost
     never repeat across generations, UPIs use real-world styles, and

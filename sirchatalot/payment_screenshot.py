@@ -1206,6 +1206,13 @@ class SnapshotEngine:
                     '--disable-accelerated-2d-canvas',
                     '--disable-gpu',
                     '--allow-file-access-from-files',
+                    # Small-instance (512 MB) memory diet: no extensions/
+                    # background networking/audio, capped renderer JS heap.
+                    '--disable-extensions',
+                    '--disable-background-networking',
+                    '--mute-audio',
+                    '--no-first-run',
+                    '--js-flags=--max-old-space-size=128',
                 ],
             )
         except Exception as exc:
@@ -1393,6 +1400,15 @@ class PaymentScreenshotService:
     def __init__(self, db):
         self.db = db
         self._engine: SnapshotEngine | None = None
+        # Decoded overlay bytes cached briefly: generate() runs per
+        # receipt, and re-decoding the multi-MB base64 overlay for every
+        # image in a batch wasted memory spikes on small instances.
+        self._overlay_cache: dict[str, Any] | None = None
+        self._overlay_cached_at = 0.0
+
+    def _invalidate_overlay_cache(self) -> None:
+        self._overlay_cache = None
+        self._overlay_cached_at = 0.0
 
     def _snapshot(self) -> SnapshotEngine:
         if self._engine is None:
@@ -1463,7 +1479,20 @@ class PaymentScreenshotService:
         return _overlay_public(await self.overlay_state())
 
     async def overlay_record(self) -> dict[str, Any] | None:
-        '''Overlay bytes + metadata for image serving and rendering (None = no overlay).'''
+        '''Overlay bytes + metadata for image serving and rendering (None = no overlay).
+
+        Cached for 60s (invalidated on save/remove/reset): a batch of
+        receipts shares one decoded copy instead of re-decoding the
+        multi-MB base64 blob per image.'''
+        if self._overlay_cache is not None \
+                and time.monotonic() - self._overlay_cached_at < 60:
+            return self._overlay_cache
+        result = await self._load_overlay_record()
+        self._overlay_cache = result
+        self._overlay_cached_at = time.monotonic()
+        return result
+
+    async def _load_overlay_record(self) -> dict[str, Any] | None:
         stored = await self.db.get_setting(OVERLAY_SETTING_KEY)
         if isinstance(stored, dict):
             if stored.get('removed'):
@@ -1491,6 +1520,7 @@ class PaymentScreenshotService:
             'size': len(raw),
             'updated': str(int(time.time() * 1000)),
         })
+        self._invalidate_overlay_cache()
         return await self.overlay_public()
 
     async def remove_overlay(self) -> dict[str, Any]:
@@ -1498,10 +1528,12 @@ class PaymentScreenshotService:
             'removed': True,
             'updated': str(int(time.time() * 1000)),
         })
+        self._invalidate_overlay_cache()
         return await self.overlay_public()
 
     async def reset_overlay(self) -> dict[str, Any]:
         await self.db.delete_setting(OVERLAY_SETTING_KEY)
+        self._invalidate_overlay_cache()
         return await self.overlay_public()
 
     def templates(self) -> list[dict[str, Any]]:
@@ -1560,14 +1592,21 @@ class PaymentScreenshotService:
             except (TypeError, ValueError):
                 limit = 0
         wanted = str(template_id or '').strip()
-        # Batch captures run in parallel (capture-level semaphore caps
-        # concurrent pages); results keep template order regardless.
+        # Bound the WHOLE generate() pipeline (HTML render + overlay
+        # decode + capture), not just the capture step: an unbounded
+        # gather let every image's pre-capture work pile up in memory
+        # and OOM-killed the process on 512 MB instances mid-batch.
+        gate = asyncio.Semaphore(default_capture_concurrency())
+
+        async def _gen_bounded(template_id):
+            async with gate:
+                return await self.generate(template_id, config=cfg)
+
         if wanted and wanted.casefold() not in ('all', 'random'):
             meta = resolve_template(wanted)
             count = limit if limit and limit > 0 else 1
             outcomes = await asyncio.gather(
-                *(self.generate(meta['id'], config=cfg)
-                  for _ in range(count)),
+                *(_gen_bounded(meta['id']) for _ in range(count)),
                 return_exceptions=True)
             results = []
             for outcome in outcomes:
@@ -1581,7 +1620,7 @@ class PaymentScreenshotService:
             return results
         order = batch_template_order(self.templates(), limit)
         outcomes = await asyncio.gather(
-            *(self.generate(meta['id'], config=cfg) for meta in order),
+            *(_gen_bounded(meta['id']) for meta in order),
             return_exceptions=True)
         results = []
         for meta, outcome in zip(order, outcomes):

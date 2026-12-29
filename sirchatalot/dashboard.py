@@ -7362,6 +7362,20 @@ class DashboardServer:
             try:
                 if batch:
                     cfg = await svc.get_config()
+                    # Per-broadcast override from the Send-to controls:
+                    # "is baar kitne images jayenge" applies immediately
+                    # without needing a separate config save first.
+                    if body.get('batch_limit') is not None:
+                        try:
+                            bl = int(body['batch_limit'])
+                        except (TypeError, ValueError):
+                            return None, [], '', self._fail(
+                                'batch_limit must be a whole number')
+                        if not 0 <= bl <= 100:
+                            return None, [], '', self._fail(
+                                'batch_limit must be between 0 and 100 '
+                                '(0 = all templates)')
+                        cfg = {**cfg, 'batch_limit': bl}
                     results = await svc.generate_batch(
                         payment_template or None, config=cfg)
                 else:

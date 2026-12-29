@@ -5281,9 +5281,7 @@ async function renderPayment(){
           <div class="field"><label>Custom date/time</label><input id="payCustomDatetime" value="${dtVal}" placeholder="YYYY-MM-DD HH:MM"></div>
         </div>
         <div class="f2">
-          <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
           <div class="field"><label>Delay between receipts (s)</label><input id="payDelay" type="number" min="0" max="3600" value="${esc(cfg.delay_between_receipts)}"></div>
-          <div class="field"><label>Images per batch (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"></div>
           <div class="field"><label>Realism level</label><select id="payRealism">${[1,2,3,4,5].map(n=>opt(n,cfg.data_realism_level)).join('')}</select></div>
         </div>
         <div class="field"><label>Target chat ID (continuous mode)</label><input id="payTargetChat" value="${esc(cfg.target_chat_id||'')}" placeholder="${esc(d.default_target||'Admin chat ID')}"></div>
@@ -5331,6 +5329,10 @@ async function renderPayment(){
         <button type="button" class="btn sm ghost" data-act="pay-select-all">Select all</button>
         <button type="button" class="btn sm ghost" data-act="pay-select-none">Clear</button>
       </div>
+    </div>
+    <div class="f2">
+      <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
+      <div class="field"><label>Images in one broadcast (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"><div class="hint">Yahi count is broadcast par turant apply hoga — save alag se nahi karna.</div></div>
     </div>
     <div class="field"><label>Caption (optional — edit or let AI write it)</label>
       <textarea id="payCaption" rows="2" placeholder="Leave blank to use each receipt's default caption">${esc(p.captionOverride||'')}</textarea>
@@ -5424,6 +5426,12 @@ async function renderPayment(){
   filterPayPicks();
   const payTplSel=$('#payTemplate');
   if(payTplSel)payTplSel.addEventListener('change',()=>{state.pay.targetTemplate=payTplSel.value;});
+  // Send-to controls apply immediately: changing sending mode / images
+  // per broadcast auto-saves config quietly (no overlay trip needed).
+  const paySendModeEl=$('#paySendMode');
+  if(paySendModeEl)paySendModeEl.addEventListener('change',()=>paySaveConfig(true));
+  const payBatchLimitEl=$('#payBatchLimit');
+  if(payBatchLimitEl)payBatchLimitEl.addEventListener('change',()=>paySaveConfig(true));
   const payIntValEl=$('#payIntervalValue');
   if(payIntValEl)payIntValEl.addEventListener('input',()=>{state.pay.intervalValue=payIntValEl.value;});
   const payIntUnitEl=$('#payIntervalUnit');
@@ -5590,11 +5598,11 @@ async function payOverlayReset(){
     await renderPayment();
   }catch(e){toast(e.message,true)}
 }
-async function paySaveConfig(){
+async function paySaveConfig(quiet=false){
   try{
     const r=await post('/api/payment-screenshot/config',payReadConfig());
     state.pay=state.pay||{};state.pay.data=r;
-    toast('Configuration saved');
+    if(!quiet)toast('Configuration saved');
     await renderPayment();
   }catch(e){toast(e.message,true)}
 }
@@ -5801,6 +5809,7 @@ async function payBroadcastNow(btn){
       kind:'payment_screenshot',payment_screenshot:true,
       payment_template:(batch||target==='random')?'':target,
       payment_batch:batch,
+      batch_limit:Number($('#payBatchLimit')?.value||0),
       text:caption,group_ids:rec.groups,user_ids:rec.users,
       all_users:rec.allUsers,audience:rec.audience
     });

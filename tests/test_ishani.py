@@ -1802,6 +1802,24 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
     assert len(photos) - before_batch >= 2
     assert all(p['caption'] == 'Batch caption'
                for p in photos[before_batch:])
+    # Per-broadcast batch_limit override (Send-to control): exactly N
+    # images go out this once, without a separate config save.
+    before_limit = len(photos)
+    limited_resp = await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'payment_screenshot': True,
+        'payment_template': 'all', 'payment_batch': True,
+        'batch_limit': 2,
+        'text': 'Limited batch', 'group_ids': ['-100'], 'audience': 'groups'})
+    assert limited_resp.status == 200
+    limited = await limited_resp.json()
+    assert limited['ok'] is True and limited['sent'] == 1
+    assert len(photos) - before_limit == 2
+    bad_limit = await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'payment_screenshot': True,
+        'payment_template': 'all', 'payment_batch': True,
+        'batch_limit': 101,
+        'text': 'Too many', 'group_ids': ['-100'], 'audience': 'groups'})
+    assert bad_limit.status == 400
     unknown = await api.post('/api/broadcasts', json={
         'actor_id': 999, 'payment_screenshot': True,
         'payment_template': 'missing', 'group_ids': ['-100']})
@@ -5713,6 +5731,15 @@ def test_payment_single_section_and_confirm_overlay_markers():
     assert html.count('id="payReceiverMode"') == 1
     assert html.count('id="payAmountMin"') == 1
     assert '<div class="comp-title">Details</div>' not in html
+    # Sending mode + images-per-broadcast live in the Send-to section
+    # (auto-saved on change, batch_limit sent with the broadcast).
+    assert html.count('id="paySendMode"') == 1
+    assert html.count('id="payBatchLimit"') == 1
+    send_to_at = html.index('<div class="comp-title">Send to</div>')
+    caption_at = html.index('id="payCaption"')
+    mode_at = html.index('id="paySendMode"')
+    assert send_to_at < mode_at < caption_at
+    assert "batch_limit:Number($('#payBatchLimit')" in html
 
 
 def test_dashboard_efficiency_markers_present():

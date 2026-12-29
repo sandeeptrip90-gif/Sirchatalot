@@ -7526,12 +7526,16 @@ class DashboardServer:
         '''NDJSON streaming variant of POST /api/broadcasts: one
         {"type":"progress",...} line per target, then a final
         {"type":"result",...} line. Validation errors still return a
-        plain JSON error before streaming starts.'''
+        plain JSON error before streaming starts — EXCEPT payment
+        broadcasts: there _prepare_broadcast generates every receipt
+        image first (tens of seconds on Render's free CPU), so the
+        stream is prepared FIRST and heartbeat "preparing" lines keep
+        the connection alive (otherwise the gateway's first-byte
+        timeout kills it with a 502 mid-generation).'''
         body = await self._json(request)
-        send_kwargs, media_token, image_token, err = \
-            await self._prepare_broadcast(body)
-        if err is not None:
-            return err
+        is_payment = bool(body.get('payment_screenshot')) \
+            or str(body.get('kind') or '').casefold() \
+            == 'payment_screenshot'
         queue: asyncio.Queue = asyncio.Queue()
 
         async def on_progress(payload):
@@ -7539,6 +7543,30 @@ class DashboardServer:
 
         async def run():
             try:
+                if is_payment:
+                    prepare_task = asyncio.create_task(
+                        self._prepare_broadcast(body))
+                    while not prepare_task.done():
+                        done, _pending = await asyncio.wait(
+                            {prepare_task}, timeout=5)
+                        if prepare_task not in done:
+                            await queue.put({'type': 'preparing'})
+                    send_kwargs, media_token, image_token, err = \
+                        prepare_task.result()
+                    if err is not None:
+                        message = 'Broadcast failed'
+                        try:
+                            payload = json.loads(err.text)
+                            message = payload.get('error') or message
+                        except Exception:
+                            pass
+                        await queue.put({'type': 'error', 'error': message})
+                        return
+                else:
+                    send_kwargs, media_token, image_token, err = \
+                        await self._prepare_broadcast(body)
+                    if err is not None:
+                        return
                 result = await self._broadcast_service().send(
                     **send_kwargs, on_progress=on_progress)
             except Exception:
@@ -7553,7 +7581,35 @@ class DashboardServer:
                 'ok': bool(result.get('ok')),
                 'error': result.get('error') or ''})
 
-        task = asyncio.create_task(run())
+        if not is_payment:
+            # Preserve the plain-JSON validation contract for regular
+            # broadcasts (fast validation, no generation phase).
+            send_kwargs, media_token, image_token, err = \
+                await self._prepare_broadcast(body)
+            if err is not None:
+                return err
+            queue2 = queue
+
+            async def run_prepared():
+                try:
+                    result = await self._broadcast_service().send(
+                        **send_kwargs, on_progress=on_progress)
+                except Exception:
+                    logger.exception('Streaming broadcast failed')
+                    await queue2.put({'type': 'error',
+                                      'error': 'Broadcast failed unexpectedly'})
+                    return
+                await self._consume_broadcast_tokens(
+                    media_token, image_token, result)
+                await queue2.put({
+                    'type': 'result',
+                    'result': {k: v for k, v in result.items() if k != 'ok'},
+                    'ok': bool(result.get('ok')),
+                    'error': result.get('error') or ''})
+
+            task = asyncio.create_task(run_prepared())
+        else:
+            task = asyncio.create_task(run())
         resp = web.StreamResponse(
             status=200, headers={'Content-Type': 'application/x-ndjson'})
         await resp.prepare(request)

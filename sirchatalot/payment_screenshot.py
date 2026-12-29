@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import random
 import secrets
 import shutil
@@ -1106,6 +1107,33 @@ def _overlay_public(state: dict[str, Any]) -> dict[str, Any]:
 CAPTURE_CONCURRENCY = 3
 
 
+def default_capture_concurrency() -> int:
+    '''Parallel capture pages, adapted to available RAM.
+
+    Each Chromium page/context costs ~150-250 MB; on Render's free
+    tier (512 MB) three parallel captures OOM-killed the process
+    mid-broadcast (gateway 502, server restart). Small-memory hosts
+    therefore stay sequential (stable), bigger hosts parallelize.
+    Override with SIRCHATALOT_CAPTURE_CONCURRENCY=1..6.'''
+    raw = os.environ.get('SIRCHATALOT_CAPTURE_CONCURRENCY', '').strip()
+    if raw:
+        try:
+            return max(1, min(6, int(raw)))
+        except (TypeError, ValueError):
+            pass
+    try:
+        total_bytes = (os.sysconf('SC_PAGE_SIZE')
+                       * os.sysconf('SC_PHYS_PAGES'))
+    except (ValueError, OSError, AttributeError):
+        return CAPTURE_CONCURRENCY
+    gib = total_bytes / (1024 ** 3)
+    if gib < 1.5:
+        return 1
+    if gib < 3.0:
+        return 2
+    return CAPTURE_CONCURRENCY
+
+
 class SnapshotEngine:
     '''Headless Chromium capture of rendered receipt HTML as phone screenshots.
 
@@ -1122,7 +1150,8 @@ class SnapshotEngine:
 
     def _capture_semaphore(self) -> asyncio.Semaphore:
         if self._semaphore is None:
-            self._semaphore = asyncio.Semaphore(CAPTURE_CONCURRENCY)
+            self._semaphore = asyncio.Semaphore(
+                default_capture_concurrency())
         return self._semaphore
 
     def _device_options(self, template_path=None) -> dict[str, Any]:

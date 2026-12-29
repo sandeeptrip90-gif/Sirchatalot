@@ -5562,6 +5562,83 @@ async def test_navi_phonepe_fixed_actual_size_despite_overlay(db):
     assert "'height:auto'" not in src
 
 
+async def test_payment_broadcast_stream_prepares_first(api, db, monkeypatch):
+    '''Payment streams prepare the NDJSON response BEFORE generating
+    images (long generation + heartbeats instead of a gateway 502),
+    and stream validation failures arrive as error events.'''
+    import json as _json
+    from types import SimpleNamespace
+
+    from sirchatalot.payment_screenshot import PaymentScreenshotService
+
+    async def fake_generate(self, template_id=None, config=None):
+        return {
+            'jpeg': b'\xff\xd8\xff\xd9',
+            'image': 'data:image/jpeg;base64,/9j/2Q==',
+            'caption': 'stream caption',
+            'transaction': {'receiver_name': 'Test'},
+            'template': {'id': template_id or 'random', 'label': 'Test'},
+        }
+
+    monkeypatch.setattr(PaymentScreenshotService, 'generate', fake_generate)
+    sent_photos = []
+
+    async def fake_send_photo(self, **kwargs):
+        sent_photos.append(kwargs)
+        return SimpleNamespace(message_id=5)
+
+    monkeypatch.setattr(type(api.fake_bot), 'send_photo', fake_send_photo)
+    await api.post('/api/groups', json={'chat_id': '-100', 'title': 'A'})
+
+    resp = await api.post('/api/broadcasts/stream', json={
+        'actor_id': 999, 'kind': 'payment_screenshot',
+        'payment_screenshot': True, 'payment_template': 'all',
+        'payment_batch': True, 'batch_limit': 2, 'text': 'cap',
+        'group_ids': ['-100'], 'audience': 'groups'})
+    assert resp.status == 200
+    assert resp.content_type == 'application/x-ndjson'
+    events = [_json.loads(ln) for ln in (await resp.text()).splitlines()
+              if ln.strip()]
+    assert events[-1]['type'] == 'result'
+    assert events[-1]['result']['sent'] == 1
+    assert not any(e['type'] == 'error' for e in events)
+    assert len(sent_photos) == 2
+
+    bad = await api.post('/api/broadcasts/stream', json={
+        'actor_id': 999, 'kind': 'payment_screenshot',
+        'payment_screenshot': True, 'payment_template': 'missing',
+        'group_ids': ['-100'], 'audience': 'groups'})
+    assert bad.status == 200
+    bad_events = [_json.loads(ln) for ln in (await bad.text()).splitlines()
+                  if ln.strip()]
+    assert bad_events and bad_events[-1]['type'] == 'error'
+    assert 'not found' in bad_events[-1]['error']
+
+
+def test_capture_concurrency_adapts_to_ram(monkeypatch):
+    '''Low-RAM hosts (Render free 512MB) stay sequential — parallel
+    Chromium pages there OOM-killed the process mid-broadcast.'''
+    import sirchatalot.payment_screenshot as ps
+
+    monkeypatch.setenv('SIRCHATALOT_CAPTURE_CONCURRENCY', '2')
+    assert ps.default_capture_concurrency() == 2
+    monkeypatch.delenv('SIRCHATALOT_CAPTURE_CONCURRENCY')
+
+    def fake_sysconf(name, _pages):
+        def _sc(key):
+            return {'SC_PAGE_SIZE': 4096,
+                    'SC_PHYS_PAGES': _pages}[key]
+        return _sc
+
+    monkeypatch.setattr(ps.os, 'sysconf', fake_sysconf(None, 131072),
+                        raising=False)
+    assert ps.default_capture_concurrency() == 1   # 512 MB
+    monkeypatch.setattr(ps.os, 'sysconf', fake_sysconf(None, 524288))
+    assert ps.default_capture_concurrency() == 2   # 2 GB
+    monkeypatch.setattr(ps.os, 'sysconf', fake_sysconf(None, 2097152))
+    assert ps.default_capture_concurrency() == 3   # 8 GB
+
+
 async def test_indian_data_pools_fresh_every_generation():
     '''1000+ realistic Indian profiles in backend pools: names almost
     never repeat across generations, UPIs use real-world styles, and

@@ -147,6 +147,24 @@ REGIONAL_NAMES = {
 }
 
 MOBILE_SCREENSHOT_VIEWPORT = {'width': 412, 'height': 915}
+# Navi / PhonePe templates have a FIXED actual size (412x915, the size
+# their markup is designed at). They never join the random device pool:
+# changing the overlay (stamp) — or any device whim — must not change
+# the template's UI size between receipts.
+FIXED_TEMPLATE_VIEWPORTS = {
+    'navi': {'width': 412, 'height': 915},
+    'phonepe': {'width': 412, 'height': 915},
+}
+
+
+def fixed_viewport_for_template(template_path) -> dict[str, int] | None:
+    '''Fixed capture viewport for templates with a locked actual size
+    (Navi, PhonePe), else None (random device pool applies).'''
+    haystack = f'{Path(template_path).stem} {Path(template_path).parent.name}'.lower()
+    for key, size in FIXED_TEMPLATE_VIEWPORTS.items():
+        if key in haystack:
+            return dict(size)
+    return None
 # Realism: every capture picks a random phone screen from this pool
 # (Playwright device presets when available, else these viewports), so
 # receipts come from many different phone sizes instead of one shape.
@@ -1091,7 +1109,18 @@ class SnapshotEngine:
         self._page = None
         self._tmpdir = Path(tempfile.mkdtemp(prefix='sirchatalot-payment-'))
 
-    def _device_options(self) -> dict[str, Any]:
+    def _device_options(self, template_path=None) -> dict[str, Any]:
+        # Locked-size templates (Navi/PhonePe) always capture at their
+        # actual fixed size — never the random device pool.
+        fixed = fixed_viewport_for_template(template_path) \
+            if template_path is not None else None
+        if fixed is not None:
+            return {
+                'viewport': fixed,
+                'device_scale_factor': 2,
+                'is_mobile': True,
+                'has_touch': True,
+            }
         if self._playwright is not None:
             pool = [n for n in MOBILE_PLAYWRIGHT_DEVICES
                     if n in getattr(self._playwright, 'devices', {})]
@@ -1133,11 +1162,11 @@ class SnapshotEngine:
                 'Could not launch Chromium for payment screenshots. Run: '
                 'python -m playwright install chromium') from exc
 
-    async def _new_mobile_context(self) -> None:
+    async def _new_mobile_context(self, template_path=None) -> None:
         if self._context is not None:
             await self._context.close()
             self._context = self._page = None
-        opts = self._device_options()
+        opts = self._device_options(template_path)
         viewport = opts.get('viewport') or MOBILE_SCREENSHOT_VIEWPORT
         self._context = await self._browser.new_context(
             viewport=viewport,
@@ -1198,7 +1227,9 @@ class SnapshotEngine:
               img.style.cssText = [
                 'position:absolute', 'top:' + (-size / 2) + 'px',
                 'left:' + (-size / 2) + 'px', 'width:' + size + 'px',
-                'height:auto', 'max-width:' + size + 'px', 'display:block',
+                'height:' + size + 'px', 'max-width:' + size + 'px',
+                'max-height:' + size + 'px', 'object-fit:contain',
+                'display:block',
                 'margin:0', 'padding:0', 'border:0',
                 'transform:rotate(' + rot + 'deg)',
                 'transform-origin:center center', 'opacity:1'
@@ -1223,7 +1254,7 @@ class SnapshotEngine:
         '''Render HTML next to its template (so relative assets resolve) and return JPEG bytes.'''
         async with self._lock:
             await self._ensure_browser()
-            await self._new_mobile_context()
+            await self._new_mobile_context(template_path)
             temp_html = template_path.parent / f'._render_{uuid.uuid4().hex}.html'
             png_path = self._tmpdir / f'{uuid.uuid4().hex}.png'
             try:

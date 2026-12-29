@@ -5517,6 +5517,51 @@ async def test_payment_overlay_state_light_and_size(db):
     assert stored['size'] == len(png)
 
 
+async def test_navi_phonepe_fixed_actual_size_despite_overlay(db):
+    '''Navi/PhonePe templates have a locked actual size (412x915): the
+    capture viewport is fixed for them (never the random device pool)
+    and their .page markup is fixed-px, so changing the stamp/overlay
+    can never change the template UI size. The injected stamp itself
+    lives in a fixed-size contained box.'''
+    from pathlib import Path
+
+    from sirchatalot.payment_screenshot import (
+        FIXED_TEMPLATE_VIEWPORTS, SnapshotEngine, fixed_viewport_for_template)
+
+    base = Path('web/payment_screenshot/templates')
+    navi = base / 'navi' / 'navi_payment.html'
+    phonepe = base / 'phonepe' / 'phonepe_payment.html'
+    gpay = base / 'google_pay' / 'gpay_dark.html'
+
+    assert FIXED_TEMPLATE_VIEWPORTS['navi'] == {'width': 412, 'height': 915}
+    assert FIXED_TEMPLATE_VIEWPORTS['phonepe'] == {'width': 412, 'height': 915}
+    assert fixed_viewport_for_template(navi) == {'width': 412, 'height': 915}
+    assert fixed_viewport_for_template(phonepe) == {'width': 412, 'height': 915}
+    assert fixed_viewport_for_template(gpay) is None
+
+    # Device options for locked templates ignore the random pool.
+    engine = SnapshotEngine.__new__(SnapshotEngine)
+    engine._playwright = None
+    for path in (navi, phonepe):
+        opts = engine._device_options(path)
+        assert opts['viewport'] == {'width': 412, 'height': 915}
+        assert opts['device_scale_factor'] == 2
+
+    # Template markup itself is fixed-px (no viewport-relative sizing).
+    for path in (navi, phonepe):
+        html = path.read_text(encoding='utf-8')
+        assert 'width: 412px;' in html
+        assert 'height: 915px;' in html
+        assert '100vh' not in html and '100dvh' not in html
+
+    # Stamp overlay is contained in a fixed square box: the overlay
+    # image's own dimensions can never stretch the page layout.
+    src = Path('sirchatalot/payment_screenshot.py').read_text(encoding='utf-8')
+    assert 'object-fit:contain' in src
+    assert "'height:' + size + 'px'" in src
+    assert "'height:auto'" not in src
+
+
 async def test_dashboard_responses_gzip_compressed(api):
     '''HTML/JSON dashboard responses are gzipped when the client
     accepts it (480 KB page / 126 KB users payload were uncompressed),

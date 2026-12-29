@@ -46,10 +46,11 @@
   }
 
   .page {
-    width: 100%;
+    /* Fixed actual size (412x915): overlay/stamp changes never resize
+       this template UI. Capture viewport is locked to the same size. */
+    width: 412px;
     max-width: 412px;
-    height: 100vh;
-    height: 100dvh;
+    height: 915px;
     margin: 0 auto;
     padding: 20px 20px 0;
     display: flex;

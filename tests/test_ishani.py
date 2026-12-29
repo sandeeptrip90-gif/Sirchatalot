@@ -5762,6 +5762,13 @@ def test_payment_single_section_and_confirm_overlay_markers():
     # before Sending mode, so any template can batch multiple images.
     template_at = html.index('id="payTemplate"')
     assert send_to_at < template_at < mode_at
+    # Preview also has its own (synced) template selector above the
+    # Generate preview button.
+    assert html.count('id="payPreviewTemplate"') == 1
+    preview_tpl_at = html.index('id="payPreviewTemplate"')
+    generate_at = html.index('data-act="pay-generate"')
+    assert preview_tpl_at < generate_at
+    assert 'Template neeche Send-to section me choose karo' not in html
 
 
 def test_dashboard_efficiency_markers_present():

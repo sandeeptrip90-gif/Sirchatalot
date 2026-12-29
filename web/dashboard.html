@@ -5233,9 +5233,8 @@ async function renderPayment(){
     <div class="comp-title">Receipt</div>
     <div class="grid g2" style="align-items:start">
       <div>
-        <div class="field"><label>Preview</label>
-          <button class="btn sm soft wide" data-act="pay-generate">${icon('i-image')}Generate preview</button>
-          <div class="hint" style="margin-top:6px">Template neeche Send-to section me choose karo.</div></div>
+        <div class="field"><label>Template</label><select id="payPreviewTemplate">${payTemplateOptions}</select>
+          <button class="btn sm soft wide" data-act="pay-generate" style="margin-top:6px">${icon('i-image')}Generate preview</button></div>
         ${p.image?`<div class="hint" style="text-align:center;margin-top:8px">${esc(p.caption||'')}</div>
         <div class="row" style="margin-top:9px;justify-content:center"><a class="btn sm soft" href="${p.image}" download="payment-screenshot.jpg">${icon('i-down')}Download JPG</a></div>`:''}
         ${txHtml}
@@ -5427,7 +5426,17 @@ async function renderPayment(){
   });
   filterPayPicks();
   const payTplSel=$('#payTemplate');
-  if(payTplSel)payTplSel.addEventListener('change',()=>{state.pay.targetTemplate=payTplSel.value;});
+  if(payTplSel)payTplSel.addEventListener('change',()=>{
+    state.pay.targetTemplate=payTplSel.value;
+    const pv=$('#payPreviewTemplate');if(pv)pv.value=payTplSel.value;
+  });
+  // Preview selector (above Generate) mirrors the Send-to selector so
+  // the previewed design is the one that broadcasts.
+  const payPreviewTplSel=$('#payPreviewTemplate');
+  if(payPreviewTplSel)payPreviewTplSel.addEventListener('change',()=>{
+    state.pay.targetTemplate=payPreviewTplSel.value;
+    if(payTplSel)payTplSel.value=payPreviewTplSel.value;
+  });
   // Send-to controls apply immediately: changing sending mode / images
   // per broadcast auto-saves config quietly (no overlay trip needed).
   const paySendModeEl=$('#paySendMode');

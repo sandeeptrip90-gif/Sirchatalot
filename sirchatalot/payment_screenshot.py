@@ -1388,16 +1388,16 @@ class SnapshotEngine:
                     pass
                 return -1
 
-            logger.info('capture subprocess spawn: parent RSS %s MB',
-                        _parent_rss_mb())
+            logger.warning('MEMORY capture spawn: parent RSS %s MB',
+                           _parent_rss_mb())
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, **kwargs)
             try:
                 _stdout, stderr = await asyncio.wait_for(
                     proc.communicate(), timeout=240)
-                logger.info(
-                    'capture subprocess done (rc=%s): parent RSS %s MB; %s',
+                logger.warning(
+                    'MEMORY capture done (rc=%s): parent RSS %s MB; %s',
                     proc.returncode, _parent_rss_mb(),
                     (stderr or b'').decode('utf-8', 'replace').strip()[-200:])
             except asyncio.TimeoutError:

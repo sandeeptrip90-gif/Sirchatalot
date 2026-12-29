@@ -5186,7 +5186,7 @@ async function renderPayment(){
   const batchCount=batchLimit||tpls.length;
   const payGroupPicks=(activeGroups()||[]).map(g=>`<label class="pick"><input type="checkbox" data-pay-group="${esc(g.chat_id)}" ${p.groups.has(String(g.chat_id))?'checked':''}><span class="nm">${esc(g.title||g.chat_id)}<small class="sub">${esc(g.chat_id)} · ${esc(g.status)}</small></span></label>`).join('')||'<div class="hint">No groups yet — add the bot to a group first.</div>';
   const payUserPicks=((state.users||[]).filter(u=>u.can_dm!==false)).map(u=>`<label class="pick"><input type="checkbox" data-pay-user="${esc(u.id)}" ${p.users.has(String(u.id))?'checked':''}><span class="nm">${esc(u.name||('User '+u.id))}<small class="sub">${esc(u.username?'@'+u.username:'id '+u.id)}</small></span></label>`).join('')||'<div class="hint">No users yet — they appear after messaging the bot.</div>';
-  const payTemplateOptions=`<option value="all" ${selectedTarget==='all'?'selected':''}>Batch — all templates (${batchCount} image${batchCount===1?'':'s'})</option>`+`<option value="" ${selectedTarget===''?'selected':''}>Random template (single)</option>`+tpls.map(t=>`<option value="${esc(t.id)}" ${selectedTarget===String(t.id)?'selected':''}>${esc(t.label)}</option>`).join('');
+  const payTemplateOptions=`<option value="" ${selectedTarget===''?'selected':''}>Random template (har image random)</option>`+`<option value="all" ${selectedTarget==='all'?'selected':''}>All templates — batch (${batchCount} image${batchCount===1?'':'s'})</option>`+tpls.map(t=>`<option value="${esc(t.id)}" ${selectedTarget===String(t.id)?'selected':''}>${esc(t.label)}</option>`).join('');
   const tzSel=(v)=>`<option value="Asia/Kolkata" ${v==='Asia/Kolkata'?'selected':''}>Asia/Kolkata (IST)</option><option value="Asia/Dubai" ${v==='Asia/Dubai'?'selected':''}>Asia/Dubai</option><option value="America/New_York" ${v==='America/New_York'?'selected':''}>America/New_York</option><option value="Europe/London" ${v==='Europe/London'?'selected':''}>Europe/London</option><option value="" ${v===''?'selected':''}>Server time (UTC on Render)</option>`;
   const paySchedTz=state.pay.schTz===undefined?'Asia/Kolkata':state.pay.schTz;
   const fmtIv=(m)=>{m=num(m);return m&&m%60===0?(m/60)+'h':m+'m';};
@@ -5233,8 +5233,9 @@ async function renderPayment(){
     <div class="comp-title">Receipt</div>
     <div class="grid g2" style="align-items:start">
       <div>
-        <div class="field"><label>Template</label><select id="payTemplate">${payTemplateOptions}</select>
-          <button class="btn sm soft wide" data-act="pay-generate" style="margin-top:6px">${icon('i-image')}Generate preview</button></div>
+        <div class="field"><label>Preview</label>
+          <button class="btn sm soft wide" data-act="pay-generate">${icon('i-image')}Generate preview</button>
+          <div class="hint" style="margin-top:6px">Template neeche Send-to section me choose karo.</div></div>
         ${p.image?`<div class="hint" style="text-align:center;margin-top:8px">${esc(p.caption||'')}</div>
         <div class="row" style="margin-top:9px;justify-content:center"><a class="btn sm soft" href="${p.image}" download="payment-screenshot.jpg">${icon('i-down')}Download JPG</a></div>`:''}
         ${txHtml}
@@ -5330,6 +5331,8 @@ async function renderPayment(){
         <button type="button" class="btn sm ghost" data-act="pay-select-none">Clear</button>
       </div>
     </div>
+    <div class="field"><label>Template</label><select id="payTemplate">${payTemplateOptions}</select>
+      <div class="hint">Koi bhi template choose karke usi ki multiple images bhej sakte ho — count neeche "Images in one broadcast" se control hoga. Random template bhi utni hi images dega (har image random design).</div></div>
     <div class="f2">
       <div class="field"><label>Sending mode</label><select id="paySendMode">${opt('batch',cfg.sending_mode)}${opt('continuous',cfg.sending_mode)}</select></div>
       <div class="field"><label>Images in one broadcast (0 = all templates)</label><input id="payBatchLimit" type="number" min="0" max="100" value="${esc(cfg.batch_limit||0)}"><div class="hint">Yahi count is broadcast par turant apply hoga — save alag se nahi karna.</div></div>
@@ -5522,6 +5525,14 @@ function paySourceTarget(){
   const sel=$('#payTemplate');
   if(sel)return sel.value;
   return state.pay?.targetTemplate===undefined?'all':state.pay.targetTemplate;
+}
+function payEffectiveCount(target){
+  // Images that will go out in ONE broadcast for this template choice:
+  // 'all' -> batch_limit (0 = every template once); any other choice
+  // (specific template ya random) -> batch_limit images (0/blank = 1).
+  const imgs=Number($('#payBatchLimit')?.value||0);
+  if(target==='all')return imgs||(state.pay?.data?.templates||[]).length||1;
+  return imgs>0?imgs:1;
 }
 async function payGenerate(template,btn){
   let tpl=template||$('#payTemplate')?.value||'';
@@ -5721,10 +5732,11 @@ function payConfirmSummary(mode){
   const data=state.pay?.data||{};
   const tpls=data.templates||[];
   const batchLimit=num(formCfg.batch_limit);
-  const tplCount=target==='all'?(batchLimit||tpls.length):1;
+  const tplCount=payEffectiveCount(target);
   const tplLabel=target==='all'
     ?`All templates — ${tplCount} image${tplCount===1?'':'s'} per recipient`
-    :(target?payTemplateLabel(target):'Random template — 1 image');
+    :(target?`${payTemplateLabel(target)} × ${tplCount} image${tplCount===1?'':'s'} per recipient`
+            :`Random template × ${tplCount} image${tplCount===1?'':'s'} per recipient`);
   const amount=formCfg.custom_amount!=null
     ?`Fixed ₹${Number(formCfg.custom_amount).toLocaleString('en-IN')}`
     :`Random ₹${num(formCfg.amount_min).toLocaleString('en-IN')}–₹${num(formCfg.amount_max).toLocaleString('en-IN')} (${formCfg.amount_rounding==='hundreds'?'nearest ₹100':'nearest ₹1,000'})`;
@@ -5798,7 +5810,8 @@ async function payConfirmOk(btn){
 async function payBroadcastNow(btn){
   if(state.pay?.busy)return;
   const target=paySourceTarget();
-  const batch=target==='all';
+  const effCount=payEffectiveCount(target);
+  const batch=target==='all'||effCount>1;
   const {rec,caption}=payDispatchFields();
   // No recipients selected = all allowed groups; the confirm overlay
   // already showed that target explicitly before this runs.
@@ -5807,9 +5820,9 @@ async function payBroadcastNow(btn){
   try{
     const r=await post('/api/broadcasts',{
       kind:'payment_screenshot',payment_screenshot:true,
-      payment_template:(batch||target==='random')?'':target,
+      payment_template:(target==='all'||target==='random'||!target)?'':target,
       payment_batch:batch,
-      batch_limit:Number($('#payBatchLimit')?.value||0),
+      batch_limit:effCount,
       text:caption,group_ids:rec.groups,user_ids:rec.users,
       all_users:rec.allUsers,audience:rec.audience
     });
@@ -5839,7 +5852,7 @@ async function payAddSchedule(btn){
       hour,minute,date,timezone:tz,
       kind:'payment_screenshot',payment_screenshot:true,
       payment_template:target==='all'?'':target,
-      payment_batch:target==='all',
+      payment_batch:(target==='all'||payEffectiveCount(target)>1),
       text:caption,payment_ai_prompt:aiPrompt,
       group_ids:rec.groups,user_ids:rec.users,all_users:rec.allUsers,
       audience:rec.audience,
@@ -5873,7 +5886,7 @@ async function payAddInterval(btn){
       hour:0,minute:0,date:'',timezone:tz,
       kind:'payment_screenshot',payment_screenshot:true,
       payment_template:target==='all'?'':target,
-      payment_batch:target==='all',
+      payment_batch:(target==='all'||payEffectiveCount(target)>1),
       text:caption,payment_ai_prompt:aiPrompt,
       interval_minutes:minutes,
       group_ids:rec.groups,user_ids:rec.users,all_users:rec.allUsers,

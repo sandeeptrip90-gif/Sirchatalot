@@ -741,6 +741,13 @@ class ScheduleService:
         batch = bool(entry.get('payment_batch')) or template_id.casefold() == 'all'
         if template_id.casefold() in ('', 'random', 'all'):
             template_id = ''
+        elif batch:
+            # Batch of ONE chosen template: repeat that design (fresh
+            # transaction data per image) instead of cycling all designs.
+            chosen = [t for t in templates
+                      if str(t.get('id')) == template_id]
+            if chosen:
+                templates = chosen
         caption_override = str(entry.get('text') or '').strip()
         ai_prompt = str(entry.get('payment_ai_prompt') or '').strip()
         if ai_prompt:

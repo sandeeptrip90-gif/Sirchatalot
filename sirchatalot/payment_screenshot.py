@@ -1453,28 +1453,33 @@ class PaymentScreenshotService:
                              on_error=None) -> list[dict[str, Any]]:
         '''Generate receipts for a batch run.
 
-        An explicit template id returns that single receipt. Blank, 'all' or
-        'random' generates `limit` images (0 = every template once; positive
-        repeats shuffled templates when the count exceeds the template count).
+        An explicit template id generates `limit` fresh receipts OF THAT
+        TEMPLATE (limit from the argument or cfg batch_limit; 0/missing
+        means 1). Blank, 'all' or 'random' generates `limit` images
+        across templates (0 = every template once; positive repeats
+        shuffled templates when the count exceeds the template count).
         `on_error(meta, exc)` is called for templates that fail to render.'''
         cfg = config or await self.get_config()
-        wanted = str(template_id or '').strip()
-        if wanted and wanted.casefold() not in ('all', 'random'):
-            meta = resolve_template(wanted)
-            results = []
-            try:
-                results.append(await self.generate(meta['id'], config=cfg))
-            except Exception as exc:
-                if on_error is not None:
-                    on_error(meta, exc)
-                else:
-                    raise
-            return results
         if limit is None:
             try:
                 limit = int(cfg.get('batch_limit') or 0)
             except (TypeError, ValueError):
                 limit = 0
+        wanted = str(template_id or '').strip()
+        if wanted and wanted.casefold() not in ('all', 'random'):
+            meta = resolve_template(wanted)
+            count = limit if limit and limit > 0 else 1
+            results = []
+            for _ in range(count):
+                try:
+                    results.append(await self.generate(meta['id'],
+                                                       config=cfg))
+                except Exception as exc:
+                    if on_error is not None:
+                        on_error(meta, exc)
+                    else:
+                        raise
+            return results
         order = batch_template_order(self.templates(), limit)
         results = []
         for meta in order:

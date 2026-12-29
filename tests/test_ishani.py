@@ -1820,6 +1820,23 @@ async def test_payment_screenshot_broadcast_and_schedules(api, db, monkeypatch):
         'batch_limit': 101,
         'text': 'Too many', 'group_ids': ['-100'], 'audience': 'groups'})
     assert bad_limit.status == 400
+    # Chosen template × N: batching one specific template generates
+    # that many fresh receipts OF THAT template.
+    state0 = await (await api.get('/api/payment-screenshot')).json()
+    chosen_id = state0['templates'][0]['id']
+    before_chosen = len(photos)
+    gen_before = len(gen_calls)
+    chosen_resp = await api.post('/api/broadcasts', json={
+        'actor_id': 999, 'payment_screenshot': True,
+        'payment_template': chosen_id, 'payment_batch': True,
+        'batch_limit': 3,
+        'text': 'Chosen template ×3', 'group_ids': ['-100'],
+        'audience': 'groups'})
+    assert chosen_resp.status == 200
+    chosen = await chosen_resp.json()
+    assert chosen['ok'] is True and chosen['sent'] == 1
+    assert len(photos) - before_chosen == 3
+    assert gen_calls[gen_before:] == [chosen_id] * 3
     unknown = await api.post('/api/broadcasts', json={
         'actor_id': 999, 'payment_screenshot': True,
         'payment_template': 'missing', 'group_ids': ['-100']})
@@ -5739,7 +5756,12 @@ def test_payment_single_section_and_confirm_overlay_markers():
     caption_at = html.index('id="payCaption"')
     mode_at = html.index('id="paySendMode"')
     assert send_to_at < mode_at < caption_at
-    assert "batch_limit:Number($('#payBatchLimit')" in html
+    assert 'batch_limit:effCount' in html
+    assert 'payEffectiveCount' in html
+    # The single template selector now lives in the Send-to section,
+    # before Sending mode, so any template can batch multiple images.
+    template_at = html.index('id="payTemplate"')
+    assert send_to_at < template_at < mode_at
 
 
 def test_dashboard_efficiency_markers_present():

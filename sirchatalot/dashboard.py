@@ -896,6 +896,11 @@ class DashboardServer:
             if search and search not in name.lower() and search not in uid:
                 continue
             updated = (histories.get(iid) or {}).get('updated_at')
+            _profile = profile or {}
+            _seen = bool(_profile.get('private_seen_at')
+                         or _profile.get('private_welcome_at'))
+            _messages = int((stats_by_id.get(iid) or {}).get(
+                'messages_sent', 0) or 0)
             result.append({
                 'id': uid, 'name': name,
                 'username': (profile or {}).get('username'),
@@ -916,6 +921,13 @@ class DashboardServer:
                      or (profile or {}).get('private_welcome_at')
                      or iid in histories)
                     and not (profile or {}).get('bot_blocked_at')),
+                # Stricter recipient gate for pickers: the user actually
+                # opened a private chat / pressed Start (seen/welcome
+                # stamp) or has real bot replies (messages_sent > 0).
+                # A lone history doc (e.g. created by a dashboard DM
+                # attempt) is not enough to call someone bot-started.
+                'bot_started': bool(
+                    _seen or _messages > 0),
                 'lead': leads_mod.snapshot(
                     (profile or {}).get('lead'), lead_cfg),
                 # Telegram-style unread ("user has a query, please check"):
@@ -7952,22 +7964,40 @@ class DashboardServer:
         if payment_schedule:
             requested = str(body.get('payment_template') or '').strip()
             requested_batch = bool(body.get('payment_batch'))
-            if requested_batch or requested.casefold() == 'all':
-                payment_template = ''
-                payment_template_name = 'All templates'
-                payment_batch = True
-            elif requested.casefold() in ('', 'random'):
+            if requested.casefold() == 'random':
+                # Random design per image (batch repeats random pool,
+                # it must NOT become the all-templates batch).
                 payment_template = ''
                 payment_template_name = 'Random receipt'
-            else:
+                payment_batch = requested_batch
+            elif requested and requested.casefold() not in ('', 'random', 'all'):
                 meta = next(
                     (m for m in self._pay_screenshot_service().templates()
                      if str(m.get('id')) == requested), None)
                 if meta is None:
                     return self._fail('Payment screenshot template not found', 404)
+                # A chosen template + batch = repeat THAT design per
+                # image (not all templates).
                 payment_template = requested
                 payment_template_name = str(meta.get('label') or requested)
+                payment_batch = requested_batch
+            elif requested_batch or requested.casefold() == 'all':
+                payment_template = ''
+                payment_template_name = 'All templates'
+                payment_batch = True
+            else:
+                payment_template = ''
+                payment_template_name = 'Random receipt'
             kind = 'payment_screenshot'
+        try:
+            schedule_batch_limit = int(body.get('batch_limit')
+                                       if body.get('batch_limit') is not None
+                                       else 0)
+        except (TypeError, ValueError):
+            return self._fail('batch_limit must be a whole number')
+        if not 0 <= schedule_batch_limit <= 100:
+            return self._fail(
+                'batch_limit must be between 0 and 100 (0 = all templates)')
         if not payment_schedule and not text and not ai_prompt_early:
             return self._fail('Message text is required')
         # Inline buttons: explicit body buttons win; otherwise snapshot the
@@ -8047,6 +8077,7 @@ class DashboardServer:
             'payment_template': payment_template,
             'payment_template_name': payment_template_name,
             'payment_batch': payment_batch,
+            'batch_limit': schedule_batch_limit if payment_schedule else 0,
             'payment_ai_prompt': str(body.get('payment_ai_prompt') or '').strip()[:500],
             'interval_minutes': interval_minutes,
             'created_at': str(body.get('created_at') or '')

@@ -1216,7 +1216,7 @@ let toastTimer=null;
 const state={
   users:[],groups:[],defaults:{},broadcasts:[],schedules:[],templates:[],status:null,stats:null,
   telegram:null,models:null,persona:null,behaviour:null,chat:[],chatLoaded:false,
-  sendingChat:false,replyTo:null,section:'overview',audienceTab:'users',
+  sendingChat:false,replyTo:null,section:'overview',audienceTab:'users',_viewSeq:0,_viewKey:'',
   userChatId:null,userChatMsgs:[],userChatName:'',userReplyTo:null,
   audOnlyWaiting:false,attention:{waiting_users:0,unread_messages:0,users:[]},
   _attnPrevTotal:0,_attnAudioCtx:null,_attnSoundReady:false,_attnTimer:null,_attnBusy:false,
@@ -1477,6 +1477,7 @@ async function loadCore(){
   const live=new Set(activeGroups().map(g=>String(g.chat_id)));
   [...state.bc.groups].forEach(id=>{if(!live.has(id))state.bc.groups.delete(id)});
   state._attnPrevTotal=(state.users||[]).reduce((a,u)=>a+num(u.unread_count),0);
+  if(results[1].status==='fulfilled')pruneBcUsers();
   hydrateBot();syncAttentionUI();
 }
 function audSkeletonHtml(){
@@ -1517,17 +1518,23 @@ function syncNavFade(){
   n.classList.toggle('scroll-fade',n.scrollTop<max-2);
   n.classList.toggle('scroll-fade-top',n.scrollTop>2);
 }
+function viewIsCurrent(seq){return state._viewSeq===seq}
 function route(){
   let key=(location.hash||'#overview').slice(1).split('?')[0]||'overview';
   if(key==='users'||key==='groups')state.audienceTab=key;
   if(key==='automation')state.bcHubTab='automation';
   key=ALIAS[key]||key;
   if(!SECTIONS[key])key='overview';
+  // Every navigation bumps the sequence: async renderers capture it
+  // and abort before writing if the operator has already moved to
+  // another page (prevents Knowledge overwriting Behaviour, etc.).
+  const seq=++state._viewSeq;
+  state._viewKey=key;
   state.section=key;
   $$('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.nav===key));
   $('#sidebar').classList.remove('on');
   closeDrawer();
-  const renderNow=()=>Promise.resolve(SECTIONS[key].render()).catch(e=>{ $('#view').innerHTML=`<div class="card"><div class="empty">${esc(e.message)}</div></div>`; });
+  const renderNow=()=>Promise.resolve(SECTIONS[key].render()).catch(e=>{ if(viewIsCurrent(seq))$('#view').innerHTML=`<div class="card"><div class="empty">${esc(e.message)}</div></div>`; });
   // Audience: paint instantly (cached data, or a skeleton on first
   // visit), then refresh only users/groups in the background so a
   // just-added group still shows up without a manual page reload.
@@ -1657,7 +1664,8 @@ async function renderOverview(){
   syncBotSwitcher();
 }
 /* ---------- AI Studio ---------- */
-async function renderStudio(){
+async function renderStudio(opts={}){
+  const seq=state._viewSeq;
   state.chatLoaded=false;
   $('#view').innerHTML=`<div class="studio">
     <section class="card chat-card">
@@ -1754,7 +1762,7 @@ async function renderStudio(){
                   <button data-act="bc-tab" data-tab="groups" class="on">Groups <b id="bcGroupN">0</b></button>
                   <button data-act="bc-tab" data-tab="users">Users <b id="bcUserN">0</b></button>
                 </div>
-                <label class="check" style="padding:6px 9px;font-size:10.5px" title="Master only"><input type="checkbox" id="bcAllUsers" onchange="onAllUsers(this.checked)">All users</label>
+                <label class="check" style="padding:6px 9px;font-size:10.5px" title="Master only"><input type="checkbox" id="bcAllUsers" onchange="onAllUsers(this.checked)">All started users</label>
               </div>
               <input id="bcSearch" placeholder="Search groups or users…" oninput="renderBcPicks()" style="margin-bottom:2px">
               <div class="pick-list" id="bcPicks"></div>
@@ -1797,7 +1805,12 @@ async function renderStudio(){
   loadBcForm();applyBcFormDom();
   try{const bd=localStorage.getItem(BC_DRAFT_KEY);if(bd&&$('#bcText'))$('#bcText').value=bd;}catch(e){}
   renderMedia();renderBcButtons();renderBcPicks();updateWho();onBcText();
+  // Broadcast hub reuses this composer but must not show/load the AI
+  // Studio conversation first (slow, useless there): callers pass
+  // skipChatLoad to extract the composer synchronously instead.
+  if(opts.skipChatLoad)return;
   await refreshChat();
+  if(!viewIsCurrent(seq))return;
   loadSessions();loadToolToggles();
 }
 async function renderBroadcast(){
@@ -1807,16 +1820,21 @@ async function renderBroadcast(){
      studio once, then moving its composer card into the page (no
      duplicated markup to drift apart). The overlay in AI Studio keeps
      working. Template/Automation tabs are dedicated renderers. */
+  const seq=state._viewSeq;
   const tab=state.bcHubTab||'broadcast';
   if(tab==='templates')return renderBroadcastTemplates();
   if(tab==='automation'){
     await renderAutomation();
-    const view=$('#view');
+    if(!viewIsCurrent(seq))return;
     const head=document.querySelector('#view .card-h');
     if(head)head.insertAdjacentHTML('afterend',bcHubTabsHtml());
     return;
   }
-  await renderStudio();
+  // Build the composer WITHOUT loading the studio conversation: the
+  // old path awaited refreshChat() first, so Broadcast showed the
+  // blank "Loading conversation…" chat for seconds before swapping.
+  await renderStudio({skipChatLoad:true});
+  if(!viewIsCurrent(seq))return;
   const modal=document.querySelector('#bcOverlay .bc-modal');
   const view=$('#view');
   if(!modal||!view)return;
@@ -1965,7 +1983,9 @@ function renderScheduleFromTemplate(tplId){
   });
 }
 async function renderBroadcastTemplates(){
+  const seq=state._viewSeq;
   await loadTemplates();
+  if(!viewIsCurrent(seq))return;
   const cards=state.templates.map(t=>{
     const media=t.has_media?`<div class="bct-thumb">${String(t.media_type||'').startsWith('image/')?`<img src="/api/broadcast-templates/${esc(t.id)}/media" alt="">`:`<span>${esc(t.kind)} · ${esc(t.media_name||'media')}</span>`}</div>`:`<div class="bct-thumb">${icon('i-send')}</div>`;
     return `<div class="bct-card">${media}<div class="bct-body">
@@ -3214,13 +3234,14 @@ async function resolveApproval(el){
 }
 /* ---------- composer ---------- */
 const BC_FORM_KEY='sirchatalot.bcForm';
+function bcFormKey(){return BC_FORM_KEY+':'+(state.currentBotId||'primary')}
 function saveBcForm(){
   if(!state._bcFormLoaded)return;
   try{
     const m=state.bc.media;
     const media=m?{token:m.token||m.media_token||'',filename:m.filename||'',kind:m.kind||'',content_type:m.content_type||'',size:m.size||0,url:(m.url&&!String(m.url).startsWith('blob:'))?m.url:''}:null;
     const mediaList=(state.bc.mediaList||[]).map(x=>({token:x.token||x.media_token||'',filename:x.filename||'',kind:x.kind||'',content_type:x.content_type||'',size:x.size||0,url:(x.url&&!String(x.url).startsWith('blob:'))?x.url:''})).filter(x=>x.token||x.filename);
-    localStorage.setItem(BC_FORM_KEY,JSON.stringify({
+    localStorage.setItem(bcFormKey(),JSON.stringify({
       groups:[...state.bc.groups],users:[...state.bc.users],allUsers:!!state.bc.allUsers,tab:state.bc.tab,
       schedule:!!state.bc.schedule,time:state.bc.time||$('#bcTime')?.value||'09:00',date:state.bc.date||$('#bcDate')?.value||'',
       media,mediaList,aiToken:state.bc.aiToken||'',buttons:bcCleanButtons(state.bc.buttons||[])
@@ -3231,7 +3252,7 @@ function loadBcForm(){
   if(state._bcFormLoaded)return;
   state._bcFormLoaded=true;
   try{
-    const d=JSON.parse(localStorage.getItem(BC_FORM_KEY)||'null');if(!d)return;
+    const d=JSON.parse(localStorage.getItem(bcFormKey())||'null');if(!d)return;
     if(Array.isArray(d.groups))state.bc.groups=new Set(d.groups.map(String));
     if(Array.isArray(d.users))state.bc.users=new Set(d.users.map(String));
     state.bc.allUsers=!!d.allUsers;
@@ -3245,9 +3266,10 @@ function loadBcForm(){
       state.bc.mediaList=d.mediaList.map(x=>({...x,token:x.token||x.media_token||'',url:x.url||''}));
       state.bc.media=state.bc.mediaList[0];
     }
-    // Drop restored selections that no longer exist (left groups / gone users).
+    // Drop restored selections that no longer exist (left groups / gone
+    // users) or are not real bot-started recipients on THIS bot.
     if(state.groups?.length){const live=new Set(activeGroups().map(g=>String(g.chat_id)));state.bc.groups=new Set([...state.bc.groups].filter(id=>live.has(id)));}
-    if(state.users?.length){const known=new Set(state.users.map(u=>String(u.id)));state.bc.users=new Set([...state.bc.users].filter(id=>known.has(id)));}
+    pruneBcUsers();
   }catch(e){}
 }
 function applyBcFormDom(){
@@ -3268,11 +3290,19 @@ function onBcText(){
   saveBcForm();
   updateWho();
 }
+function isBcUser(u){return !!(u&&u.can_dm===true&&u.bot_started===true)}
+function pruneBcUsers(){
+  if(!state.users?.length)return;
+  const ok=new Set(state.users.filter(isBcUser).map(u=>String(u.id)));
+  state.bc.users=new Set([...(state.bc.users||[])].filter(id=>ok.has(String(id))));
+  if(state.pay?.users)state.pay.users=new Set([...state.pay.users].filter(id=>ok.has(String(id))));
+}
 function renderBcPicks(){
   const box=$('#bcPicks');if(!box)return;
+  pruneBcUsers();
   const q=($('#bcSearch')?.value||'').trim().toLowerCase();
   const tab=state.bc.tab;
-  const items=tab==='groups'?activeGroups().map(g=>({id:String(g.chat_id),name:g.title||g.chat_id,sub:g.chat_id+' · '+g.status})):state.users.filter(u=>u.can_dm!==false).map(u=>({id:String(u.id),name:u.name||('User '+u.id),sub:u.username?'@'+u.username:'id '+u.id}));
+  const items=tab==='groups'?activeGroups().map(g=>({id:String(g.chat_id),name:g.title||g.chat_id,sub:g.chat_id+' · '+g.status})):state.users.filter(isBcUser).map(u=>({id:String(u.id),name:u.name||('User '+u.id),sub:u.username?'@'+u.username:'id '+u.id}));
   const sel=tab==='groups'?state.bc.groups:state.bc.users;
   const rows=items.filter(x=>!q||(x.name+' '+x.sub).toLowerCase().includes(q));
   box.innerHTML=rows.length?rows.map(x=>`<label class="pick"><input type="checkbox" data-pick="${tab}" data-id="${esc(x.id)}" ${sel.has(x.id)?'checked':''}><span class="nm">${esc(x.name)}<small class="sub">${esc(x.sub)}${tab==='users'?' · bot started':''}</small></span></label>`).join(''):`<div class="empty" style="padding:14px">${tab==='groups'?'No groups yet — add the bot to a group.':'No started users yet — sirf woh users dikhte hain jinhone bot start kiya hai.'}</div>`;
@@ -4204,14 +4234,17 @@ function renderRagFiles(){
     </div>`).join(''):`<div class="empty">${all.length?'No documents match that search.':'No knowledge yet — upload a document or save a note.'}</div>`;
 }
 async function renderKnowledge(){
+  const seq=state._viewSeq;
   const view=$('#view');
   view.innerHTML=`<div class="card"><div class="empty">Loading knowledge base…</div></div>`;
   let d;
   try{d=await loadRag(true)}
   catch(e){
+    if(!viewIsCurrent(seq))return;
     view.innerHTML=`<section class="card"><div class="card-h"><div class="ci" style="background:rgba(34,211,238,.12);color:#67e8f9;border-color:rgba(34,211,238,.18)">${icon('i-db')}</div><div><h2>Knowledge base</h2><p>Documents and notes the AI retrieves while answering.</p></div></div><div class="empty">Could not load the knowledge base.<br><span class="hint">${esc(e.message)}</span><br><br><button class="btn sm" data-act="refresh">${icon('i-refresh')}Retry</button></div></section>`;
     return;
   }
+  if(!viewIsCurrent(seq))return;
   const files=d.files||[],cfg=d.config||{},shared=files.filter(f=>f.owner==='common').length;
   const vectorLive=!!d.vector_working;
   const drift=!!(d.fingerprint&&d.stored_fingerprint&&d.fingerprint!==d.stored_fingerprint);
@@ -4483,7 +4516,9 @@ async function ensurePersona(){
   if(!state.behaviour)state.behaviour=await api('/api/behaviour');
 }
 async function renderBehaviour(){
+  const seq=state._viewSeq;
   await ensurePersona();
+  if(!viewIsCurrent(seq))return;
   const d=state.persona||{},p=d.persona||{},beh=d.behaviour||{},q=beh.quality||{},learn=d.learning||{},per=d.personal||{},b=state.behaviour||{},chat=b.chat||{};
   // ONE instruction box (Sarvam-style): this single text controls the whole
   // agent. Fixed semantic sections + explicit Guardrails precedence are
@@ -5165,12 +5200,16 @@ function payReadConfig(){
   };
 }
 async function renderPayment(){
+  const seq=state._viewSeq;
   let d;
   try{d=await api('/api/payment-screenshot');}
   catch(e){
+    if(!viewIsCurrent(seq))return;
     $('#view').innerHTML=`<section class="card"><div class="card-h"><div class="ci">${icon('i-receipt')}</div><div><h2>Payment Screenshot</h2><p>Generate realistic UPI payment receipt snapshots and send them to Telegram.</p></div></div><div class="empty">Could not load payment screenshot settings.<br><span class="hint">${esc(e.message)}</span><br><br><button class="btn sm" data-act="pay-refresh">${icon('i-refresh')}Retry</button></div></section>`;
     return;
   }
+  if(!viewIsCurrent(seq))return;
+  pruneBcUsers();
   state.pay=state.pay||{};
   state.pay.groups=state.pay.groups||new Set();
   state.pay.users=state.pay.users||new Set();
@@ -5185,7 +5224,9 @@ async function renderPayment(){
   const batchLimit=num(cfg.batch_limit);
   const batchCount=batchLimit||tpls.length;
   const payGroupPicks=(activeGroups()||[]).map(g=>`<label class="pick"><input type="checkbox" data-pay-group="${esc(g.chat_id)}" ${p.groups.has(String(g.chat_id))?'checked':''}><span class="nm">${esc(g.title||g.chat_id)}<small class="sub">${esc(g.chat_id)} · ${esc(g.status)}</small></span></label>`).join('')||'<div class="hint">No groups yet — add the bot to a group first.</div>';
-  const payUserPicks=((state.users||[]).filter(u=>u.can_dm!==false)).map(u=>`<label class="pick"><input type="checkbox" data-pay-user="${esc(u.id)}" ${p.users.has(String(u.id))?'checked':''}><span class="nm">${esc(u.name||('User '+u.id))}<small class="sub">${esc(u.username?'@'+u.username:'id '+u.id)}</small></span></label>`).join('')||'<div class="hint">No users yet — they appear after messaging the bot.</div>';
+  const payUserPicks=((state.users||[]).filter(isBcUser)).map(u=>`<label class="pick"><input type="checkbox" data-pay-user="${esc(u.id)}" ${p.users.has(String(u.id))?'checked':''}><span class="nm">${esc(u.name||('User '+u.id))}<small class="sub">${esc(u.username?'@'+u.username:'id '+u.id)} · bot started</small></span></label>`).join('')||'<div class="hint">No started users yet — they appear after messaging the bot.</div>';
+  const payEditGroupPicks=(activeGroups()||[]).map(g=>`<label class="pick"><input type="checkbox" data-pes-group="${esc(g.chat_id)}"><span class="nm">${esc(g.title||g.chat_id)}<small class="sub">${esc(g.chat_id)} · ${esc(g.status)}</small></span></label>`).join('')||'<div class="hint">No groups yet.</div>';
+  const payEditUserPicks=((state.users||[]).filter(isBcUser)).map(u=>`<label class="pick"><input type="checkbox" data-pes-user="${esc(u.id)}"><span class="nm">${esc(u.name||('User '+u.id))}<small class="sub">${esc(u.username?'@'+u.username:'id '+u.id)} · bot started</small></span></label>`).join('')||'<div class="hint">No started users yet.</div>';
   const payTemplateOptions=`<option value="" ${selectedTarget===''?'selected':''}>Random template (har image random)</option>`+`<option value="all" ${selectedTarget==='all'?'selected':''}>All templates — batch (${batchCount} image${batchCount===1?'':'s'})</option>`+tpls.map(t=>`<option value="${esc(t.id)}" ${selectedTarget===String(t.id)?'selected':''}>${esc(t.label)}</option>`).join('');
   const tzSel=(v)=>`<option value="Asia/Kolkata" ${v==='Asia/Kolkata'?'selected':''}>Asia/Kolkata (IST)</option><option value="Asia/Dubai" ${v==='Asia/Dubai'?'selected':''}>Asia/Dubai</option><option value="America/New_York" ${v==='America/New_York'?'selected':''}>America/New_York</option><option value="Europe/London" ${v==='Europe/London'?'selected':''}>Europe/London</option><option value="" ${v===''?'selected':''}>Server time (UTC on Render)</option>`;
   const paySchedTz=state.pay.schTz===undefined?'Asia/Kolkata':state.pay.schTz;
@@ -5200,7 +5241,7 @@ async function renderPayment(){
     <div class="grow"><b class="tt">${esc(s.payment_template_name||(s.payment_batch?'All templates (batch)':'Random receipt'))}${isInterval?' · auto every '+fmtIv(iv):''}</b>
       <div class="meta">${s.enabled?'<span class="badge lime">on</span>':'<span class="badge red">off</span>'} ${isInterval?'<span class="badge violet">interval</span>':'<span class="badge cyan">schedule</span>'} ${s.payment_batch?'<span class="badge lime">batch</span>':''} ${(s.group_ids||[]).length?s.group_ids.length+' group(s)':'verified groups'}${(s.user_ids||[]).length?' · '+s.user_ids.length+' user(s)':(s.all_users?' · all users':'')} · ${esc(s.timezone||'Asia/Kolkata')}${s.payment_ai_prompt?' · <span class="badge violet">AI caption</span>':''}${when}</div>
       ${(s.text||'').trim()?`<div class="hint" style="margin-top:3px">${esc(String(s.text).slice(0,90))}</div>`:''}</div>
-    <div class="row" style="gap:3px;flex:none"><button class="mini" data-act="pay-sch-toggle" data-id="${esc(s.id)}" data-on="${s.enabled?'0':'1'}">${s.enabled?'Disable':'Enable'}</button><button class="mini" data-act="pay-sch-del" data-id="${esc(s.id)}">✕</button></div>
+    <div class="row" style="gap:3px;flex:none"><button class="mini" data-act="pay-sch-edit" data-id="${esc(s.id)}">Edit</button><button class="mini" data-act="pay-sch-toggle" data-id="${esc(s.id)}" data-on="${s.enabled?'0':'1'}">${s.enabled?'Disable':'Enable'}</button><button class="mini danger" data-act="pay-sch-del" data-id="${esc(s.id)}">✕</button></div>
   </div>`;}).join(''):'<div class="hint">No payment schedules or auto-broadcasts yet.</div>';
   const preview=p.image
     ?`<img src="${p.image}" alt="Payment receipt preview" style="width:100%;max-width:300px;border-radius:16px;border:1px solid var(--line);display:block;margin:0 auto;box-shadow:0 10px 30px rgba(0,0,0,.25)">`
@@ -5381,7 +5422,43 @@ async function renderPayment(){
     <div class="comp-title">Payment schedules &amp; auto-broadcasts</div>
     <div id="payScheduleList" class="stack" style="gap:7px">${paySchedRows}</div>
   </section>
-  <div id="payConfirmOverlay" style="display:none;position:fixed;inset:0;z-index:120;background:rgba(2,5,12,.72);backdrop-filter:blur(6px);align-items:center;justify-content:center;padding:16px" data-act="pay-confirm-backdrop"></div>`;
+  <div id="payConfirmOverlay" style="display:none;position:fixed;inset:0;z-index:120;background:rgba(2,5,12,.72);backdrop-filter:blur(6px);align-items:center;justify-content:center;padding:16px" data-act="pay-confirm-backdrop"></div>
+  <div id="payEditOverlay" style="display:none;position:fixed;inset:0;z-index:125;background:rgba(2,5,12,.72);backdrop-filter:blur(6px);align-items:flex-start;justify-content:center;padding:16px;overflow-y:auto" data-act="pay-sch-edit-backdrop">
+    <div class="card" style="width:min(720px,100%);margin-top:20px;max-height:94dvh;overflow:auto">
+      <div class="card-h"><div class="ci" style="background:rgba(167,139,250,.12);color:#c4b5fd;border-color:rgba(167,139,250,.18)">${icon('i-edit')}</div><div><h2>Edit scheduled task</h2><p>Time, template, caption aur recipients badlo — Save par wahi schedule update hoga</p></div><div class="right"><button class="icon-btn" data-act="pay-sch-edit-close" title="Close">${icon('i-x')}</button></div></div>
+      <div class="f2">
+        <div class="field"><label>Mode</label><select id="pesMode" onchange="payEditModeSync(this.value)"><option value="schedule">Schedule (time par)</option><option value="interval">Auto interval (repeat)</option></select></div>
+        <div class="field"><label>Timezone</label><select id="pesTz">${tzSel('Asia/Kolkata')}</select></div>
+      </div>
+      <div id="pesScheduleFields" class="f2">
+        <div class="field"><label>Time</label><input type="time" id="pesTime" value="09:00"></div>
+        <div class="field"><label>Date (blank = daily)</label><input type="date" id="pesDate"></div>
+      </div>
+      <div id="pesIntervalFields" class="field" style="display:none"><label>Auto broadcast every</label>
+        <div class="row" style="gap:6px"><input id="pesIntervalValue" type="number" min="1" max="43200" style="flex:1"><select id="pesIntervalUnit" style="width:112px"><option value="minutes">Minutes</option><option value="hours">Hours</option></select></div>
+      </div>
+      <div class="f2">
+        <div class="field"><label>Template</label><select id="pesTemplate">${payTemplateOptions}</select></div>
+        <div class="field"><label>Images per send (0 = all templates)</label><input id="pesBatchLimit" type="number" min="0" max="100"></div>
+      </div>
+      <label class="check" style="margin-bottom:10px"><input type="checkbox" id="pesBatch">Multiple images (batch — chosen template repeat hoga)</label>
+      <div class="field"><label>Caption</label><textarea id="pesCaption" rows="3" placeholder="Leave blank to use each receipt's default caption"></textarea></div>
+      <div class="field"><label>AI caption topic (optional)</label>
+        <div class="row" style="gap:6px;align-items:center"><input id="pesAiPrompt" style="flex:1" placeholder="AI topic, e.g. Payment received for order #1042"><label class="check"><input type="checkbox" id="pesAiAuto">AI likhe har baar</label></div>
+      </div>
+      <div class="divider"></div>
+      <div class="comp-title">Recipients</div>
+      <label class="check" style="margin-bottom:8px"><input type="checkbox" id="pesAllUsers">All started users</label>
+      <div class="field"><label>Groups</label><div class="pick-list" id="pesGroups" style="max-height:130px">${payEditGroupPicks}</div></div>
+      <div class="field"><label>Users (bot-started)</label><div class="pick-list" id="pesUsers" style="max-height:130px">${payEditUserPicks}</div></div>
+      <label class="check" style="margin-right:14px"><input type="checkbox" id="pesNotify">Notify admin after each send</label>
+      <label class="check"><input type="checkbox" id="pesEnabled">Enabled</label>
+      <div class="row" style="margin-top:14px;gap:8px;justify-content:flex-end">
+        <button class="btn sm ghost" data-act="pay-sch-edit-close">Cancel</button>
+        <button class="btn primary sm" data-act="pay-sch-edit-save">${icon('i-check')}Save changes</button>
+      </div>
+    </div>
+  </div>`;
   clearInterval(state.pay.timer);
   state.pay.timer=setInterval(async()=>{
     if(state.section!=='payment'||!document.querySelector('#payLivePill')){clearInterval(state.pay.timer);return;}
@@ -5750,7 +5827,7 @@ function payConfirmSummary(mode){
     :`Random ₹${num(formCfg.amount_min).toLocaleString('en-IN')}–₹${num(formCfg.amount_max).toLocaleString('en-IN')} (${formCfg.amount_rounding==='hundreds'?'nearest ₹100':'nearest ₹1,000'})`;
   const nameOfUser=id=>{const u=(state.users||[]).find(x=>String(x.id)===String(id));return u?(u.name||('User '+id)):'User '+id;};
   const nameOfGroup=id=>{const g=(state.groups||[]).find(x=>String(x.chat_id)===String(id));return g?(g.title||id):String(id);};
-  const startedCount=(state.users||[]).filter(u=>u.can_dm).length;
+  const startedCount=(state.users||[]).filter(isBcUser).length;
   let targetText;
   if(rec.allUsers)targetText=`All started users (${startedCount} DM-able)`;
   else if(rec.groups.length||rec.users.length){
@@ -5886,8 +5963,9 @@ async function payAddSchedule(btn){
     await post('/api/schedule',{
       hour,minute,date,timezone:tz,
       kind:'payment_screenshot',payment_screenshot:true,
-      payment_template:target==='all'?'':target,
+      payment_template:target==='all'?'all':(target||'random'),
       payment_batch:(target==='all'||payEffectiveCount(target)>1),
+      batch_limit:payEffectiveCount(target),
       text:caption,payment_ai_prompt:aiPrompt,
       group_ids:rec.groups,user_ids:rec.users,all_users:rec.allUsers,
       audience:rec.audience,
@@ -5920,8 +5998,9 @@ async function payAddInterval(btn){
     await post('/api/schedule',{
       hour:0,minute:0,date:'',timezone:tz,
       kind:'payment_screenshot',payment_screenshot:true,
-      payment_template:target==='all'?'':target,
+      payment_template:target==='all'?'all':(target||'random'),
       payment_batch:(target==='all'||payEffectiveCount(target)>1),
+      batch_limit:payEffectiveCount(target),
       text:caption,payment_ai_prompt:aiPrompt,
       interval_minutes:minutes,
       group_ids:rec.groups,user_ids:rec.users,all_users:rec.allUsers,
@@ -5958,6 +6037,107 @@ async function payScheduleDelete(el){
     toast('Payment schedule removed');
     await renderPayment();
   }catch(e){toast(e.message,true);}
+}
+function payEditModeSync(mode){
+  const sched=$('#pesScheduleFields'),iv=$('#pesIntervalFields');
+  if(sched)sched.style.display=mode==='interval'?'none':'';
+  if(iv)iv.style.display=mode==='interval'?'':'none';
+}
+async function openPayScheduleEdit(id){
+  try{
+    let entry=(state.pay?.data?.payment_schedules||[]).find(x=>String(x.id)===String(id));
+    if(!entry){const d=await api('/api/schedule');entry=(d.schedules||[]).find(x=>String(x.id)===String(id));}
+    if(!entry)return toast('Schedule not found',true);
+    state.pay=state.pay||{};state.pay.editingSchedule=entry;
+    const iv=num(entry.interval_minutes);
+    const mode=iv>0?'interval':'schedule';
+    const set=(sel,v)=>{const el=$(sel);if(el)el.value=v;};
+    const setChecked=(sel,v)=>{const el=$(sel);if(el)el.checked=!!v;};
+    set('#pesMode',mode);payEditModeSync(mode);
+    set('#pesTime',`${String(entry.hour||0).padStart(2,'0')}:${String(entry.minute||0).padStart(2,'0')}`);
+    set('#pesDate',entry.date||'');
+    if(iv>=60&&iv%60===0){set('#pesIntervalValue',iv/60);set('#pesIntervalUnit','hours');}
+    else{set('#pesIntervalValue',iv||15);set('#pesIntervalUnit','minutes');}
+    const tzSelEl=$('#pesTz');
+    if(tzSelEl){
+      const tz=entry.timezone||'Asia/Kolkata';
+      if(![...tzSelEl.options].some(o=>o.value===tz)){
+        const opt=document.createElement('option');opt.value=tz;opt.textContent=tz;tzSelEl.appendChild(opt);
+      }
+      tzSelEl.value=tz;
+    }
+    const tplVal=entry.payment_batch&&!entry.payment_template?'all':(entry.payment_template||'');
+    set('#pesTemplate',tplVal);
+    setChecked('#pesBatch',!!entry.payment_batch&&tplVal!=='all');
+    set('#pesBatchLimit',entry.batch_limit!=null?entry.batch_limit:(state.pay?.data?.config?.batch_limit||0));
+    set('#pesCaption',entry.text||'');
+    set('#pesAiPrompt',entry.payment_ai_prompt||'');
+    setChecked('#pesAiAuto',!!entry.payment_ai_prompt);
+    setChecked('#pesAllUsers',!!entry.all_users);
+    const gids=new Set((entry.group_ids||[]).map(String));
+    const uids=new Set((entry.user_ids||[]).map(String));
+    $$('#pesGroups input[data-pes-group]').forEach(cb=>{cb.checked=gids.has(String(cb.dataset.pesGroup));});
+    $$('#pesUsers input[data-pes-user]').forEach(cb=>{cb.checked=uids.has(String(cb.dataset.pesUser));});
+    setChecked('#pesNotify',!!entry.notify_admin);
+    setChecked('#pesEnabled',entry.enabled!==false);
+    const ov=$('#payEditOverlay');if(ov)ov.style.display='flex';
+  }catch(e){toast(e.message,true);}
+}
+function closePayScheduleEdit(){
+  const ov=$('#payEditOverlay');
+  if(ov)ov.style.display='none';
+}
+async function savePayScheduleEdit(btn){
+  const entry=state.pay?.editingSchedule;
+  if(!entry)return toast('Schedule not found',true);
+  const mode=$('#pesMode')?.value||'schedule';
+  let hour=0,minute=0,date='',intervalMinutes=0;
+  if(mode==='interval'){
+    const raw=Number($('#pesIntervalValue')?.value||0);
+    const unit=$('#pesIntervalUnit')?.value||'minutes';
+    intervalMinutes=unit==='hours'?raw*60:raw;
+    if(!Number.isInteger(raw)||raw<1||!Number.isInteger(intervalMinutes)||intervalMinutes<1||intervalMinutes>43200)
+      return toast('Choose an interval between 1 minute and 720 hours',true);
+    hour=Number(entry.hour||0);minute=Number(entry.minute||0);
+  }else{
+    const t=($('#pesTime')?.value||'09:00').split(':');
+    hour=Number(t[0]);minute=Number(t[1]||0);
+    if(!Number.isInteger(hour)||!Number.isInteger(minute)||hour<0||hour>23||minute<0||minute>59)
+      return toast('Choose a valid schedule time',true);
+    date=$('#pesDate')?.value||'';
+  }
+  const tplVal=$('#pesTemplate')?.value||'';
+  const batch=tplVal==='all'||!!$('#pesBatch')?.checked;
+  const batchLimit=Number($('#pesBatchLimit')?.value||0);
+  if(!Number.isInteger(batchLimit)||batchLimit<0||batchLimit>100)
+    return toast('Images per send 0–100 ke beech me rakho',true);
+  const groups=$$('#pesGroups input[data-pes-group]:checked').map(cb=>String(cb.dataset.pesGroup));
+  const users=$$('#pesUsers input[data-pes-user]:checked').map(cb=>String(cb.dataset.pesUser));
+  const allUsers=!!$('#pesAllUsers')?.checked;
+  const caption=($('#pesCaption')?.value||'').trim().slice(0,1024);
+  const aiPrompt=$('#pesAiAuto')?.checked?(($('#pesAiPrompt')?.value||'').trim()||'Payment received — short friendly caption for a payment receipt screenshot'):'';
+  const audience=(groups.length&&(users.length||allUsers))?'all':((users.length||allUsers)?'users':'groups');
+  const load=payBtnLoad(btn,'Saving…');
+  try{
+    await post('/api/schedule',{
+      ...entry,id:entry.id,
+      hour,minute,date,timezone:$('#pesTz')?.value||'Asia/Kolkata',
+      kind:'payment_screenshot',payment_screenshot:true,
+      payment_template:tplVal==='all'?'all':(tplVal||'random'),
+      payment_batch:batch,batch_limit:batchLimit,
+      text:caption,payment_ai_prompt:aiPrompt,ai_prompt:'',
+      interval_minutes:intervalMinutes,
+      group_ids:groups,user_ids:users,all_users:allUsers,audience,
+      verified_only:!(groups.length||users.length||allUsers),
+      notify_admin:!!$('#pesNotify')?.checked,
+      enabled:!!$('#pesEnabled')?.checked,
+    });
+    closePayScheduleEdit();
+    toast('Schedule updated');
+    load.done('Saved — 100%');
+    await payWait(450);
+    await renderPayment();
+  }catch(e){load.restore();toast(e.message,true);}
 }
 async function payUseInBroadcast(btn){
   if(state.pay?.busy)return;
@@ -6210,7 +6390,7 @@ async function handleAction(act,el){
     case 'bc-tab':state.bc.tab=el.dataset.tab;if($('#bcSearch'))$('#bcSearch').value='';return renderBcPicks();
     case 'bc-select-all':{
       const q=($('#bcSearch')?.value||'').trim().toLowerCase();
-      const items=state.bc.tab==='groups'?activeGroups().map(g=>({id:String(g.chat_id),name:g.title||g.chat_id,sub:g.chat_id})):state.users.filter(u=>u.can_dm!==false).map(u=>({id:String(u.id),name:u.name||'',sub:u.username||''}));
+      const items=state.bc.tab==='groups'?activeGroups().map(g=>({id:String(g.chat_id),name:g.title||g.chat_id,sub:g.chat_id})):state.users.filter(isBcUser).map(u=>({id:String(u.id),name:u.name||'',sub:u.username||''}));
       const set=state.bc.tab==='groups'?state.bc.groups:state.bc.users;
       items.filter(x=>!q||(x.name+' '+x.sub).toLowerCase().includes(q)).forEach(x=>set.add(x.id));
       if(state.bc.tab==='users')state.bc.allUsers=false;
@@ -6301,6 +6481,10 @@ async function handleAction(act,el){
     case 'pay-use-broadcast':return payUseInBroadcast(el);
     case 'pay-ai-caption':return payAutoCaption(el);
     case 'pay-caption-clear':return payClearCaption();
+    case 'pay-sch-edit':return openPayScheduleEdit(el.dataset.id||'');
+    case 'pay-sch-edit-close':return closePayScheduleEdit();
+    case 'pay-sch-edit-save':return savePayScheduleEdit(el);
+    case 'pay-sch-edit-backdrop':if(e.target===el)return closePayScheduleEdit();return;
     case 'pay-sch-toggle':return payScheduleToggle(el);
     case 'pay-sch-del':return payScheduleDelete(el);
     case 'pay-tab':return paySwitchTab(el.dataset.tab||'groups');
@@ -6523,6 +6707,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&state.userToolsOpen){state.userToolsOpen=false;syncUserToolsPop();return;}
   if(e.key==='Escape'&&e.target.closest&&e.target.closest('input,textarea,select'))return;
   if(e.key==='Escape'&&document.querySelector('#bcOverlay.on')){closeBroadcast();return;}
+  if(e.key==='Escape'&&document.querySelector('#payEditOverlay')?.style.display==='flex'){closePayScheduleEdit();return;}
   if(e.key==='Escape'&&document.querySelector('#payDetailsOverlay')?.style.display==='flex'){closePayDetails();return;}
   if(e.key==='Escape'&&document.querySelector('#payConfirmOverlay')?.style.display==='flex'){closePayConfirm();return;}
   if(e.key==='Escape'&&document.querySelector('#imgGalleryOverlay.on')){closeImageGallery();return;}
@@ -6545,11 +6730,12 @@ syncNavFade();
     syncNavFade();
     if(location.hash==='#studio')setTimeout(()=>$('#chatInput')?.focus(),250);
     const bootSection=state.section;
+    const bootSeq=state._viewSeq;
     loadCore().then(()=>{
       syncAttentionUI();
       const typing=document.activeElement&&document.activeElement.closest
         &&document.activeElement.closest('input,textarea,select');
-      if(!typing&&state.section===bootSection&&SECTIONS[bootSection])
+      if(!typing&&state._viewSeq===bootSeq&&state.section===bootSection&&SECTIONS[bootSection])
         return SECTIONS[bootSection].render().catch(()=>{});
     }).catch(()=>{});
   }catch(e){

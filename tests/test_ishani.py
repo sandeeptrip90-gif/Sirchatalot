@@ -1687,9 +1687,10 @@ async def test_broadcast_multiple_photos_album_and_overlay_2x(api, db):
 
 
 async def test_broadcast_all_users_union_and_audience(api, db):
-    # Only DM-able users are broadcast targets: a private history or a
-    # private-seen stamp counts; stats-only / group-only traces do not
-    # (Telegram cannot deliver a DM until the user opens one).
+    # Only bot-started users are broadcast targets: a private-seen
+    # stamp or real bot replies (messages_sent > 0) counts; a lone
+    # history doc / group-only trace does not (Telegram cannot deliver
+    # a DM until the user opens one).
     await db.add_stats(777001, messages_sent=1)
     await db.save_history(777002, [{'role': 'user', 'content': 'hi there'}])
     await db.set_user_identity(777003, 'Third', 'third', private=True)
@@ -1697,9 +1698,13 @@ async def test_broadcast_all_users_union_and_audience(api, db):
         'actor_id': 999, 'kind': 'text', 'text': 'Hello everyone',
         'all_users': True, 'audience': 'users'})).json()
     assert sent['ok'] is True and sent['sent'] == 2 and sent['failed'] == 0
+    # all_users resolves through _all_user_ids (already eligible-only),
+    # so the history-only user is excluded before sending (skipped=0
+    # because candidates never included them).
+    assert sent['skipped'] == 0
     sent_chats = {kw['chat_id'] for kind, kw in api.moderation_calls
                   if kind == 'send_message'}
-    assert sent_chats == {777002, 777003}
+    assert sent_chats == {777001, 777003}
     # groups-only audience with no groups registered sends to nobody
     before = len(api.moderation_calls)
     denied = await api.post('/api/broadcasts', json={
@@ -5737,6 +5742,41 @@ async def test_indian_data_pools_fresh_every_generation():
     assert txn['receiver_account'][-4:].isdigit()
 
 
+async def test_payment_schedule_edit_preserves_identity_and_batch(api, db):
+    '''Editing a payment schedule (same id) updates time/template/
+    batch_limit in place, preserving created_at/last_run_at; a chosen
+    template + batch stays THAT template (not all-templates).'''
+    from sirchatalot.payment_screenshot import list_templates
+
+    tpl_id = list_templates()[0]['id']
+    created = await (await api.post('/api/schedule', json={
+        'hour': 9, 'minute': 30, 'date': '2026-12-31', 'timezone': 'Asia/Kolkata',
+        'kind': 'payment_screenshot', 'payment_screenshot': True,
+        'payment_template': tpl_id, 'payment_batch': True, 'batch_limit': 5,
+        'text': 'Edit me', 'group_ids': ['-100'], 'user_ids': [],
+        'all_users': False, 'audience': 'groups', 'verified_only': False,
+        'notify_admin': True, 'enabled': True, 'interval_minutes': 0})).json()
+    entry = created['schedule']
+    assert entry['payment_template'] == tpl_id
+    assert entry['payment_batch'] is True
+    assert entry['batch_limit'] == 5
+
+    edited = await (await api.post('/api/schedule', json={
+        **entry, 'hour': 18, 'minute': 45, 'date': '', 'batch_limit': 3,
+        'text': 'Edited caption'})).json()
+    upd = edited['schedule']
+    assert upd['id'] == entry['id']
+    assert upd['hour'] == 18 and upd['minute'] == 45
+    assert upd['text'] == 'Edited caption'
+    assert upd['batch_limit'] == 3
+    assert upd['payment_template'] == tpl_id
+    assert upd['payment_batch'] is True
+    assert upd['created_at'] == entry['created_at']
+    assert upd['last_run_at'] == entry['last_run_at']
+    schedules = (await (await api.get('/api/schedule')).json())['schedules']
+    assert sum(1 for s in schedules if s['id'] == entry['id']) == 1
+
+
 async def test_dashboard_responses_gzip_compressed(api):
     '''HTML/JSON dashboard responses are gzipped when the client
     accepts it (480 KB page / 126 KB users payload were uncompressed),
@@ -5913,9 +5953,11 @@ async def test_broadcast_skips_never_started_and_marks_blocked(db):
     result = await svc.send(
         actor_id=999, kind='text', text='hi', audience='users',
         user_ids=[777001, 777002, 777003, 777004])
-    assert result['sent'] == 2 and result['failed'] == 0
-    assert result['skipped'] == 2
-    assert sent == [777001, 777004]
+    # 777002 group-only, 777003 blocked, 777004 history-only (no
+    # private_seen/welcome stamp, no replies) -> all skipped up front.
+    assert result['sent'] == 1 and result['failed'] == 0
+    assert result['skipped'] == 3
+    assert sent == [777001]
 
     class BlockBot:
         async def send_message(self, chat_id=None, text=None, **kwargs):
@@ -5941,9 +5983,20 @@ async def test_users_payload_marks_blocked_not_dmable(api, db):
     await db.set_user_identity(777010, 'Blocky', 'blocky', private=True)
     await db.collection('users').update_one(
         {'_id': 777010}, {'$set': {'bot_blocked_at': '2026-12-27'}})
+    # Profile without any private stamp (so _user_ids includes the id
+    # before its history is saved below).
+    await db.collection('users').insert_one(
+        {'_id': 777011, 'full_name': 'Hist Only'})
     data = await (await api.get('/api/users')).json()
     me = next(u for u in data['users'] if u['id'] == '777010')
     assert me['can_dm'] is False
+    # History-only users are DM-able in Audience but NOT bot-started
+    # picker recipients until they have a private stamp or real replies.
+    await db.save_history(777011, [{'role': 'user', 'content': 'hi'}])
+    data = await (await api.get('/api/users')).json()
+    hist_only = next(u for u in data['users'] if u['id'] == '777011')
+    assert hist_only['can_dm'] is True
+    assert hist_only['bot_started'] is False
 
 
 def test_payment_single_section_and_confirm_overlay_markers():
@@ -5994,6 +6047,20 @@ def test_payment_single_section_and_confirm_overlay_markers():
     generate_at = html.index('data-act="pay-generate"')
     assert preview_tpl_at < generate_at
     assert 'Template neeche Send-to section me choose karo' not in html
+    # Scheduled tasks are editable in place (overlay editor).
+    assert 'data-act="pay-sch-edit"' in html
+    assert 'id="payEditOverlay"' in html
+    assert 'openPayScheduleEdit' in html
+    assert 'savePayScheduleEdit' in html
+    assert 'Edit scheduled task' in html
+    # Recipients: strict bot-started gate + per-bot draft storage.
+    assert 'function isBcUser' in html
+    assert 'function bcFormKey' in html
+    assert 'u.can_dm===true&&u.bot_started===true' in html
+    # Route race guard + broadcast must not load the studio chat first.
+    assert '_viewSeq' in html
+    assert 'skipChatLoad' in html
+    assert 'viewIsCurrent' in html
 
 
 def test_dashboard_efficiency_markers_present():

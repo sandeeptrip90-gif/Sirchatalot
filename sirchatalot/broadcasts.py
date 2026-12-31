@@ -228,12 +228,13 @@ class BroadcastService:
         return media
 
     async def _eligible_user_ids(self, candidate_ids) -> list[str]:
-        '''Filter arbitrary candidate ids to REAL DM-able users: they have
-        a private chat history, a private_seen_at stamp (seen in a
-        private chat), or a private welcome stamp — and they have not
-        blocked the bot. Group-only members and never-started users can
-        never receive a bot-initiated DM (Telegram forbids it), so
-        broadcasting to them only produces Forbidden failures.'''
+        '''Filter arbitrary candidate ids to REAL bot-started users:
+        a private_seen_at stamp (seen in a private chat), a private
+        welcome stamp, or real bot replies (stats messages_sent > 0)
+        — and they have not blocked the bot. Group-only members and
+        never-started users can never receive a bot-initiated DM
+        (Telegram forbids it), so broadcasting to them only produces
+        Forbidden failures. A lone chat_history doc does not count.'''
         ids = set()
         for value in candidate_ids or []:
             try:
@@ -255,10 +256,15 @@ class BroadcastService:
                 continue
             if doc.get('private_seen_at') or doc.get('private_welcome_at'):
                 eligible.add(int(doc['_id']))
-        # Private histories also count, unless the profile says blocked.
-        async for doc in self.db.collection('chat_history').find(
-                {'_id': {'$in': sorted(ids)}}, {'_id': 1}):
-            eligible.add(int(doc['_id']))
+        # Real interaction also counts: users with actual bot replies
+        # (stats messages_sent > 0) have demonstrably chatted privately.
+        # A lone chat_history doc does NOT count on its own (it can be
+        # created by a dashboard DM attempt to a never-started user).
+        async for doc in self.db.collection('stats').find(
+                {'_id': {'$in': sorted(ids)}},
+                {'_id': 1, 'messages_sent': 1}):
+            if int(doc.get('messages_sent') or 0) > 0:
+                eligible.add(int(doc['_id']))
         return [str(value) for value in sorted(eligible - blocked)]
 
     async def _all_user_ids(self) -> list[str]:
@@ -779,7 +785,10 @@ class ScheduleService:
                 if batch:
                     from sirchatalot.payment_screenshot import batch_template_order
                     try:
-                        limit = int((cfg or {}).get('batch_limit') or 0)
+                        # Per-schedule count wins over the global config.
+                        _bl = entry.get('batch_limit')
+                        limit = int(_bl if _bl is not None
+                                    else (cfg or {}).get('batch_limit') or 0)
                     except (TypeError, ValueError, AttributeError):
                         limit = 0
                     order = batch_template_order(templates, limit)
